@@ -1,3 +1,28 @@
-# MotoDash
+# MotoDash 智能仪表 · V0.1.0
 
-Android 电动车实时仪表。第一阶段仅只读采集 ANT BMS 与 GPS 数据。
+Android 原生 Kotlin / Compose。固定包名 `com.sockc.motodash`。面向小牛 FX 风速 + ANT@BLE24CBUB / 20S 电池的只读监控候选版本。
+
+- ANT 新版 7E A1 / FFE0-FFE1，500–1000ms 目标刷新（当前 750ms）；支持通知分片、CRC、附加段和断线重连。
+- 电压、电流、功率、SOC、容量、各电芯及压差、温度、保护状态。
+- GPS 速度；本次里程、采集放电能量、配对采样电耗与估算续航。无有效数据时显示 —，不会冒充实时值。
+- 前台服务、扫描选择、记住设备、手动停止。尚未接入小牛车速、长期历史、Room 或旧版 ANT。未进行真车兼容性验证。
+- 不发送控制、提权或修改保护板参数命令；首次测试在车辆停稳时进行，关闭官方 ANT App 后再连接。不要把手机仪表作为唯一安全仪表。
+
+## 固定签名（首次配置）
+在自己可信电脑安装 Java、openssl、GitHub CLI，登录有仓库权限的 GitHub 账户后执行：
+
+```bash
+git clone https://github.com/sockc/MotoDash.git
+cd MotoDash
+bash scripts/setup-signing.sh
+```
+
+脚本创建或复用一份私有 PKCS12，保存在 `~/.motodash-signing/`；需离线备份全部文件。不要上传私钥到公开仓库或 Actions artifacts。之后在 [Actions](https://github.com/sockc/MotoDash/actions/workflows/android.yml) 手动 Run workflow。成功后下载 `MotoDash-v0.1.0-fixed-signed` 产物。CI 核验签名指纹，只有配置固定密钥才会输出正式可安装 APK，不分发临时 debug 签名。
+
+后续升级必须使用原签名与包名，并提高 versionCode。不要重复生成密钥。首次签名配置前没有正式 APK。
+
+## 本地构建
+JDK 17、Gradle 8.11.1、Android SDK 35：`gradle :app:testDebugUnitTest :app:assembleDebug`。调试 APK 不用于正式升级链。
+
+## 协议依据
+独立实现，参考 https://github.com/yosle/ant-bms-ble/blob/main/PROTOCOL.md 和 https://github.com/syssi/esphome-ant-bms ，以及同名设备记录 https://github.com/patman15/BMS_BLE-HA/issues/675 。不是对其客户端 UI 的复刻。协议样本测试为合成数据；实际固件字段和符号必须真机比对。
