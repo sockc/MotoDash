@@ -38,8 +38,8 @@ echo "务必离线备份 $dir 中的全部三个文件，后续不得重新生�
 read -r -p "确认将此固定签名配置至 $repo (yes): " answer
 [[ "$answer" == yes ]]
 base64 < "$key" | tr -d '\n' | gh secret set MOTODASH_KEYSTORE_B64 --repo "$repo"
-gh secret set MOTODASH_KEYSTORE_PASSWORD --repo "$repo" < "$pass"
-gh secret set MOTODASH_CERT_SHA256 --repo "$repo" < "$dir/signer.sha256"
+tr -d '\n' < "$pass" | gh secret set MOTODASH_KEYSTORE_PASSWORD --repo "$repo"
+tr -d '\n' < "$dir/signer.sha256" | gh secret set MOTODASH_CERT_SHA256 --repo "$repo"
 echo "签名已配置，开始构建固定签名 APK。"
 gh workflow run android.yml --repo "$repo" --ref main
 echo "查看：https://github.com/sockc/MotoDash/actions/workflows/android.yml"
