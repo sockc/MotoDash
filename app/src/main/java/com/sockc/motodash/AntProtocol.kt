@@ -19,7 +19,11 @@ object AntProtocol {
         fun word(i:Int):Int { require(i+2<=end); return u(a,i) or (u(a,i+1) shl 8) }
         fun dword(i:Int):Long = word(i).toLong() or (word(i+2).toLong() shl 16)
         val n=u(a,9); val m=u(a,8); require(n in 1..32 && m in 0..12)
-        var p=34; fun w():Int = word(p).also { p+=2 }; fun s():Int=w().toShort().toInt(); fun d():Long=dword(p).also { p+=4 }; fun b():Int { require(p<end); return u(a,p++) }
+        var p=34
+        fun w():Int = word(p).also { p+=2 }
+        fun s():Int=w().toShort().toInt()
+        fun d():Long=dword(p).also { p+=4 }
+        fun b():Int { require(p<end); return u(a,p++) }
         val cells=List(n){w()}; val temps=List(m){s()}; val mos=s(); val balance=s(); val voltage=w()/100.0; val current=s()/10.0; val soc=w(); w(); val dis=b(); val ch=b(); w(); val capacity=d()/1e6; val remaining=d()/1e6; d(); val power=d().toInt()
         require(cells.all { it in 500..5000 } && voltage in 1.0..200.0 && soc in 0..100 && capacity in 0.0..1000.0 && remaining in 0.0..1000.0)
         Battery(voltage,current,soc,capacity,remaining,power,cells,temps,mos,balance,dword(10) or (dword(14) shl 32),dword(18) or (dword(22) shl 32),u(a,7),ch,dis)
