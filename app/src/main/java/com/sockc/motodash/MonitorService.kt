@@ -118,7 +118,7 @@ class MonitorService:Service(){
         override fun onDescriptorWrite(g:BluetoothGatt,d:BluetoothGattDescriptor,status:Int){handler.post{
             if(gatt!==g||d.uuid!=CCC)return@post
             if(status!=BluetoothGatt.GATT_SUCCESS){fail("通知订阅失败");return@post}
-            ready=true;status("等待实时数据"); handler.postDelayed({if(gatt===g&&lastBatteryAt==0L)fail("未收到有效数据 · 检查官方 App 是否占用")},10000); poll(g)
+            ready=true;this@MonitorService.status("等待实时数据"); handler.postDelayed({if(gatt===g&&lastBatteryAt==0L)fail("未收到有效数据 · 检查官方 App 是否占用")},10000); poll(g)
         }}
         override fun onCharacteristicWrite(g:BluetoothGatt,c:BluetoothGattCharacteristic,status:Int){handler.post{if(gatt===g){pending=false;if(status!=BluetoothGatt.GATT_SUCCESS)fail("读取请求失败")}}}
         override fun onCharacteristicChanged(g:BluetoothGatt,c:BluetoothGattCharacteristic,value:ByteArray){receive(g,c,value.copyOf())}

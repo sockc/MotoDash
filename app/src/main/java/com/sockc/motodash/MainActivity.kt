@@ -49,7 +49,7 @@ class MainActivity:ComponentActivity(){
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContent { MaterialTheme(colorScheme=darkColorScheme(primary=mint,background=bg,surface=panel,onSurface=Color.White)){
             val d by MonitorService.data.collectAsState()
-            DashboardScreen(d,{start(MonitorService.SCAN)},{start(MonitorService.CONNECT,it)},{send(MonitorService.STOP)},{send(MonitorService.RESET)}, { window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) })
+            DashboardScreen(d,{start(MonitorService.SCAN)},{start(MonitorService.CONNECT,it)},{send(MonitorService.STOP)},{send(MonitorService.RESET)})
         }}
     }
 }
@@ -57,7 +57,7 @@ private fun fmt(v:Double?,digits:Int=1)=v?.let{String.format(Locale.US,"%.${digi
 @Composable private fun Metric(name:String,value:String,modifier:Modifier=Modifier,color:Color=Color.White){
     Card(modifier=modifier,colors=CardDefaults.cardColors(containerColor=panel)){Column(Modifier.padding(10.dp)){Text(name,fontSize=12.sp,color=Color(0xffa2b0bc));Text(value,fontSize=21.sp,fontWeight=FontWeight.SemiBold,color=color)}}
 }
-@Composable private fun DashboardScreen(d:Dashboard,onScan:()->Unit,onConnect:(String)->Unit,onStop:()->Unit,onReset:()->Unit,keepAwake:()->Unit){
+@Composable private fun DashboardScreen(d:Dashboard,onScan:()->Unit,onConnect:(String)->Unit,onStop:()->Unit,onReset:()->Unit){
     var now by remember{mutableLongStateOf(SystemClock.elapsedRealtime())};LaunchedEffect(Unit){while(true){now=SystemClock.elapsedRealtime();delay(500)}}
     var tab by remember{mutableIntStateOf(0)}
     val b=d.battery?.takeIf{now-d.batteryAt in 0..3000}
@@ -84,7 +84,7 @@ private fun fmt(v:Double?,digits:Int=1)=v?.let{String.format(Locale.US,"%.${digi
                 Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){Metric("总电压",fmt(b?.voltage)+" V",Modifier.weight(1f));Metric("电流",fmt(b?.current)+" A",Modifier.weight(1f));Metric("电耗",fmt(consumption,0)+" Wh/km",Modifier.weight(1f))}
                 Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){Metric("本次里程",fmt(d.km,2)+" km",Modifier.weight(1f));Metric("采集放电量",fmt(d.wh/1000,2)+" kWh",Modifier.weight(1f))}
                 Text(if(range==null)"累计有效 BMS + GPS 采样之后显示续航" else "续航为估算，仅供参考",fontSize=12.sp,color=Color.Gray)
-                if(!d.active)Button(onClick=onScan,modifier=Modifier.fillMaxWidth()){Text("连接蚂蚁保护板")}
+                if(!d.active)Button(onClick={tab=2;onScan()},modifier=Modifier.fillMaxWidth()){Text("连接蚂蚁保护板")}
             } else if(tab==1){
                 Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){Metric("最高单体",b?.cells?.maxOrNull()?.let{"${it} mV"}?:"—",Modifier.weight(1f));Metric("最低单体",b?.cells?.minOrNull()?.let{"${it} mV"}?:"—",Modifier.weight(1f))}
                 b?.let{battery->

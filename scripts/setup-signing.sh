@@ -15,6 +15,11 @@ gh auth status
 if [[ -e "$key" || -e "$pass" ]]; then
   [[ -f "$key" && -f "$pass" ]] || { echo "签名备份不完整，停止，禁止生成新密钥"; exit 1; }
 else
+  # Never silently replace an existing remote signing identity.
+  remote_names=$(gh secret list --repo "$repo" --json name --jq '.[].name')
+  if grep -q '^MOTODASH_\(KEYSTORE_B64\|KEYSTORE_PASSWORD\|CERT_SHA256\)$' <<< "$remote_names"; then
+    echo "仓库已有签名配置。请恢复原始本地签名备份，禁止生成新密钥。"; exit 1
+  fi
   openssl rand -hex 32 > "$pass"
   export SIGN_PASS="$(cat "$pass")"
   keytool -genkeypair -storetype PKCS12 -keystore "$key" -storepass:env SIGN_PASS -keypass:env SIGN_PASS -alias motodash -keyalg RSA -keysize 3072 -validity 10950 -dname "CN=MotoDash, O=sockc"
@@ -35,4 +40,6 @@ read -r -p "确认将此固定签名配置至 $repo (yes): " answer
 base64 < "$key" | tr -d '\n' | gh secret set MOTODASH_KEYSTORE_B64 --repo "$repo"
 gh secret set MOTODASH_KEYSTORE_PASSWORD --repo "$repo" < "$pass"
 gh secret set MOTODASH_CERT_SHA256 --repo "$repo" < "$dir/signer.sha256"
-echo "签名已配置。请在 GitHub Actions 运行 Android build。"
+echo "签名已配置，开始构建固定签名 APK。"
+gh workflow run android.yml --repo "$repo" --ref main
+echo "查看：https://github.com/sockc/MotoDash/actions/workflows/android.yml"
