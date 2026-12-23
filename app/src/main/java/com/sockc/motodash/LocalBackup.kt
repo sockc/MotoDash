@@ -16,7 +16,7 @@ object LocalBackup{
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private const val MAX_BYTES=32*1024*1024
     private data class Table(val name:String,val cols:List<String>,val types:String)
-    private val sessions=Table("sessions","id pack kind start end seconds km discharge charge ah soc0 soc1 delta temp speed gps_missing".split(" "),"SSSIIRRRRRIIIIRI")
+    private val sessions=Table("sessions","id pack kind start end seconds km discharge charge ah soc0 soc1 delta temp speed gps_missing discharge_ah".split(" "),"SSSIIRRRRRIIIIRIN")
     private val points=Table("points","id second delta temp".split(" "),"SIII")
     private val logs=Table("logs","pack fingerprint idx event runtime snapshot captured".split(" "),"SSIIISI")
     private val cells=Table("cells","pack at soc current voltages".split(" "),"SIIRS")
@@ -39,14 +39,14 @@ object LocalBackup{
             while(c.moveToNext()){
                 require(out.length()<250000)
                 val row=JSONArray()
-                table.types.forEachIndexed{i,t->row.put(when(t){'S'->c.getString(i);'I'->c.getLong(i);else->c.getDouble(i)})}
+                table.types.forEachIndexed{i,t->row.put(when(t){'S'->c.getString(i);'I'->c.getLong(i);'N'->if(c.isNull(i))JSONObject.NULL else c.getDouble(i);else->c.getDouble(i)})}
                 out.put(row)
             }
         }
         return out
     }
     private fun export(context:Context,uri:Uri):String{
-        val root=JSONObject().put("format","MotoDashHistory").put("version",1).put("exported_at",System.currentTimeMillis())
+        val root=JSONObject().put("format","MotoDashHistory").put("version",2).put("exported_at",System.currentTimeMillis())
         SessionStore.backupAccess(context){d->root.put("sessions",dump(d,sessions));root.put("points",dump(d,points))}
         BmsArchiveStore.backupAccess(context){d->root.put("logs",dump(d,logs));root.put("cells",dump(d,cells))}
         val bytes=root.toString().toByteArray(Charsets.UTF_8);require(bytes.size<=MAX_BYTES)
@@ -59,18 +59,21 @@ object LocalBackup{
             while(input.read(b).also{n=it}!=-1){require(out.size()+n<=MAX_BYTES);out.write(b,0,n)}
             out.toByteArray()
         }
-        return JSONObject(String(bytes,Charsets.UTF_8)).also{require(it.getString("format")=="MotoDashHistory"&&it.getInt("version")==1)}
+        return JSONObject(String(bytes,Charsets.UTF_8)).also{require(it.getString("format")=="MotoDashHistory"&&it.getInt("version") in 1..2)}
     }
     private val packPattern=Regex("[0-9a-f]{64}")
     private val idPattern=Regex("[0-9a-fA-F-]{36}")
-    private fun values(t:Table,row:JSONArray):ContentValues{
-        require(row.length()==t.cols.size)
+    private fun values(t:Table,row:JSONArray,version:Int):ContentValues{
+        val legacy=version==1&&t==sessions
+        require(row.length()==t.cols.size-(if(legacy)1 else 0))
         val v=ContentValues()
         t.types.forEachIndexed{i,type->
-            val x=row.get(i);val name=t.cols[i]
+            val name=t.cols[i]
+            val x=if(legacy&&i==t.cols.lastIndex)JSONObject.NULL else row.get(i)
             when(type){
                 'S'->{require(x is String&&x.length<=8192);v.put(name,x)}
                 'I'->{require(x is Number&&x.toDouble().isFinite()&&x.toDouble()==x.toLong().toDouble());v.put(name,x.toLong())}
+                'N'->{if(x===JSONObject.NULL)v.putNull(name) else {require(x is Number&&x.toDouble().isFinite()&&x.toDouble()>=0);v.put(name,x.toDouble())}}
                 else->{require(x is Number&&x.toDouble().isFinite());v.put(name,x.toDouble())}
             }
         }
@@ -98,7 +101,7 @@ object LocalBackup{
     }
     private fun restore(context:Context,uri:Uri):String{
         val root=read(context,uri)
-        val all=tables.associateWith{t->val a=root.getJSONArray(t.name);require(a.length()<=250000);List(a.length()){i->values(t,a.getJSONArray(i))}}
+        val all=tables.associateWith{t->val a=root.getJSONArray(t.name);require(a.length()<=250000);List(a.length()){i->values(t,a.getJSONArray(i),root.getInt("version"))}}
         val ids=all.getValue(sessions).map{it.getAsString("id")}.toSet()
         require(ids.size==all.getValue(sessions).size&&all.getValue(points).all{it.getAsString("id") in ids})
         check(stopped())

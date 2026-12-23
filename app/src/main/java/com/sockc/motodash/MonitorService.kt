@@ -19,7 +19,7 @@ import java.util.UUID
 import kotlin.math.abs
 
 data class Device(val name:String,val address:String,val rssi:Int)
-data class Dashboard(val status:String="未连接",val devices:List<Device> = emptyList(),val battery:Battery?=null,val batteryAt:Long=0,val speed:Double?=null,val gpsAt:Long=0,val km:Double=0.0,val wh:Double=0.0,val pairedKm:Double=0.0,val active:Boolean=false,val chosen:String?=null,val gpsStatus:String="未启动",val history:List<LivePoint> = emptyList(),val logs:AntLogPage=AntLogPage(),val session:SessionRecord?=null,val pack:String?=null,val reminders:Set<Reminder> = emptySet(),val overlay:Boolean=false,val overlayStatus:String="",val diagnostics:AntDiagnostics=AntDiagnostics(),val antChannel:AntChannel=AntChannel.STANDARD,val speedSource:SpeedSource?=null,val aaConnected:Boolean=false,val recording:Boolean=false,val peakKw:Double?=null)
+data class Dashboard(val status:String="未连接",val devices:List<Device> = emptyList(),val battery:Battery?=null,val batteryAt:Long=0,val speed:Double?=null,val gpsAt:Long=0,val km:Double=0.0,val wh:Double=0.0,val pairedKm:Double=0.0,val active:Boolean=false,val chosen:String?=null,val gpsStatus:String="未启动",val history:List<LivePoint> = emptyList(),val logs:AntLogPage=AntLogPage(),val session:SessionRecord?=null,val pack:String?=null,val reminders:Set<Reminder> = emptySet(),val overlay:Boolean=false,val overlayStatus:String="",val diagnostics:AntDiagnostics=AntDiagnostics(),val antChannel:AntChannel=AntChannel.STANDARD,val speedSource:SpeedSource?=null,val aaConnected:Boolean=false,val recording:Boolean=false,val peakKw:Double?=null,val tripLive:SessionRecord?=null)
 @SuppressLint("MissingPermission")
 class MonitorService:Service(){
     companion object {
@@ -112,7 +112,7 @@ class MonitorService:Service(){
             val warning=reminders.step(t,b,alertPrefs)
             if(b!=null&&k!=null&&warning.raised.isNotEmpty())AlarmHistory.append(this@MonitorService,warning.raised.map{AlarmEvent.from(k,System.currentTimeMillis(),it,b,alertPrefs)})
             warning.raised.forEach{notifyReminder(it)}
-            data.update{v->v.copy(history=LiveHistory.append(v.history,LiveHistory.sample(v,t)),session=tracker.active,pack=k,reminders=warning.active)}
+            data.update{v->v.copy(history=LiveHistory.append(v.history,LiveHistory.sample(v,t)),session=tracker.active,tripLive=tracker.liveRide,pack=k,reminders=warning.active)}
             if(data.value.overlay)overlay.render(data.value,t)
             handler.postDelayed(this,1000L)
         }
@@ -203,7 +203,7 @@ class MonitorService:Service(){
     }
     private fun stopScan(){val cb=scanSession;scanSession=null;if(scanning&&cb!=null)runCatching{adapter.bluetoothLeScanner?.stopScan(cb)};scanning=false}
     private fun stopLogs(message:String){logIndex=null;logSentAt=0;data.update{it.copy(logs=it.logs.stop(message))}}
-    private fun finishSession(){tracker.finish()?.let{SessionStore.save(this,it)};rideGate.reset();lastEnergy=null;RangeLearningStore.step(this,null,System.currentTimeMillis());packKey=null;reminders.reset();data.update{it.copy(session=null,recording=false,reminders=emptySet())}}
+    private fun finishSession(){tracker.finish()?.let{SessionStore.save(this,it)};rideGate.reset();lastEnergy=null;RangeLearningStore.step(this,null,System.currentTimeMillis());packKey=null;reminders.reset();data.update{it.copy(session=null,tripLive=null,recording=false,reminders=emptySet())}}
     private fun closeLink(){generation++;pendingAt=0L;waitingMtu=false;profile=null;route=null;notifyCharacteristic=null;infoPending=false;linkRx=0;linkWrites=0;finishSession();stopLogs("连接断开，保留已读取记录");ready=false;pending=false;lastWriteWasLog=false;characteristic=null;assembler.clear();lastBattery=null;lastBatteryAt=0;val old=gatt;gatt=null;runCatching{old?.disconnect();old?.close()};data.update{it.copy(battery=null,batteryAt=0)}}
     private fun connect(){
         reconnectSleeping=false;stopScan();closeLink();val addr=address?:return

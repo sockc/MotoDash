@@ -152,7 +152,7 @@ private fun batteryMode(b:Battery?)=when {
     b.power>20 -> "放电"
     else -> "待机"
 }
-private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val consumption:Double?,val prefs:RidePreferences=RidePreferences(),val demo:Boolean=false){
+private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val consumption:Double?,val prefs:RidePreferences=RidePreferences(),val demo:Boolean=false,val trip:SessionRecord?=null){
     val range=SessionStats.range(b?.remaining,consumption,prefs.nominalV,prefs.reserve)
     fun display(metric:DashMetric)=when(metric){
         DashMetric.RANGE -> fmt(range,0)+" km"
@@ -343,7 +343,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     SurfaceProbePanel()
     Rc4SurfaceSettings()
     ReleasePanel(openRelease)
-    Text("MotoDash V0.13.0 RC5.1",fontSize=12.sp,color=muted)
+    Text("MotoDash V0.13.0 RC5.2",fontSize=12.sp,color=muted)
 }
 @Composable private fun ConnectionPanel(d:Dashboard,onScan:()->Unit,onConnect:(String,AntChannel)->Unit,onStop:()->Unit,onReset:()->Unit,now:Long){
     Text("蚂蚁 BMS · 只读连接",fontWeight=FontWeight.Bold)
@@ -476,7 +476,8 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     val chosenPack=remember(d.chosen){d.chosen?.let(SessionStore::pack)}
     val pack=d.pack?:chosenPack
     val consumption=remember(combined,pack){SessionStats.recentConsumption(combined,pack)}
-    val m=Metrics(b,speed,d,consumption,prefs)
+    val trip=SessionStats.displayRide(pack,d.tripLive,combined)
+    val m=Metrics(b,speed,d,consumption,prefs,trip=trip)
     var full by rememberSaveable{mutableStateOf(false)}
     if(full){RideFullscreen(m){full=false};return}
     val conf=LocalConfiguration.current
@@ -498,6 +499,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
                 when(tab){
                     0->{
                         DashboardPanel(m,settings,wide,{tab=3;onScan()})
+                        TripSummary(m.trip,m.d.tripLive?.id==m.trip?.id&&m.trip!=null)
                         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                             Button(onClick={full=true},modifier=Modifier.weight(1f)){Text("全屏仪表")}
                             OutlinedButton(onClick=onOverlay,enabled=d.active||d.overlay,modifier=Modifier.weight(1f)){Text(if(d.overlay)"关闭悬浮窗" else "开启悬浮窗")}
@@ -658,10 +660,14 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
                     Text(dateFormat.format(java.time.Instant.ofEpochMilli(r.start)),fontSize=12.sp,color=muted)
                 }
                 Text(if(r.kind==SessionKind.RIDE)fmt(r.km,2)+" km · "+fmt(r.dischargeWh/1000,3)+" kWh 放电 · "+fmt(r.consumption,1)+" Wh/km" else fmt(r.chargeWh/1000,3)+" kWh · "+fmt(r.chargeAh,2)+" Ah",fontSize=14.sp)
+                if(r.kind==SessionKind.RIDE)Text("净耗 "+fmt(r.netAh,2)+" Ah · 电效 "+fmt(r.kmPerAh,2)+" km/Ah · 回充 "+fmt(r.chargeAh,2)+" Ah",fontSize=12.sp,color=muted)
                 Text(fmt(r.seconds/60,1)+" min 实测 · SOC "+r.startSoc+"% → "+r.endSoc+"% · 电池 "+r.pack.takeLast(8),fontSize=11.sp,color=muted)
                 Text("最大压差 "+r.maxDelta+" mV · 最高温度 "+r.maxTemp+" °C"+if(r.gpsMissing)" · 无有效定位" else "",fontSize=12.sp,color=muted)
                 TextButton(onClick={selected=if(selected==r.id)null else r.id}){Text(if(selected==r.id)"收起曲线" else "压差 / 温度曲线")}
-                if(selected==r.id)SessionDetail(r)
+                if(selected==r.id){if(r.kind==SessionKind.RIDE){
+                    Text("放电 "+fmt(r.dischargeAh,2)+" Ah · 净耗 "+fmt(r.netWh/1000,3)+" kWh · 每公里 "+fmt(r.ahPerKm,3)+" Ah · 平均 "+fmt(r.averageKmh,1)+" km/h",fontSize=12.sp,color=muted)
+                    if(r.dischargeAh==null)Text("旧记录未采集放电容量，不计算历史电效。",fontSize=11.sp,color=muted)
+                };SessionDetail(r)}
             }
         }
     }
@@ -1037,11 +1043,27 @@ class DemoActivity:ComponentActivity(){
                 Metric("MOS",m.display(DashMetric.MOS),Modifier.weight(1f))
                 Metric("电压",m.display(DashMetric.VOLTAGE),Modifier.weight(1f))
             }
+            if(!m.demo)TripSummary(m.trip,m.d.tripLive?.id==m.trip?.id&&m.trip!=null)
             if(m.b?.protection?.let{it!=0L}==true)Text("BMS 保护状态 · 请停车核对",color=amber)
             m.d.reminders.forEach{Text(it.label,color=amber,fontSize=13.sp)}
             Text("手机读数仅供参考，勿在骑行中操作。",fontSize=11.sp,color=muted)
         }
     }
+}
+@Composable private fun TripSummary(r:SessionRecord?,live:Boolean){
+    Text(if(live)"本次骑行 · 记录中" else if(r!=null)"最近一次骑行 · 已记录" else "本次骑行 · 等待记录",fontWeight=FontWeight.Bold)
+    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        Metric("行程里程",fmt(r?.km,2)+" km",Modifier.weight(1f))
+        Metric("净耗容量",fmt(r?.netAh,2)+" Ah",Modifier.weight(1f))
+        Metric("平均电效",fmt(r?.kmPerAh,2)+" km/Ah",Modifier.weight(1f),mint)
+    }
+    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        Metric("净耗电量",fmt(r?.netWh?.div(1000),3)+" kWh",Modifier.weight(1f))
+        Metric("平均电耗",fmt(r?.consumption,1)+" Wh/km",Modifier.weight(1f))
+        Metric("回充容量",fmt(r?.chargeAh,2)+" Ah",Modifier.weight(1f))
+    }
+    if(r?.dischargeAh==null&&r!=null)Text("此历史行程未采集放电 Ah，电效不回填。",fontSize=11.sp,color=muted)
+    else if(r!=null&&r.kmPerAh==null)Text("电效需至少 0.1 km、净耗 0.05 Ah 及有效定位。",fontSize=11.sp,color=muted)
 }
 @Composable private fun FullNumber(title:String,value:String,unit:String,color:Color,modifier:Modifier,compact:Boolean){
     Card(modifier=modifier,colors=CardDefaults.cardColors(containerColor=panel)){

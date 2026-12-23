@@ -7,6 +7,37 @@ import java.time.ZoneId
 class SessionTrackerTest {
     private fun sample(sec:Int,speed:Double?=36.0,power:Double=3600.0,current:Double=50.0,pack:String="A")=
         SessionSample(pack,sec*1000L+10000,1700000000000L+sec*1000L,speed,power,current,80,5,25)
+    @Test fun capacityAndEfficiencyWithRegen(){
+        val t=SessionTracker{"ride"}
+        for(i in 0..100)t.step(sample(i,36.0,3600.0,36.0))
+        val before=t.liveRide!!
+        assertEquals(1.0,before.dischargeAh!!,0.00001)
+        assertEquals(1.0,before.kmPerAh!!,0.00001)
+        for(i in 101..150)t.step(sample(i,36.0,-1800.0,-18.0))
+        val r=t.finish()!!.record
+        // Positive/negative endpoint trapezoids integrate the observed current separately.
+        assertEquals(1.005,r.dischargeAh!!,0.00001)
+        assertEquals(0.2475,r.chargeAh,0.00001)
+        assertEquals(0.7575,r.netAh!!,0.00001)
+        assertEquals(1.5/r.netAh!!,r.kmPerAh!!,0.00001)
+        assertEquals(r.netAh!!/1.5,r.ahPerKm!!,0.00001)
+        assertEquals(36.0,r.averageKmh!!,0.00001)
+        assertNull(t.liveRide)
+    }
+    @Test fun legacyAndInsufficientDataStayUnknown(){
+        val old=SessionRecord("old","A",SessionKind.RIDE,1000,2000,100.0,1.0,100.0,startSoc=90,maxDelta=5,maxTemp=25)
+        assertNull(old.dischargeAh);assertNull(old.netAh);assertNull(old.kmPerAh)
+        assertTrue(SessionStats.csv(listOf(old)).lines()[1].endsWith(",,,,"))
+        val measured=old.copy(id="new",dischargeAh=0.5,chargeAh=0.1)
+        assertEquals(2.5,measured.kmPerAh!!,0.00001)
+        assertNull(measured.copy(gpsMissing=true).kmPerAh)
+        assertNull(measured.copy(km=0.01).kmPerAh)
+        assertNull(measured.copy(dischargeAh=0.1).kmPerAh)
+        assertNull(measured.copy(kind=SessionKind.CHARGE).kmPerAh)
+        assertEquals("new",SessionStats.displayRide("A",measured,listOf(old))!!.id)
+        assertEquals("old",SessionStats.displayRide("A",measured.copy(pack="B"),listOf(old))!!.id)
+        assertNull(SessionStats.displayRide("C",measured,listOf(old)))
+    }
     @Test fun rideEnergyDistanceAndStableCheckpoints(){
         val t=SessionTracker{"ride"}
         val saved=(0..100).flatMap{t.step(sample(it))}

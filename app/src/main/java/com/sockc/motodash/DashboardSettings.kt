@@ -3,7 +3,7 @@ package com.sockc.motodash
 enum class DashMetric(val title:String) {
     RANGE("预计续航"), DELTA("电芯压差"), MOS("MOS 温度"),
     VOLTAGE("总电压"), CURRENT("电流"), CONSUMPTION("平均电耗"),
-    DISTANCE("本次里程"), ENERGY("采集放电量")
+    DISTANCE("监控累计里程"), ENERGY("采集放电量")
 }
 data class DashboardSettings(
     val order:List<DashMetric> = DashMetric.entries.toList(),

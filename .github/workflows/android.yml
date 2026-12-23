@@ -34,6 +34,8 @@ jobs:
         run: |
           python3 -c 'from pathlib import Path; s=Path("app/src/main/assets/dashboard.html").read_text(); Path("/tmp/motodash-dashboard.js").write_text(s.split("<script>",1)[1].split("</script>",1)[0])'
           node --check /tmp/motodash-dashboard.js
+      - name: Check SQLite migration
+        run: python3 scripts/verify_session_migration.py
       - name: Compile and test
         run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
       - name: Fixed release signature
@@ -62,28 +64,28 @@ jobs:
           actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' dist/signature.txt | tr '[:upper:]' '[:lower:]')
           [[ "$actual" == "$EXPECTED" ]]
           [[ "$actual" == "28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33" ]]
-          cp "$apk" dist/MotoDash-v0.13.0-rc5.1.apk
-          (cd dist && sha256sum MotoDash-v0.13.0-rc5.1.apk > SHA256SUMS)
+          cp "$apk" dist/MotoDash-v0.13.0-rc5.2.apk
+          (cd dist && sha256sum MotoDash-v0.13.0-rc5.2.apk > SHA256SUMS)
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: steps.signed.outputs.signed == 'true'
         with:
-          name: MotoDash-v0.13.0-rc5.1-fixed-signed
+          name: MotoDash-v0.13.0-rc5.2-fixed-signed
           path: dist/
           if-no-files-found: error
-  publish-v0-13-0-rc5-1:
+  publish-v0-13-0-rc5-2:
     needs: build
     if: needs.build.outputs.signed == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     concurrency:
-      group: motodash-release-v0.13.0-rc5.1
+      group: motodash-release-v0.13.0-rc5.2
       cancel-in-progress: false
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: MotoDash-v0.13.0-rc5.1-fixed-signed
+          name: MotoDash-v0.13.0-rc5.2-fixed-signed
           path: dist/
       - name: Verify and publish release
         env:
@@ -94,8 +96,8 @@ jobs:
           set -euo pipefail
           (cd dist && sha256sum --check SHA256SUMS)
           grep -Fx 'Signer #1 certificate SHA-256 digest: 28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33' dist/signature.txt
-          if gh release view v0.13.0-rc5.1 --repo "$GH_REPO" >/dev/null 2>&1; then
+          if gh release view v0.13.0-rc5.2 --repo "$GH_REPO" >/dev/null 2>&1; then
             echo "Release already exists; will not overwrite."
             exit 0
           fi
-          gh release create v0.13.0-rc5.1 dist/MotoDash-v0.13.0-rc5.1.apk dist/SHA256SUMS dist/signature.txt --repo "$GH_REPO" --target "$GITHUB_SHA" --prerelease --title "MotoDash V0.13.0 RC5.1" --notes "智能定位省电：手机/车机/有负载唤醒，后台停车、离车及确认充电暂停定位，四种定位模式，后台低频重连。保留 BMS、Android Auto 和历史计算，不改变固定签名；实车耗电与唤醒待验收。"
+          gh release create v0.13.0-rc5.2 dist/MotoDash-v0.13.0-rc5.2.apk dist/SHA256SUMS dist/signature.txt --repo "$GH_REPO" --target "$GITHUB_SHA" --prerelease --title "MotoDash V0.13.0 RC5.2" --notes "本次行程新增 BMS 电流积分 Ah、净耗、回充、km/Ah 及历史详情、CSV；SQLite v1 到 v2 非破坏迁移，旧历史不补造 Ah，兼容 V1 备份导入。Android Auto 可选本次电效字段，分屏布局保持不变；固定签名，实车待验收。"

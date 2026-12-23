@@ -5,8 +5,9 @@ import java.util.Locale
 
 enum class SurfaceMetric(val label:String){
     SOC("电量"),RANGE("综合续航"),DYNAMIC("动态续航"),DELTA("压差"),VOLTAGE("总电压"),CURRENT("电流"),
-    REMAIN("剩余容量"),CAPACITY("额定容量"),TEMP("电池温度"),MOS("MOS 温度"),DISTANCE("本次里程"),
+    REMAIN("剩余容量"),CAPACITY("额定容量"),TEMP("电池温度"),MOS("MOS 温度"),DISTANCE("监控累计里程"),
     HISTORY("历史电耗"),RECENT("近10km电耗"),ENERGY("剩余估算能量"),PEAK("峰值功率"),AVERAGE("本次平均电耗"),MIN("最低电芯"),MAX("最高电芯"),
+    TRIP_DISTANCE("本次里程"),TRIP_AH("本次净耗"),TRIP_EFF("本次电效"),TRIP_KWH("本次净电量"),TRIP_REGEN("本次回充"),
     R30("30km/h续航"),R40("40km/h续航"),R50("50km/h续航"),R60("60km/h续航"),R70("70km/h续航"),R80("80km/h续航");
     fun value(v:WebDashboardSnapshot):String{
         fun fmt(n:Double?,digits:Int,unit:String)=n?.takeIf{it.isFinite()}?.let{String.format(Locale.ROOT,"%."+digits+"f",it)+unit}?:"—"
@@ -17,6 +18,7 @@ enum class SurfaceMetric(val label:String){
             DISTANCE->fmt(v.distance,2," km");HISTORY->fmt(v.consumption,0," Wh/km");RECENT->fmt(v.recentConsumption,0," Wh/km")
             ENERGY->fmt(v.energyKwh,2," kWh");PEAK->fmt(v.peakPower,2," kW");AVERAGE->fmt(v.averageConsumption,0," Wh/km")
             MIN->v.minCell?:"—";MAX->v.maxCell?:"—"
+            TRIP_DISTANCE->fmt(v.tripDistance,2," km");TRIP_AH->fmt(v.tripNetAh,2," Ah");TRIP_EFF->fmt(v.tripKmPerAh,2," km/Ah");TRIP_KWH->fmt(v.tripNetKwh,3," kWh");TRIP_REGEN->fmt(v.tripReturnedAh,2," Ah")
             else->fmt(v.speedRanges.firstOrNull{it.first==name.drop(1).toIntOrNull()}?.second,0," km")
         }
     }
@@ -25,7 +27,7 @@ data class SurfaceOptions(val compact:List<SurfaceMetric> = compactDefault,val w
     val brightness:Int=20,val opacity:Int=90,val speedLimit:Int=120,val powerLimit:Int=10){
     companion object{
         val compactDefault=listOf(SurfaceMetric.SOC,SurfaceMetric.RANGE,SurfaceMetric.DELTA)
-        val wideDefault=listOf(SurfaceMetric.VOLTAGE,SurfaceMetric.CURRENT,SurfaceMetric.REMAIN,SurfaceMetric.CAPACITY,SurfaceMetric.TEMP,SurfaceMetric.MOS,SurfaceMetric.DISTANCE,SurfaceMetric.DYNAMIC)
+        val wideDefault=listOf(SurfaceMetric.VOLTAGE,SurfaceMetric.CURRENT,SurfaceMetric.REMAIN,SurfaceMetric.TRIP_AH,SurfaceMetric.TEMP,SurfaceMetric.TRIP_EFF,SurfaceMetric.TRIP_DISTANCE,SurfaceMetric.DYNAMIC)
         fun read(c:Context):SurfaceOptions{
             val p=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
             fun list(key:String,defaults:List<SurfaceMetric>):List<SurfaceMetric>{
