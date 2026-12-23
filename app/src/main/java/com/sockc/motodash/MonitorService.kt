@@ -16,12 +16,12 @@ import java.util.UUID
 import kotlin.math.abs
 
 data class Device(val name:String,val address:String,val rssi:Int)
-data class Dashboard(val status:String="未连接",val devices:List<Device> = emptyList(),val battery:Battery?=null,val batteryAt:Long=0,val speed:Double?=null,val gpsAt:Long=0,val km:Double=0.0,val wh:Double=0.0,val pairedKm:Double=0.0,val active:Boolean=false,val chosen:String?=null,val gpsStatus:String="未启动",val history:List<LivePoint> = emptyList(),val logs:AntLogPage=AntLogPage(),val session:SessionRecord?=null,val pack:String?=null,val reminders:Set<Reminder> = emptySet())
+data class Dashboard(val status:String="未连接",val devices:List<Device> = emptyList(),val battery:Battery?=null,val batteryAt:Long=0,val speed:Double?=null,val gpsAt:Long=0,val km:Double=0.0,val wh:Double=0.0,val pairedKm:Double=0.0,val active:Boolean=false,val chosen:String?=null,val gpsStatus:String="未启动",val history:List<LivePoint> = emptyList(),val logs:AntLogPage=AntLogPage(),val session:SessionRecord?=null,val pack:String?=null,val reminders:Set<Reminder> = emptySet(),val overlay:Boolean=false,val overlayStatus:String="")
 @SuppressLint("MissingPermission")
 class MonitorService:Service(){
     companion object {
         val data=MutableStateFlow(Dashboard())
-        const val SCAN="scan"; const val CONNECT="connect"; const val STOP="stop"; const val RESET="reset"; const val LOG_READ="log_read"; const val LOG_STOP="log_stop"
+        const val SCAN="scan"; const val CONNECT="connect"; const val STOP="stop"; const val RESET="reset"; const val LOG_READ="log_read"; const val LOG_STOP="log_stop";const val OVERLAY_ON="overlay_on";const val OVERLAY_OFF="overlay_off"
         private val SERVICE=UUID.fromString("0000ffe0-0000-1000-8000-00805f9b34fb")
         private val CHAR=UUID.fromString("0000ffe1-0000-1000-8000-00805f9b34fb")
         private val CCC=UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
@@ -37,6 +37,7 @@ class MonitorService:Service(){
     private var lastLocation:Location?=null; private var lastLocationAt=0L
     private var gpsRunning=false; private var foreground=false
     private val tracker=SessionTracker()
+    private val overlay by lazy{OverlayDashboard(this){opened,message->data.update{it.copy(overlay=opened,overlayStatus=message)}}}
     private val reminders=ReminderEngine()
     private var packKey:String?=null
     private var healthPack:String?=null;private var healthAt=0L
@@ -54,9 +55,10 @@ class MonitorService:Service(){
                     healthPack=k;healthAt=t;BmsArchiveStore.saveCells(this@MonitorService,k,snapshot)
                 }
             }
-            val warning=reminders.step(t,b,RidePreferences.read(this@MonitorService))
+            val warning=reminders.step(t,b,RidePreferences.read(this@MonitorService,k))
             warning.raised.forEach{notifyReminder(it)}
             data.update{v->v.copy(history=LiveHistory.append(v.history,LiveHistory.sample(v,t)),session=tracker.active,pack=k,reminders=warning.active)}
+            if(data.value.overlay)overlay.render(data.value,t)
             handler.postDelayed(this,1000L)
         }
     }
@@ -91,6 +93,8 @@ class MonitorService:Service(){
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
         when(intent?.action){
             STOP -> {stopSelf();return START_NOT_STICKY}
+            OVERLAY_ON -> {if(foreground){overlay.show();overlay.render(data.value,now())}else stopSelf();return START_NOT_STICKY}
+            OVERLAY_OFF -> {overlay.hide();if(!foreground)stopSelf();return START_NOT_STICKY}
             LOG_READ -> {
                 if(ready&&lastBatteryAt>0&&now()-lastBatteryAt in 0..3000&&!data.value.logs.running){
                     logIndex=null;logSentAt=0
@@ -224,5 +228,6 @@ class MonitorService:Service(){
         if(!permission(Manifest.permission.ACCESS_FINE_LOCATION)){data.update{it.copy(gpsStatus="未授予精确定位")};return}
         try{loc.requestLocationUpdates(LocationManager.GPS_PROVIDER,1000L,0f,listener,Looper.getMainLooper());gpsRunning=true;data.update{it.copy(gpsStatus="GPS 定位中")}}catch(e:Exception){data.update{it.copy(gpsStatus="GPS 不可用")}}
     }
-    override fun onDestroy(){foreground=false;address=null;stopScan();closeLink();handler.removeCallbacksAndMessages(null);if(gpsRunning)runCatching{loc.removeUpdates(listener)};data.update{it.copy(active=false,status="已停止",speed=null,gpsAt=0,gpsStatus="已停止")};super.onDestroy()}
+    override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);if(data.value.overlay)overlay.clamp()}
+    override fun onDestroy(){if(data.value.overlay)overlay.hide();foreground=false;address=null;stopScan();closeLink();handler.removeCallbacksAndMessages(null);if(gpsRunning)runCatching{loc.removeUpdates(listener)};data.update{it.copy(active=false,status="已停止",speed=null,gpsAt=0,gpsStatus="已停止")};super.onDestroy()}
 }

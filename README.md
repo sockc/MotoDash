@@ -1,4 +1,4 @@
-# MotoDash 智能仪表 · V0.7.0
+# MotoDash 智能仪表 · V0.8.0
 
 Android 原生 Kotlin / Compose。固定包名 `com.sockc.motodash`。面向小牛 FX 风速 + ANT@BLE24CBUB / 20S 电池的只读监控候选版本。
 
@@ -47,6 +47,14 @@ Android 原生 Kotlin / Compose。固定包名 `com.sockc.motodash`。面向小�
 - 停止监控后可通过 Android 文件选择器导出四张完整历史表（sessions、points、logs、cells）JSON，最大 32 MiB，每表最多 250000 行。导入先做格式/字段校验，两库各自事务追加，已有会话及其检查点保留不覆盖，重复日志/电芯快照跳过。两库非跨库原子，若部分失败可安全重试。不含配对、设置和密钥。不自动上传、不清除本机记录。
 - 模拟和算法测试通过不等于实际 Android 系统、BLE、通知、文件恢复已真机验证。原有真实历史数据库 schema 不变。
 
+## V0.8.0 全屏与悬浮仪表
+- 主仪表页提供可退出的沉浸式全屏模式，横竖屏自动排版、屏幕保持常亮；模拟页也可独立预览全屏。
+- 已启动监控时可手动打开标准 Android application overlay，首次由系统授权后返回再次点击。小窗显示新鲜 GPS 速度、BMS 功率和 SOC，过期留空；拖动或关闭仅在停车时操作。关闭小窗不停止监控，停止监控同步关闭小窗；锁屏及熄屏隐藏，不自动恢复开启。不申请无障碍、不注入触摸、不启动额外后台服务。不保证所有 ROM 或其他 App 允许显示。
+- 实时电池与主仪表增加负电流/负功率且无已知运动时的充电/回充进度；新版 BMS 剩余充电时间（如有）及按当前电流估算并列显示，实际充电后期电流会变化。GPS 缺失不能确认充电或回充，旧固件需核对。未增加控制命令。
+- 连接的电池配置以原有地址哈希区分，保存标称电压、额定容量、预留和提醒阈值；无独立配置时继承 V0.7.0 默认项，主题保持全局。已有电池记录不迁移不覆盖；实际该配置仍需用户核对。
+- 设置手动检查官方 GitHub Release，仅发 HTTPS 查询、验证正式版本号，发现新版本打开对应下载页；不自动安装，不上传设备信息。新增 INTERNET 和 SYSTEM_ALERT_WINDOW；悬浮权限由用户手动允许。
+- Android Auto 未接入，原历史数据库不改变。单元测试不代表悬浮窗、全屏适配、真实充电及系统权限已在 OnePlus 真机验收。
+
 ## 固定签名（首次配置）
 在自己可信电脑安装 Java、openssl、GitHub CLI，登录有仓库权限的 GitHub 账户后执行：
 
@@ -56,7 +64,7 @@ cd MotoDash
 bash scripts/setup-signing.sh
 ```
 
-脚本创建或复用一份私有 PKCS12，保存在 `~/.motodash-signing/`；需离线备份全部文件。不要上传私钥到公开仓库或 Actions artifacts。之后在 [Actions](https://github.com/sockc/MotoDash/actions/workflows/android.yml) 手动 Run workflow。成功后下载 `MotoDash-v0.7.0-fixed-signed` 产物。CI 核验签名指纹，只有配置固定密钥才会输出正式可安装 APK，不分发临时 debug 签名。
+脚本创建或复用一份私有 PKCS12，保存在 `~/.motodash-signing/`；需离线备份全部文件。不要上传私钥到公开仓库或 Actions artifacts。之后在 [Actions](https://github.com/sockc/MotoDash/actions/workflows/android.yml) 手动 Run workflow。成功后下载 `MotoDash-v0.8.0-fixed-signed` 产物。CI 核验签名指纹，只有配置固定密钥才会输出正式可安装 APK，不分发临时 debug 签名。
 
 后续升级必须使用原签名与包名，并提高 versionCode。不要重复生成密钥。现有项目固定签名已配置，后续不应重新生成。
 

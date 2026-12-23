@@ -11,14 +11,19 @@ data class RidePreferences(
 ){
     fun normalized()=copy(nominalV=nominalV.takeIf{it.isFinite()&&it in 12.0..150.0}?:72.0,ratedAh=ratedAh.takeIf{it.isFinite()&&it in 1.0..1000.0}?:135.0,reserve=reserve.coerceIn(0,40),deltaMv=deltaMv.coerceIn(5,1000),temperatureC=temperatureC.coerceIn(20,100),lowSoc=lowSoc.coerceIn(1,50))
     companion object{
-        fun read(context:Context):RidePreferences{
+        fun profileKey(pack:String?,name:String)=if(pack!=null&&pack.matches(Regex("[0-9a-f]{64}")))"pack_"+pack+"_"+name else name
+        fun read(context:Context,pack:String?=null):RidePreferences{
             val p=context.getSharedPreferences("motodash",Context.MODE_PRIVATE)
-            return RidePreferences(p.getFloat("nominal_v",72f).toDouble(),p.getFloat("rated_ah",135f).toDouble(),p.getInt("reserve",10),p.getBoolean("day_theme",false),p.getBoolean("alerts",false),p.getInt("alert_delta",100),p.getInt("alert_temp",60),p.getInt("alert_soc",20)).normalized()
+            fun fl(k:String,d:Float)=p.getFloat(profileKey(pack,k),p.getFloat(k,d))
+            fun i(k:String,d:Int)=p.getInt(profileKey(pack,k),p.getInt(k,d))
+            fun flag(k:String,d:Boolean)=p.getBoolean(profileKey(pack,k),p.getBoolean(k,d))
+            return RidePreferences(fl("nominal_v",72f).toDouble(),fl("rated_ah",135f).toDouble(),i("reserve",10),p.getBoolean("day_theme",false),flag("alerts",false),i("alert_delta",100),i("alert_temp",60),i("alert_soc",20)).normalized()
         }
     }
-    fun save(context:Context){
+    fun save(context:Context,pack:String?=null){
         val v=normalized()
-        context.getSharedPreferences("motodash",Context.MODE_PRIVATE).edit().putFloat("nominal_v",v.nominalV.toFloat()).putFloat("rated_ah",v.ratedAh.toFloat()).putInt("reserve",v.reserve).putBoolean("day_theme",v.day).putBoolean("alerts",v.alerts).putInt("alert_delta",v.deltaMv).putInt("alert_temp",v.temperatureC).putInt("alert_soc",v.lowSoc).apply()
+        fun k(name:String)=profileKey(pack,name)
+        context.getSharedPreferences("motodash",Context.MODE_PRIVATE).edit().putFloat(k("nominal_v"),v.nominalV.toFloat()).putFloat(k("rated_ah"),v.ratedAh.toFloat()).putInt(k("reserve"),v.reserve).putBoolean("day_theme",v.day).putBoolean(k("alerts"),v.alerts).putInt(k("alert_delta"),v.deltaMv).putInt(k("alert_temp"),v.temperatureC).putInt(k("alert_soc"),v.lowSoc).apply()
     }
 }
 enum class Reminder(val label:String){DELTA("电芯压差提醒"),TEMP("温度提醒"),SOC("低电量提醒")}

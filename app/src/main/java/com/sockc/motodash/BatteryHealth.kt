@@ -1,7 +1,7 @@
 package com.sockc.motodash
 
 import kotlin.math.abs
-data class BmsCounters(val soh:Int?=null,val cycleAh:Double?=null,val dischargeAh:Double?=null,val chargeAh:Double?=null,val dischargeSeconds:Long?=null,val chargeSeconds:Long?=null,val lastChargeSeconds:Long?=null)
+data class BmsCounters(val soh:Int?=null,val cycleAh:Double?=null,val dischargeAh:Double?=null,val chargeAh:Double?=null,val dischargeSeconds:Long?=null,val chargeSeconds:Long?=null,val lastChargeSeconds:Long?=null,val chargeRemainingMinutes:Int?=null)
 data class CellSnapshot(val at:Long,val soc:Int,val current:Double,val cells:List<Int>){
     val band get()=(soc.coerceIn(0,100)/20).coerceAtMost(4)
     val delta get()=(cells.maxOrNull()?:0)-(cells.minOrNull()?:0)
