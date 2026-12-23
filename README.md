@@ -88,6 +88,12 @@ Android 原生 Kotlin / Compose。固定包名 `com.sockc.motodash`。面向小�
 - 正常 ANT warningFlagBit 状态（例如充放电与 MOS 开启）不再触发通用警告；保护标志、真实告警、未知标志及自定义提醒仍提示核对。参考官方协议 https://support-wiki.antbms.com/docs/app-help-documentation/bluetooth-protocol/connection-protocol/english/index.html 。旧固件标志解释仍需核对。
 - 新六宫格、车机音乐快捷控制及 GPS 时速需要该实车验证，IoT 实验类别不代表 Google Play 认可车辆遥测仪表。
 
+## V0.12.0 动态本地仪表实验
+- 设置 → 动态网页仪表：先启动原有 BMS 监控，手动开启，仅监听手机 127.0.0.1 随机端口，每次开启生成随机授权路径。复制完整地址到手机浏览器或 CarWebWide，停车测试；不需要外网、不监听热点或 LAN、不开放跨域、不上传、不提供写接口。退出监控或手动关闭即停止，进程重启不会自动开放。地址仅当前会话有效，勿分享。
+- 自适应双动画仪表（若主机实际尺寸判断不合适，可复制精简版或详细版固定布局地址）：GPS 时速 / 有符号 BMS 功率、SOC、续航、压差；宽屏展开电压、电流、容量、温度和里程，电芯细节仅在有效 GPS 低速/静止时展示（仍请停车检查）。正负功率表示放电/充入，不仅凭负功率断言动能回收。过期数据留空，独立 GPS/BMS 新鲜度；动画只平滑视觉，不估造传感器数据。
+- 自适应日夜主题跟随网页系统偏好，也可停车后通过手机设置中的日/夜链接选择。分屏、音乐保持由 Android Auto / CarWebWide 主机管理，不伪装导航或媒体类别，不绕过行驶限制，不控制音乐。
+- 本地浏览器地址若被第三方客户端拦截、进程网络隔离或 AA 主机不允许分屏，原六宫格/经典列表继续可用。真实 CarWebWide 是否接受回环地址、实际窗口尺寸、动画帧率均待实车停车验证。现有 BMS 通道及历史数据不变。
+
 ## 固定签名（首次配置）
 在自己可信电脑安装 Java、openssl、GitHub CLI，登录有仓库权限的 GitHub 账户后执行：
 
@@ -97,7 +103,7 @@ cd MotoDash
 bash scripts/setup-signing.sh
 ```
 
-脚本创建或复用一份私有 PKCS12，保存在 `~/.motodash-signing/`；需离线备份全部文件。不要上传私钥到公开仓库或 Actions artifacts。之后在 [Actions](https://github.com/sockc/MotoDash/actions/workflows/android.yml) 手动 Run workflow。成功后下载 `MotoDash-v0.11.0-fixed-signed` 产物。CI 核验签名指纹，只有配置固定密钥才会输出正式可安装 APK，不分发临时 debug 签名。
+脚本创建或复用一份私有 PKCS12，保存在 `~/.motodash-signing/`；需离线备份全部文件。不要上传私钥到公开仓库或 Actions artifacts。之后在 [Actions](https://github.com/sockc/MotoDash/actions/workflows/android.yml) 手动 Run workflow。成功后下载 `MotoDash-v0.12.0-fixed-signed` 产物。CI 核验签名指纹，只有配置固定密钥才会输出正式可安装 APK，不分发临时 debug 签名。
 
 后续升级必须使用原签名与包名，并提高 versionCode。不要重复生成密钥。现有项目固定签名已配置，后续不应重新生成。
 

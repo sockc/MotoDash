@@ -30,6 +30,10 @@ jobs:
           if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
             "$sdkmanager" "platforms;android-35" "build-tools;35.0.0"
           fi
+      - name: Check dashboard JavaScript
+        run: |
+          python3 -c 'from pathlib import Path; s=Path("app/src/main/assets/dashboard.html").read_text(); Path("/tmp/motodash-dashboard.js").write_text(s.split("<script>",1)[1].split("</script>",1)[0])'
+          node --check /tmp/motodash-dashboard.js
       - name: Compile and test
         run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
       - name: Fixed release signature
@@ -58,28 +62,28 @@ jobs:
           actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' dist/signature.txt | tr '[:upper:]' '[:lower:]')
           [[ "$actual" == "$EXPECTED" ]]
           [[ "$actual" == "28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33" ]]
-          cp "$apk" dist/MotoDash-v0.11.0.apk
-          (cd dist && sha256sum MotoDash-v0.11.0.apk > SHA256SUMS)
+          cp "$apk" dist/MotoDash-v0.12.0.apk
+          (cd dist && sha256sum MotoDash-v0.12.0.apk > SHA256SUMS)
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: steps.signed.outputs.signed == 'true'
         with:
-          name: MotoDash-v0.11.0-fixed-signed
+          name: MotoDash-v0.12.0-fixed-signed
           path: dist/
           if-no-files-found: error
-  publish-v0-11-0:
+  publish-v0-12-0:
     needs: build
     if: needs.build.outputs.signed == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     concurrency:
-      group: motodash-release-v0.11.0
+      group: motodash-release-v0.12.0
       cancel-in-progress: false
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: MotoDash-v0.11.0-fixed-signed
+          name: MotoDash-v0.12.0-fixed-signed
           path: dist/
       - name: Verify and publish release
         env:
@@ -90,8 +94,8 @@ jobs:
           set -euo pipefail
           (cd dist && sha256sum --check SHA256SUMS)
           grep -Fx 'Signer #1 certificate SHA-256 digest: 28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33' dist/signature.txt
-          if gh release view v0.11.0 --repo "$GH_REPO" >/dev/null 2>&1; then
+          if gh release view v0.12.0 --repo "$GH_REPO" >/dev/null 2>&1; then
             echo "Release already exists; will not overwrite."
             exit 0
           fi
-          gh release create v0.11.0 dist/MotoDash-v0.11.0.apk dist/SHA256SUMS dist/signature.txt --repo "$GH_REPO" --target "$GITHUB_SHA" --title "MotoDash V0.11.0" --notes "Android Auto 六宫格仪表、GPS 时速、经典列表兼容选项；部分正常 BMS 标志不再误报警。音乐快捷控制由 Android Auto 主机提供，不强制分屏，不伪装应用类别。保持已实车验证的 ANT 通道 A 与固定签名，新的车机布局待实车验证。"
+          gh release create v0.12.0 dist/MotoDash-v0.12.0.apk dist/SHA256SUMS dist/signature.txt --repo "$GH_REPO" --target "$GITHUB_SHA" --title "MotoDash V0.12.0" --notes "动态双仪表、响应式精简与详细布局、仅本机回环只读网页（CarWebWide 停车测试）。不更改原 Android Auto 模板及 ANT 协议。固定签名；未实车验证分屏。"

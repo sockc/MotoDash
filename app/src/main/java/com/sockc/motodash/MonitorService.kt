@@ -21,7 +21,7 @@ data class Dashboard(val status:String="未连接",val devices:List<Device> = em
 class MonitorService:Service(){
     companion object {
         val data=MutableStateFlow(Dashboard())
-        const val SCAN="scan"; const val CONNECT="connect"; const val STOP="stop"; const val RESET="reset"; const val LOG_READ="log_read"; const val LOG_STOP="log_stop";const val OVERLAY_ON="overlay_on";const val OVERLAY_OFF="overlay_off"
+        const val WEB_ON="web_on";const val WEB_OFF="web_off";const val SCAN="scan"; const val CONNECT="connect"; const val STOP="stop"; const val RESET="reset"; const val LOG_READ="log_read"; const val LOG_STOP="log_stop";const val OVERLAY_ON="overlay_on";const val OVERLAY_OFF="overlay_off"
         private val SERVICE=UUID.fromString("0000ffe0-0000-1000-8000-00805f9b34fb")
         private fun characteristicId(n:Int)=UUID.fromString("0000"+n.toString(16)+"-0000-1000-8000-00805f9b34fb")
         private val CCC=UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
@@ -101,7 +101,9 @@ class MonitorService:Service(){
     }
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
         when(intent?.action){
-            STOP -> {stopSelf();return START_NOT_STICKY}
+            STOP -> {DashboardWeb.stop();stopSelf();return START_NOT_STICKY}
+            WEB_ON -> {if(foreground)DashboardWeb.start(this);else stopSelf();return START_NOT_STICKY}
+            WEB_OFF -> {DashboardWeb.stop();if(!foreground)stopSelf();return START_NOT_STICKY}
             OVERLAY_ON -> {if(foreground){overlay.show();overlay.render(data.value,now())}else stopSelf();return START_NOT_STICKY}
             OVERLAY_OFF -> {overlay.hide();if(!foreground)stopSelf();return START_NOT_STICKY}
             LOG_READ -> {
@@ -305,5 +307,5 @@ class MonitorService:Service(){
         try{loc.requestLocationUpdates(LocationManager.GPS_PROVIDER,1000L,0f,listener,Looper.getMainLooper());gpsRunning=true;data.update{it.copy(gpsStatus="GPS 定位中")}}catch(e:Exception){data.update{it.copy(gpsStatus="GPS 不可用")}}
     }
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);if(data.value.overlay)overlay.clamp()}
-    override fun onDestroy(){if(data.value.overlay)overlay.hide();foreground=false;address=null;stopScan();closeLink();handler.removeCallbacksAndMessages(null);if(gpsRunning)runCatching{loc.removeUpdates(listener)};data.update{it.copy(active=false,status="已停止",speed=null,gpsAt=0,gpsStatus="已停止",diagnostics=it.diagnostics.copy(capture=false))};super.onDestroy()}
+    override fun onDestroy(){DashboardWeb.stop();if(data.value.overlay)overlay.hide();foreground=false;address=null;stopScan();closeLink();handler.removeCallbacksAndMessages(null);if(gpsRunning)runCatching{loc.removeUpdates(listener)};data.update{it.copy(active=false,status="已停止",speed=null,gpsAt=0,gpsStatus="已停止",diagnostics=it.diagnostics.copy(capture=false))};super.onDestroy()}
 }

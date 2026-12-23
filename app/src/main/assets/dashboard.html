@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>MotoDash</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1118;--panel:#131e29;--line:#283746;--ink:#f3f8fc;--muted:#a9bac8;--mint:#42e3b0;--blue:#69b5ff;--amber:#ffd071}
+:root.day{color-scheme:light;--bg:#e9eff4;--panel:#fff;--line:#c8d6e0;--ink:#132534;--muted:#43586a;--mint:#007858;--blue:#075da8;--amber:#995500}
+*{box-sizing:border-box}html,body{margin:0;min-height:100%;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,sans-serif;font-variant-numeric:tabular-nums}body{padding:clamp(7px,1.8vw,16px);min-height:100dvh}main{max-width:1450px;margin:auto;display:grid;gap:clamp(6px,1.3vw,12px)}
+header{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:clamp(11px,2.4vw,16px);line-height:1.2}.brand{font-weight:760;letter-spacing:.025em}#status{color:var(--muted);text-align:right}#status.ok{color:var(--mint)}#status.alert{color:var(--amber)}
+.gauges{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.dial{background:var(--panel);border-radius:14px;min-width:0;position:relative;display:grid;place-items:center;min-height:100px;height:clamp(130px,43vh,264px);overflow:hidden}.dial canvas{width:100%;height:100%;position:absolute;inset:0}.dialText{position:relative;text-align:center;pointer-events:none;padding-top:4px}.num{font-size:clamp(32px,10vw,76px);font-weight:760;letter-spacing:-.045em;line-height:1.05}.power .num{font-size:clamp(26px,8vw,64px)}.unit{color:var(--muted);font-size:clamp(12px,2.5vw,17px)}.sub{margin-top:5px;font-weight:650;font-size:clamp(11px,2.4vw,15px);color:var(--mint)}.power .sub{color:var(--blue)}.power.in .sub{color:var(--mint)}
+.metrics,.details{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.tile{min-width:0;border-radius:10px;background:var(--panel);padding:clamp(6px,1.6vw,13px);display:flex;flex-direction:column;gap:3px}.label{font-size:clamp(10px,2.2vw,14px);color:var(--muted);white-space:nowrap}.value{font-size:clamp(18px,4.6vw,32px);font-weight:690;white-space:nowrap;letter-spacing:-.025em}.value small{font-size:.53em;font-weight:500;color:var(--muted);letter-spacing:0}.battery .value{color:var(--mint)}.bar{height:5px;background:var(--line);border-radius:4px;overflow:hidden}.bar i{display:block;width:0;height:100%;background:var(--mint);transition:width .23s ease}
+.details,.cellPanel{display:none}.cellPanel{background:var(--panel);padding:10px;border-radius:12px}.cellHead{display:flex;justify-content:space-between;gap:6px;color:var(--muted);font-size:12px}.cells{height:46px;display:flex;align-items:end;gap:3px;margin-top:8px}.cells i{flex:1;background:var(--mint);border-radius:3px 3px 0 0}.cells i.low{background:var(--amber)}.cells i.high{background:var(--blue)}.foot{font-size:10px;color:var(--muted);text-align:center}
+@media(min-width:660px) and (min-height:330px){main{grid-template-columns:1.3fr 1fr;align-items:stretch}header,.foot,.cellPanel{grid-column:1/-1}.gauges{grid-row:2/4;align-items:stretch}.dial{height:auto;min-height:clamp(190px,42vh,330px)}.num{font-size:clamp(44px,6.6vw,90px)}.power .num{font-size:clamp(32px,5.5vw,76px)}.metrics{grid-column:2}.details{display:grid;grid-column:2;grid-template-columns:repeat(2,minmax(0,1fr))}.value{font-size:clamp(19px,2.7vw,34px)}.label{font-size:clamp(10px,1.3vw,14px)}.cellPanel.visible{display:block}}
+@media(max-height:255px){.dial{height:105px;min-height:100px}.num{font-size:36px}.power .num{font-size:30px}.tile{padding:5px}.foot{display:none}.gauges,.metrics,main{gap:5px}}
+:root.force-full .details{display:grid}:root.force-full .cellPanel.visible{display:block}:root.force-compact main{grid-template-columns:1fr}:root.force-compact .gauges{grid-row:auto}:root.force-compact .dial{height:clamp(130px,43vh,264px);min-height:100px}:root.force-compact .metrics{grid-column:1}:root.force-compact .details,:root.force-compact .cellPanel{display:none}
+@media(prefers-reduced-motion:reduce){.bar i{transition:none}}
+</style></head>
+<body><main>
+<header><span class="brand">MotoDash</span><span id="status">等待实时数据</span></header>
+<section class="gauges"><div class="dial"><canvas id="speedArc" aria-hidden="true"></canvas><div class="dialText"><div class="num" id="speed">—</div><div class="unit">km/h</div><div class="sub">GPS 时速</div></div></div>
+<div class="dial power" id="powerDial"><canvas id="powerArc" aria-hidden="true"></canvas><div class="dialText"><div class="num" id="power">—</div><div class="unit">kW</div><div class="sub" id="powerMode">电池功率</div></div></div></section>
+<section class="metrics"><div class="tile battery"><div class="label">剩余电量</div><div class="value"><span id="soc">—</span><small> %</small></div><div class="bar"><i id="socbar"></i></div></div><div class="tile"><div class="label">估算续航</div><div class="value"><span id="range">—</span><small> km</small></div></div><div class="tile"><div class="label">电芯压差</div><div class="value"><span id="delta">—</span><small> mV</small></div></div></section>
+<section class="details">
+<div class="tile"><div class="label">总电压</div><div class="value"><span id="voltage">—</span><small> V</small></div></div>
+<div class="tile"><div class="label">电流</div><div class="value"><span id="current">—</span><small> A</small></div></div>
+<div class="tile"><div class="label">剩余容量</div><div class="value"><span id="remaining">—</span><small> Ah</small></div></div>
+<div class="tile"><div class="label">额定容量</div><div class="value"><span id="capacity">—</span><small> Ah</small></div></div>
+<div class="tile"><div class="label">电池最高温度</div><div class="value"><span id="temp">—</span><small> °C</small></div></div>
+<div class="tile"><div class="label">MOS 温度</div><div class="value"><span id="mos">—</span><small> °C</small></div></div>
+<div class="tile"><div class="label">本次里程</div><div class="value"><span id="distance">—</span><small> km</small></div></div>
+<div class="tile"><div class="label">历史平均电耗</div><div class="value"><span id="consumption">—</span><small> Wh/km</small></div></div>
+</section>
+<section class="cellPanel" id="cellPanel"><div class="cellHead"><span id="cellLabel">电芯电压</span><span id="cellBounds"></span></div><div class="cells" id="cells"></div></section>
+<footer class="foot">GPS 辅助显示 · 非原车仪表 · 详细数据请停车核对</footer>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), finite=x=>typeof x==='number'&&Number.isFinite(x), fmt=(x,n=0)=>finite(x)?x.toFixed(n):'—';
+const params=new URLSearchParams(location.search),theme=params.get('theme'),layout=params.get('layout');
+if(layout==='full'||layout==='compact')document.documentElement.classList.add('force-'+layout);
+let latest=null, gpsUntil=0, bmsUntil=0, contactUntil=0, speedDraw=null,powerDraw=null, lastFrame=performance.now(), cellKey='';
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const set=(id,x)=>{const e=$(id);if(e.textContent!==x)e.textContent=x};
+function draw(c,value,scale,color){
+ const rect=c.getBoundingClientRect();if(!rect.width||!rect.height)return;
+ const d=Math.min(devicePixelRatio||1,2),w=Math.round(rect.width*d),h=Math.round(rect.height*d);
+ if(c.width!==w||c.height!==h){c.width=w;c.height=h}
+ const ctx=c.getContext('2d');ctx.setTransform(d,0,0,d,0,0);ctx.clearRect(0,0,rect.width,rect.height);
+ const r=Math.max(16,Math.min(rect.width*.43,rect.height*.42)),cx=rect.width/2,cy=rect.height/2, start=Math.PI*.75,span=Math.PI*1.5;
+ const style=getComputedStyle(document.documentElement);ctx.lineWidth=Math.max(4,r*.10);ctx.lineCap='round';
+ ctx.strokeStyle=style.getPropertyValue('--line');ctx.beginPath();ctx.arc(cx,cy,r,start,start+span);ctx.stroke();
+ if(value!==null&&Math.abs(value)>0){ctx.strokeStyle=style.getPropertyValue(color);ctx.beginPath();ctx.arc(cx,cy,r,start,start+span*Math.min(1,Math.abs(value)/scale));ctx.stroke()}
+}
+function clear(){latest=null;gpsUntil=bmsUntil=contactUntil=0;speedDraw=powerDraw=null}
+function render(t){
+ const now=performance.now(), s=latest, connected=s&&now<contactUntil, gps=connected&&now<gpsUntil&&finite(s.speed), batt=connected&&now<bmsUntil&&finite(s.power);
+ const speed=gps?s.speed:null,power=batt?s.power:null, dt=Math.min(100,Math.max(0,t-lastFrame));lastFrame=t;
+ function smooth(old,target){return target===null?null:old===null||reduce?target:old+(target-old)*(1-Math.exp(-dt/105))}
+ speedDraw=smooth(speedDraw,speed);powerDraw=smooth(powerDraw,power);
+ set('speed',fmt(speed));set('power',fmt(power,2));set('powerMode',power===null?'电池功率':power<-.02?'充入功率':power>.02?'放电功率':'待机功率');
+ $('powerDial').classList.toggle('in',power!==null&&power<-.02);
+ draw($('speedArc'),speedDraw,Math.max(120,Math.ceil((speed||0)/20)*20),'--mint');draw($('powerArc'),powerDraw,Math.max(10,Math.ceil(Math.abs(power||0)/5)*5),power!==null&&power<-.02?'--mint':'--blue');
+ const mode=!connected?'本机连接中断':!batt?(s.state==='stopped'?'监控已停止':'等待 BMS 数据'):s.state==='protection'?'BMS 保护 · 停车核对':s.state==='warning'?'电池提醒 · 停车核对':'BMS 已连接';
+ set('status',mode);$('status').className=batt?(s.state==='online'?'ok':'alert'):'';
+ for(const [id,digits] of [['soc',0],['range',0],['delta',0],['voltage',2],['current',1],['remaining',1],['capacity',1],['temp',0],['mos',0],['consumption',0]])set(id,fmt(batt?s[id]:null,digits));
+ set('distance',fmt(connected?s.distance:null,2));
+ $('socbar').style.width=batt&&finite(s.soc)?Math.max(0,Math.min(100,s.soc))+'%':'0%';
+ const cells=batt&&gps&&speed<=1&&Array.isArray(s.cells)?s.cells.filter(finite):[], key=cells.join(',');
+ $('cellPanel').classList.toggle('visible',cells.length>0);
+ if(key!==cellKey){cellKey=key;$('cells').replaceChildren();if(cells.length){const min=Math.min(...cells),max=Math.max(...cells);set('cellLabel',cells.length+' 串电芯');set('cellBounds',fmt(min/1000,3)+' – '+fmt(max/1000,3)+' V');for(const v of cells){const el=document.createElement('i');el.style.height=(40+55*Math.max(0,Math.min(1,(v-2500)/1800)))+'%';el.className=min===max?'':v===min?'low':v===max?'high':'';$('cells').append(el)}}}
+ requestAnimationFrame(render);
+}
+async function poll(){
+ if(document.hidden){clear();setTimeout(poll,500);return}
+ const start=performance.now(),controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),900);
+ try{
+  const response=await fetch('data',{cache:'no-store',credentials:'omit',signal:controller.signal,redirect:'error'});
+  if(!response.ok)throw Error('offline');const s=await response.json(),now=performance.now();
+  if(document.hidden)throw Error('hidden');
+  latest=s;contactUntil=now+1200;gpsUntil=start+Math.min(3000,Math.max(0,Number(s.gpsTtl)||0));bmsUntil=start+Math.min(3000,Math.max(0,Number(s.batteryTtl)||0));
+  document.documentElement.classList.toggle('day',theme==='day'||(theme!=='night'&&s.day===true));
+ }catch(e){clear()}finally{clearTimeout(timeout);setTimeout(poll,350)}
+}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)clear()});
+document.documentElement.classList.toggle('day',theme==='day'||(theme!=='night'&&matchMedia('(prefers-color-scheme: light)').matches));
+requestAnimationFrame(render);poll();
+</script></body></html>
