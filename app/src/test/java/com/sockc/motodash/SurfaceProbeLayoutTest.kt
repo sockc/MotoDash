@@ -16,6 +16,15 @@ class SurfaceProbeLayoutTest{
         assertFalse(r.wide)
         assertNull(SurfaceProbeLayout.calculate(800,480,160,ProbeRect(0,0,300,480),ProbeRect(400,0,800,480)))
     }
+    @Test fun actualRc2HostAreas(){
+        val split=ProbeRect(291,31,620,388)
+        val full=ProbeRect(11,78,629,399)
+        val compact=SurfaceProbeLayout.calculate(640,410,140,split,split)!!
+        val wide=SurfaceProbeLayout.calculate(640,410,140,full,full)!!
+        assertFalse(compact.wide);assertEquals(329,compact.bounds.width);assertEquals(357,compact.bounds.height)
+        assertTrue(wide.wide);assertEquals(618,wide.bounds.width);assertEquals(321,wide.bounds.height)
+        assertEquals(split,compact.bounds);assertEquals(full,wide.bounds)
+    }
     @Test fun dpiAndUnexpectedBounds(){
         assertFalse(SurfaceProbeLayout.calculate(1000,480,320,ProbeRect(0,0,1000,480),null)!!.wide)
         assertEquals(ProbeRect(0,0,800,480),SurfaceProbeLayout.calculate(800,480,160,ProbeRect(-20,-20,900,520),null)!!.bounds)

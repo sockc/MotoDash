@@ -1,9 +1,13 @@
 package com.sockc.motodash
 
 import kotlin.math.exp
+import kotlin.math.abs
 
 /** Drawing animation is visual only: numeric readings are never interpolated. */
-data class SurfaceFrame(val snapshot:WebDashboardSnapshot,val speedArc:Double?,val powerArc:Double?)
+data class SurfaceFrame(val snapshot:WebDashboardSnapshot,val speedArc:Double?,val powerArc:Double?){
+    val animating get()= (speedArc!=null&&snapshot.speed!=null&&abs(speedArc-snapshot.speed)>0.05) ||
+        (powerArc!=null&&snapshot.power!=null&&abs(powerArc-snapshot.power)>0.005)
+}
 class SurfaceTelemetry{
     private var sample:WebDashboardSnapshot?=null
     private var sampleAt=0L
@@ -27,12 +31,12 @@ class SurfaceTelemetry{
             state=if(!battery&&raw.state!="stopped")"waiting" else raw.state)
         val dt=(now-lastFrameAt).coerceIn(0,100).toDouble()
         val gain=1-exp(-dt/105.0)
-        fun smooth(prev:Double?,target:Double?):Double?{
+        fun smooth(prev:Double?,target:Double?,epsilon:Double):Double?{
             if(target==null||!target.isFinite())return null
-            if(prev==null||prev*target<0)return target
+            if(prev==null||prev*target<0||abs(prev-target)<=epsilon)return target
             return prev+(target-prev)*gain
         }
-        speedArc=smooth(speedArc,v.speed);powerArc=smooth(powerArc,v.power);lastFrameAt=now
+        speedArc=smooth(speedArc,v.speed,0.05);powerArc=smooth(powerArc,v.power,0.005);lastFrameAt=now
         return SurfaceFrame(v,speedArc,powerArc)
     }
 }

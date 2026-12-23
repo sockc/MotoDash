@@ -1,4 +1,4 @@
-# MotoDash 智能仪表 · V0.11.0
+# MotoDash 智能仪表 · V0.13.0 RC3
 
 Android 原生 Kotlin / Compose。固定包名 `com.sockc.motodash`。面向小牛 FX 风速 + ANT@BLE24CBUB / 20S 电池的只读监控候选版本。
 
@@ -105,6 +105,12 @@ Android 原生 Kotlin / Compose。固定包名 `com.sockc.motodash`。面向小�
 - Canvas 渲染器：精简双仪表 + 电量/续航/压差；宽区域独立 8 项详细数据（总电压、电流、剩余容量、额定容量、温度、MOS、里程、平均电耗）。按 host 可见/稳定区域及 DPI 计算布局。车机主题跟随系统，可手动深色/浅色。数值为真实采集，圆弧平滑过渡，持有数据独立 TTL 到期立即留空，不模拟速度。负功率表示充入，不仅凭符号断言回收。
 - 不声明正在导航、不控制音乐/BMS、不修改历史；仍是实验性预发布，停车测试，非官方认可纯遥测类别。RC2 实际动画/layout/主题尚待车机验证。
 
+## V0.13.0 RC3
+- RC2 实车确认分屏 (329×357, 640×410 @140dpi, 291,31,620,388) 与详细全屏正常，分屏 597 帧零错误。停车照片不代表运动动画已验收。
+- 移除原生仪表冗余标题，将表盘和八项全屏数据提升至主机安全区顶部；保留 host visible/stable 交集（全屏此前顶部为 y=78），不在主机保留区显示内容。精简区增加剩余/额定 Ah 和 SOC 条。
+- 速度表按平滑弧值从灰、绿、青、蓝至琥珀连续渐变；配色不是道路限速或安全速度阈值。功率灰/蓝/琥珀（放电）与绿（充入），保护状态红字。数字始终显示新鲜原始读数；定位缺失与 BMS 过期独立清空。快变约 30fps、静态约 10fps；原采样和 TTL 不变。保留现有历史电耗估算续航（最近最多 10 个有效骑行段，非最近 10 km）。
+- 固定签名 Build 19，保持包名、蓝牙、历史及原生/经典入口不变。RC3 是实验预发布，实际主题、动画和全屏留白仍需车机停车验收，不替代原车仪表。
+
 ## 固定签名（首次配置）
 在自己可信电脑安装 Java、openssl、GitHub CLI，登录有仓库权限的 GitHub 账户后执行：
 
@@ -114,7 +120,7 @@ cd MotoDash
 bash scripts/setup-signing.sh
 ```
 
-脚本创建或复用一份私有 PKCS12，保存在 `~/.motodash-signing/`；需离线备份全部文件。不要上传私钥到公开仓库或 Actions artifacts。之后在 [Actions](https://github.com/sockc/MotoDash/actions/workflows/android.yml) 手动 Run workflow。成功后下载 `MotoDash-v0.13.0-rc2-fixed-signed` 产物。CI 核验签名指纹，只有配置固定密钥才会输出正式可安装 APK，不分发临时 debug 签名。
+脚本创建或复用一份私有 PKCS12，保存在 `~/.motodash-signing/`；需离线备份全部文件。不要上传私钥到公开仓库或 Actions artifacts。之后在 [Actions](https://github.com/sockc/MotoDash/actions/workflows/android.yml) 手动 Run workflow。成功后下载 `MotoDash-v0.13.0-rc3-fixed-signed` 产物。CI 核验签名指纹，只有配置固定密钥才会输出正式可安装 APK，不分发临时 debug 签名。
 
 后续升级必须使用原签名与包名，并提高 versionCode。不要重复生成密钥。现有项目固定签名已配置，后续不应重新生成。
 

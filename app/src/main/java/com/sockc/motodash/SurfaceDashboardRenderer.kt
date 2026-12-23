@@ -8,6 +8,8 @@ import android.graphics.Typeface
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.min
+import kotlin.math.cos
+import kotlin.math.sin
 
 /** Original native dashboard. All text is contained inside the host-provided safe rectangle. */
 class SurfaceDashboardRenderer{
@@ -24,7 +26,7 @@ class SurfaceDashboardRenderer{
         c.drawColor(p.bg);c.save();c.clipRect(r.left,r.top,r.right,r.bottom)
         try{
             val w=r.width.toFloat();val h=r.height.toFloat();val x=r.left.toFloat();val y=r.top.toFloat()
-            val margin=min(w*.024f,h*.032f)
+            val margin=min(w*.021f,h*.025f)
             fun text(t:String,cx:Float,baseline:Float,size:Float,maxW:Float,color:Int,bold:Boolean=false){
                 paint.style=Paint.Style.FILL;paint.typeface=if(bold)medium else regular
                 paint.textAlign=Paint.Align.CENTER;paint.color=color;paint.textSize=size.coerceAtLeast(1f)
@@ -37,37 +39,47 @@ class SurfaceDashboardRenderer{
                 val radius=min(right-left,bottom-top)*.12f
                 c.drawRoundRect(left,top,right,bottom,radius,radius,paint)
             }
-            val leftWidth=if(wide)w*.56f else w
+            val leftWidth=if(wide)w*.57f else w
             val statLabel=min(h*.044f,leftWidth*.041f)
             val state=when(v.state){"online"->"BMS 已连接";"protection"->"BMS 保护 · 停车核对";"warning"->"电池提醒 · 停车核对";else->"等待有效数据"}
-            val statusColor=if(v.state=="online")p.green else if(v.state=="warning"||v.state=="protection")p.amber else p.muted
-            text("MotoDash",x+leftWidth*.5f,y+h*.072f,min(h*.059f,leftWidth*.052f),leftWidth*.9f,p.ink,true)
-            if(wide)text("电池与行程",x+leftWidth+(w-leftWidth)*.5f,y+h*.072f,min(h*.059f,(w-leftWidth)*.075f),(w-leftWidth)*.9f,p.ink,true)
-            val gaugeTop=y+h*.10f
-            val gaugeBottom=y+h*.69f
+            val statusColor=if(v.state=="online")p.green else if(v.state=="protection") { if(day)rgb(174,24,32) else rgb(255,118,124) } else if(v.state=="warning")p.amber else p.muted
+            // No decorative header: use the host safe area's top edge.
+            val gaugeTop=y+margin
+            val gaugeBottom=y+h*(if(wide).62f else .55f)
             val cellW=(leftWidth-3*margin)/2
-            val powerColor=if((v.power?:0.0)<0)p.green else p.blue
+            val speedColor=SurfaceGaugeColors.speed(frame.speedArc,day)
+            val powerColor=SurfaceGaugeColors.power(frame.powerArc,day)
             fun dial(index:Int,number:String,unit:String,label:String,arc:Double?,limit:Double,color:Int){
                 val l=x+margin+index*(cellW+margin);val rr=l+cellW
                 panel(l,gaugeTop,rr,gaugeBottom)
-                val cx=(l+rr)/2;val cy=gaugeTop+(gaugeBottom-gaugeTop)*.47f
-                val rad=min(cellW*.405f,(gaugeBottom-gaugeTop)*.385f)
+                val cx=(l+rr)/2
+                val rad=min(cellW*.43f,(gaugeBottom-gaugeTop)*.43f)
+                val cy=gaugeTop+rad*1.22f
                 val oval=RectF(cx-rad,cy-rad,cx+rad,cy+rad)
-                paint.style=Paint.Style.STROKE;paint.strokeCap=Paint.Cap.ROUND;paint.strokeWidth=(rad*.105f).coerceAtLeast(2f);paint.color=p.line
+                paint.style=Paint.Style.STROKE;paint.strokeCap=Paint.Cap.ROUND;paint.strokeWidth=(rad*.13f).coerceAtLeast(2f);paint.color=p.line
                 c.drawArc(oval,135f,270f,false,paint)
                 if(arc!=null&&arc.isFinite()){
                     paint.color=color
                     val sweep=(abs(arc)/limit).coerceIn(0.0,1.0)*270.0
                     if(sweep>0)c.drawArc(oval,135f,sweep.toFloat(),false,paint)
                 }
+                // Fixed scale tick marks and endpoint; no extra animated ornament.
+                paint.strokeCap=Paint.Cap.BUTT;paint.strokeWidth=(rad*.021f).coerceAtLeast(1f)
+                paint.color=p.muted
+                for(i in 0..12){
+                    val a=Math.toRadians(135.0+270.0*i/12)
+                    val outer=rad*.83f;val inner=rad*(if(i%3==0).73f else .78f)
+                    c.drawLine(cx+cos(a).toFloat()*inner,cy+sin(a).toFloat()*inner,
+                        cx+cos(a).toFloat()*outer,cy+sin(a).toFloat()*outer,paint)
+                }
                 // Readable digital values are independent from arc interpolation.
-                text(number,cx,cy+rad*.14f,rad*(if(index==0).78f else .62f),cellW*.82f,p.ink,true)
+                text(number,cx,cy+rad*.14f,rad*(if(index==0).78f else .62f),cellW*.82f,color,true)
                 text(unit,cx,cy+rad*.46f,rad*.24f,cellW*.8f,p.muted)
-                text(label,cx,gaugeBottom-(gaugeBottom-gaugeTop)*.065f,min(rad*.23f,h*.047f),cellW*.90f,color,true)
+                text(label,cx,gaugeBottom-rad*.15f,min(rad*.27f,h*.052f),cellW*.90f,color,true)
             }
-            dial(0,fmt(v.speed),"km/h","GPS 时速",frame.speedArc,120.0,p.green)
+            dial(0,fmt(v.speed),"km/h","GPS 时速",frame.speedArc,120.0,speedColor)
             dial(1,fmt(v.power,2),"kW",if(v.power==null)"电池功率" else if(v.power<0)"充入功率" else "放电功率",frame.powerArc,10.0,powerColor)
-            val statTop=y+h*.72f;val statBottom=y+h*.90f
+            val statTop=gaugeBottom+margin;val statBottom=y+h*(if(wide).87f else .76f)
             val statW=(leftWidth-4*margin)/3
             val stats=listOf("电量" to (v.soc?.let{"$it%"}?:"—"),"估算续航" to (fmt(v.range)+" km"),"压差" to (v.delta?.let{"$it mV"}?:"—"))
             stats.forEachIndexed{i,pair->
@@ -76,12 +88,23 @@ class SurfaceDashboardRenderer{
                 text(pair.first,cx,statTop+(statBottom-statTop)*.33f,statLabel,statW*.9f,p.muted)
                 text(pair.second,cx,statTop+(statBottom-statTop)*.78f,min(h*.070f,statW*.26f),statW*.92f,if(i==0)p.green else p.ink,true)
             }
+            // Capacity and battery bar use only fresh BMS SOC and Ah; no inferred capacity.
+            if(!wide){
+                val top=statBottom+margin;val bottom=y+h*.92f
+                panel(x+margin,top,x+leftWidth-margin,bottom)
+                val capacity=if(v.remaining!=null&&v.capacity!=null)fmt(v.remaining,1)+" / "+fmt(v.capacity,1)+" Ah" else "—"
+                text("剩余容量  "+capacity,x+leftWidth/2,top+(bottom-top)*.48f,min(h*.048f,leftWidth*.052f),leftWidth-4*margin,p.ink,true)
+                val barL=x+2*margin;val barR=x+leftWidth-2*margin
+                val barTop=top+(bottom-top)*.65f;val barBottom=top+(bottom-top)*.82f
+                panel(barL,barTop,barR,barBottom,p.line)
+                v.soc?.coerceIn(0,100)?.takeIf{it>0}?.let{panel(barL,barTop,barL+(barR-barL)*it/100f,barBottom,p.green)}
+            }
             text(state,x+leftWidth/2,y+h*.975f,min(h*.043f,leftWidth*.043f),leftWidth*.93f,statusColor)
             if(wide){
                 val rw=w-leftWidth
                 val detailW=(rw-3*margin)/2
-                val detailTop=y+h*.10f
-                val rowH=(h*.80f-3*margin)/4
+                val detailTop=y+margin
+                val rowH=(h*.92f-margin-3*margin)/4
                 val data=listOf("总电压" to (fmt(v.voltage,2)+" V"),"电流" to (fmt(v.current,1)+" A"),
                     "剩余容量" to (fmt(v.remaining,1)+" Ah"),"额定容量" to (fmt(v.capacity,1)+" Ah"),
                     "电池温度" to (fmt(v.temp?.toDouble())+" °C"),"MOS 温度" to (fmt(v.mos?.toDouble())+" °C"),
@@ -92,7 +115,7 @@ class SurfaceDashboardRenderer{
                     panel(l,top,l+detailW,top+rowH)
                     val cx=l+detailW/2
                     text(pair.first,cx,top+rowH*.33f,min(h*.045f,detailW*.15f),detailW*.92f,p.muted)
-                    text(pair.second,cx,top+rowH*.78f,min(h*.063f,detailW*.21f),detailW*.92f,p.ink,true)
+                    text(pair.second,cx,top+rowH*.78f,min(h*.075f,detailW*.24f),detailW*.92f,p.ink,true)
                 }
                 text("详细数据请停车核对",x+leftWidth+rw/2,y+h*.975f,min(h*.043f,rw*.052f),rw*.9f,p.muted)
             }
