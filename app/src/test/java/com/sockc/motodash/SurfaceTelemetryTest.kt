@@ -41,6 +41,15 @@ class SurfaceTelemetryTest{
         assertEquals(-0.62,t.frame(1233)!!.powerArc!!,0.001)
         t.reset();assertNull(t.frame(1240))
     }
+    @Test fun detailOnlyInMemoryAndExpiresWithBms(){
+        val summary=SurfaceTripSummary(false,1.0,100.0,null,null,null,.05,.01,50.0,36.0,40.0)
+        val s=sample(batteryTtl=100).copy(surfaceTrip=summary,speedRanges=listOf(40 to 200.0))
+        assertFalse(s.json().contains("surfaceTrip"))
+        val t=SurfaceTelemetry();t.update(s,1000)
+        assertEquals(summary,t.frame(1001)!!.snapshot.surfaceTrip)
+        assertNull(t.frame(1100)!!.snapshot.surfaceTrip)
+        assertTrue(t.frame(1100)!!.snapshot.speedRanges.isEmpty())
+    }
     @Test fun confirmedFullScreenArea(){
         val actual=ProbeRect(11,78,629,399)
         val result=SurfaceProbeLayout.calculate(640,410,140,actual,actual)!!

@@ -37,11 +37,11 @@ class MotoSurfaceCarService:CarAppService(){
     }
 }
 data class SurfaceProbeDiagnostic(
-    val stage:String="未打开 RC4",val width:Int=0,val height:Int=0,val dpi:Int=0,
+    val stage:String="未打开 RC5.3",val width:Int=0,val height:Int=0,val dpi:Int=0,
     val visible:String="—",val stable:String="—",val area:String="—",val layout:String="—",
-    val frames:Long=0,val errors:Int=0
+    val frames:Long=0,val errors:Int=0,val page:String="仪表",val switches:Int=0,val scrolls:Int=0,val flings:Int=0,val taps:Int=0,val enabled:Boolean=false
 ){
-    fun report()="MotoDash Android Auto Surface RC4\nstage=$stage surface=${width}x$height dpi=$dpi\nvisible=$visible stable=$stable\narea=$area layout=$layout frames=$frames errors=$errors"
+    fun report()="MotoDash Android Auto Surface RC5.3\nstage=$stage surface=${width}x$height dpi=$dpi\nvisible=$visible stable=$stable\narea=$area layout=$layout frames=$frames errors=$errors\npage=$page switches=$switches scrolls=$scrolls flings=$flings taps=$taps enabled=$enabled"
 }
 object SurfaceProbeDiagnostics{
     val state=MutableStateFlow(SurfaceProbeDiagnostic())
@@ -57,6 +57,16 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
     private var frames=0L;private var errors=0
     private val telemetry=SurfaceTelemetry()
     private val renderer=SurfaceDashboardRenderer()
+    private val pages=SurfacePageController()
+    private var scrolls=0;private var flings=0;private var taps=0
+    private var pageEnabled=false
+    private var touchArea:ProbeRect?=null
+    private fun canSwitch():Boolean{
+        val layout=SurfaceProbeLayout.calculate(width,height,dpi,visible,stable)
+        val current=telemetry.frame(SystemClock.elapsedRealtime())?.snapshot?.speed
+        return running&&surface?.isValid==true&&layout!=null&&touchArea==layout.bounds&&pages.available(layout.wide,current)
+    }
+    private fun changed(changed:Boolean){if(changed){publish("页面切换");render()}}
     private var hostDark=true
     private var themeMode="auto"
     private var options=SurfaceOptions()
@@ -80,14 +90,26 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
         val layout=SurfaceProbeLayout.calculate(width,height,dpi,visible,stable)
         SurfaceProbeDiagnostics.state.value=SurfaceProbeDiagnostic(stage,width,height,dpi,
             visible?.toString()?:"—",stable?.toString()?:"—",layout?.bounds?.toString()?:"—",
-            layout?.let{if(it.wide)"wide" else "compact"}?:"—",frames,errors)
+            layout?.let{if(it.wide)"wide" else "compact"}?:"—",frames,errors,pages.page.label,pages.switches,scrolls,flings,taps,pageEnabled)
     }
     private fun clearSurface(){
         runCatching{surface?.release()}
-        surface=null;telemetry.reset();animating=false;wallpaper?.recycle();wallpaper=null;wallpaperRevision=Long.MIN_VALUE;wallpaperDay=null
+        surface=null;pages.reset();pageEnabled=false;touchArea=null;telemetry.reset();animating=false;wallpaper?.recycle();wallpaper=null;wallpaperRevision=Long.MIN_VALUE;wallpaperDay=null
     }
     private fun rect(r:Rect)=ProbeRect(r.left,r.top,r.right,r.bottom)
     private val callback=object:SurfaceCallback{
+        override fun onClick(x:Float,y:Float){handler.post{
+            taps++
+            changed(pages.click(touchArea?.let{SurfacePageLayout.tab(it,dpi,x,y)},SystemClock.elapsedRealtime(),canSwitch()))
+        }}
+        override fun onScroll(distanceX:Float,distanceY:Float){handler.post{
+            scrolls++
+            changed(pages.scroll(distanceX,distanceY,SystemClock.elapsedRealtime(),(56f*dpi.coerceAtLeast(120)/160f),canSwitch()))
+        }}
+        override fun onFling(velocityX:Float,velocityY:Float){handler.post{
+            flings++
+            changed(pages.fling(velocityX,velocityY,SystemClock.elapsedRealtime(),(320f*dpi.coerceAtLeast(120)/160f),canSwitch()))
+        }}
         override fun onSurfaceAvailable(surfaceContainer:SurfaceContainer){
             val next=surfaceContainer.surface
             val w=surfaceContainer.width;val h=surfaceContainer.height;val density=surfaceContainer.dpi
@@ -120,17 +142,26 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
             }
             override fun onStop(owner:LifecycleOwner){
                 runCatching{carContext.getCarService(AppManager::class.java).setSurfaceCallback(null)}
-                handler.post{running=false;handler.removeCallbacks(draw);clearSurface();publish("已离开 RC4")}
+                handler.post{running=false;handler.removeCallbacks(draw);clearSurface();publish("已离开 RC5.3")}
             }
             override fun onDestroy(owner:LifecycleOwner){
-                handler.post{running=false;handler.removeCallbacks(draw);clearSurface();publish("RC4 已关闭");worker.quitSafely()}
+                handler.post{running=false;handler.removeCallbacks(draw);clearSurface();publish("RC5.3 已关闭");worker.quitSafely()}
             }
         })
     }
     override fun onGetTemplate():Template{
         val icon=CarIcon.Builder(IconCompat.createWithResource(carContext,R.drawable.aa_status)).build()
         val exit=Action.Builder().setTitle("退出").setIcon(icon).setOnClickListener{carContext.finishCarApp()}.build()
-        return NavigationTemplate.Builder().setActionStrip(ActionStrip.Builder().addAction(exit).build()).build()
+        val nextIcon=CarIcon.Builder(IconCompat.createWithResource(carContext,R.drawable.aa_next_page)).build()
+        val next=Action.Builder().setIcon(nextIcon).setOnClickListener{handler.post{
+            changed(pages.step(1,SystemClock.elapsedRealtime(),canSwitch()))
+        }}.build()
+        val nav=NavigationTemplate.Builder().setActionStrip(ActionStrip.Builder().addAction(exit).addAction(next).build())
+        if(carContext.carAppApiLevel>=2){
+            val panIcon=CarIcon.Builder(IconCompat.createWithResource(carContext,R.drawable.aa_swipe)).build()
+            nav.setMapActionStrip(ActionStrip.Builder().addAction(Action.Builder(Action.PAN).setIcon(panIcon).build()).build())
+        }
+        return nav.build()
     }
     private fun render(){
         val s=surface?:return
@@ -154,7 +185,14 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
                     wallpaper?.recycle();wallpaper=SurfaceWallpaper.load(carContext,day)
                     wallpaperRevision=revision;wallpaperDay=day
                 }
-                telemetry.frame(now)?.let{animating=it.animating;renderer.draw(canvas,safe,layout.wide,it,day,options,wallpaper);painted=true}
+                telemetry.frame(now)?.let{
+                    animating=it.animating
+                    touchArea=safe
+                    pageEnabled=pages.available(layout.wide,it.snapshot.speed)
+                    pages.enforce(pageEnabled)
+                    renderer.draw(canvas,safe,layout.wide,it,day,options,wallpaper,pages.page,dpi,pageEnabled)
+                    painted=true
+                }
             }
         }catch(e:Exception){errors++;publish("绘制失败")}
         finally{

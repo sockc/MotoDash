@@ -5,7 +5,7 @@ data class WebDashboardSnapshot(
     val speed:Double?,val gpsTtl:Long,val power:Double?,val batteryTtl:Long,
     val soc:Int?,val range:Double?,val delta:Int?,val voltage:Double?,val current:Double?,
     val remaining:Double?,val capacity:Double?,val temp:Int?,val mos:Int?,val distance:Double?,
-    val consumption:Double?,val cells:List<Int>,val state:String,val day:Boolean,val speedSource:SpeedSource?=null,val recentConsumption:Double?=null,val dynamicRange:Double?=null,val energyKwh:Double?=null,val peakPower:Double?=null,val averageConsumption:Double?=null,val minCell:String?=null,val maxCell:String?=null,val speedRanges:List<Pair<Int,Double?>> = emptyList(),val tripDistance:Double?=null,val tripNetAh:Double?=null,val tripKmPerAh:Double?=null,val tripNetKwh:Double?=null,val tripReturnedAh:Double?=null
+    val consumption:Double?,val cells:List<Int>,val state:String,val day:Boolean,val speedSource:SpeedSource?=null,val recentConsumption:Double?=null,val dynamicRange:Double?=null,val energyKwh:Double?=null,val peakPower:Double?=null,val averageConsumption:Double?=null,val minCell:String?=null,val maxCell:String?=null,val speedRanges:List<Pair<Int,Double?>> = emptyList(),val tripDistance:Double?=null,val tripNetAh:Double?=null,val tripKmPerAh:Double?=null,val tripNetKwh:Double?=null,val tripReturnedAh:Double?=null,val surfaceTrip:SurfaceTripSummary?=null
 ){
     fun json():String {
         fun n(v:Number?)=v?.takeIf{it.toDouble().isFinite()}?.toString()?:"null"
@@ -36,10 +36,12 @@ data class WebDashboardSnapshot(
                 return i?.let{String.format(java.util.Locale.ROOT,"#%d %.3fV",it+1,cells[it]/1000.0)}
             }
             val trip=d.tripLive?.takeIf{b!=null&&it.pack==d.pack&&it.kind==SessionKind.RIDE}
+            val displayTrip=if(b!=null)SessionStats.displayRide(d.pack,trip,history) else null
+            val surfaceTrip=displayTrip?.let{SurfaceTripSummary.from(it,trip?.id==it.id)}
             val state=when{!d.active->"stopped";b==null->"waiting";b.protection!=0L->"protection";CarBatteryView.hasWarning(b.warning)||d.reminders.isNotEmpty()->"warning";else->"online"}
             return WebDashboardSnapshot(speed,if(speed!=null)ttl(d.gpsAt) else 0,b?.power?.div(1000.0),if(b!=null)ttl(d.batteryAt) else 0,
                 b?.soc,range,b?.delta,b?.voltage,b?.current,b?.remaining,b?.capacity,b?.temperatures?.maxOrNull(),b?.mos,
-                d.km.takeIf{d.active},consumption,if(speed!=null&&speed<=1.0)b?.cells.orEmpty() else emptyList(),state,prefs.day,d.speedSource,recent,dynamic,energy,d.peakKw,d.session?.consumption,cell(true),cell(false),ranges,trip?.km,trip?.netAh,trip?.kmPerAh,trip?.netWh?.div(1000),trip?.chargeAh)
+                d.km.takeIf{d.active},consumption,if(speed!=null&&speed<=1.0)b?.cells.orEmpty() else emptyList(),state,prefs.day,d.speedSource,recent,dynamic,energy,d.peakKw,d.session?.consumption,cell(true),cell(false),ranges,trip?.km,trip?.netAh,trip?.kmPerAh,trip?.netWh?.div(1000),trip?.chargeAh,surfaceTrip)
         }
     }
 }

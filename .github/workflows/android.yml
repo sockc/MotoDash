@@ -64,28 +64,28 @@ jobs:
           actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' dist/signature.txt | tr '[:upper:]' '[:lower:]')
           [[ "$actual" == "$EXPECTED" ]]
           [[ "$actual" == "28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33" ]]
-          cp "$apk" dist/MotoDash-v0.13.0-rc5.2.apk
-          (cd dist && sha256sum MotoDash-v0.13.0-rc5.2.apk > SHA256SUMS)
+          cp "$apk" dist/MotoDash-v0.13.0-rc5.3.apk
+          (cd dist && sha256sum MotoDash-v0.13.0-rc5.3.apk > SHA256SUMS)
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: steps.signed.outputs.signed == 'true'
         with:
-          name: MotoDash-v0.13.0-rc5.2-fixed-signed
+          name: MotoDash-v0.13.0-rc5.3-fixed-signed
           path: dist/
           if-no-files-found: error
-  publish-v0-13-0-rc5-2:
+  publish-v0-13-0-rc5-3:
     needs: build
     if: needs.build.outputs.signed == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     concurrency:
-      group: motodash-release-v0.13.0-rc5.2
+      group: motodash-release-v0.13.0-rc5.3
       cancel-in-progress: false
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: MotoDash-v0.13.0-rc5.2-fixed-signed
+          name: MotoDash-v0.13.0-rc5.3-fixed-signed
           path: dist/
       - name: Verify and publish release
         env:
@@ -96,8 +96,8 @@ jobs:
           set -euo pipefail
           (cd dist && sha256sum --check SHA256SUMS)
           grep -Fx 'Signer #1 certificate SHA-256 digest: 28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33' dist/signature.txt
-          if gh release view v0.13.0-rc5.2 --repo "$GH_REPO" >/dev/null 2>&1; then
+          if gh release view v0.13.0-rc5.3 --repo "$GH_REPO" >/dev/null 2>&1; then
             echo "Release already exists; will not overwrite."
             exit 0
           fi
-          gh release create v0.13.0-rc5.2 dist/MotoDash-v0.13.0-rc5.2.apk dist/SHA256SUMS dist/signature.txt --repo "$GH_REPO" --target "$GITHUB_SHA" --prerelease --title "MotoDash V0.13.0 RC5.2" --notes "本次行程新增 BMS 电流积分 Ah、净耗、回充、km/Ah 及历史详情、CSV；SQLite v1 到 v2 非破坏迁移，旧历史不补造 Ah，兼容 V1 备份导入。Android Auto 可选本次电效字段，分屏布局保持不变；固定签名，实车待验收。"
+          gh release create v0.13.0-rc5.3 dist/MotoDash-v0.13.0-rc5.3.apk dist/SHA256SUMS dist/signature.txt --repo "$GH_REPO" --target "$GITHUB_SHA" --prerelease --title "MotoDash V0.13.0 RC5.3" --notes "原生 Android Auto 全屏四页：仪表、续航、行程、电池；停车时支持顶部点击与左右手势，原生下一页按钮兼容备用；分屏保留主仪表。真实历史样本续航、行程 Ah 数据；固定签名，实车手势待验证。"

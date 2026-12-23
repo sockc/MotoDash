@@ -22,17 +22,17 @@ class SurfaceDashboardRenderer{
     private val dark=Palette(rgb(9,17,26),rgb(18,30,42),Color.WHITE,rgb(173,190,204),rgb(43,60,74),rgb(66,227,176),rgb(105,181,255),rgb(255,208,113))
     private val light=Palette(rgb(232,239,244),Color.WHITE,rgb(19,37,52),rgb(67,88,106),rgb(195,210,220),rgb(0,120,88),rgb(7,93,168),rgb(153,85,0))
     private fun fmt(n:Double?,digits:Int=0)=n?.takeIf{it.isFinite()}?.let{String.format(Locale.ROOT,"%.${digits}f",it)}?:"—"
-    fun draw(c:Canvas,r:ProbeRect,wide:Boolean,frame:SurfaceFrame,day:Boolean,options:SurfaceOptions=SurfaceOptions(),wallpaper:Bitmap?=null){
+    fun draw(c:Canvas,r:ProbeRect,wide:Boolean,frame:SurfaceFrame,day:Boolean,options:SurfaceOptions=SurfaceOptions(),wallpaper:Bitmap?=null,page:SurfacePage=SurfacePage.DASH,dpi:Int=160,pagesEnabled:Boolean=false){
         val v=frame.snapshot;val p=if(day)light else dark
         c.drawColor(p.bg);c.save();c.clipRect(r.left,r.top,r.right,r.bottom)
         try{
-            val w=r.width.toFloat();val h=r.height.toFloat();val x=r.left.toFloat();val y=r.top.toFloat()
-            val margin=min(w*.021f,h*.025f)
+            val w=r.width.toFloat();val fullH=r.height.toFloat();val x=r.left.toFloat();val fullY=r.top.toFloat()
+            val margin=min(w*.021f,fullH*.025f)
             if(wallpaper!=null&&!wallpaper.isRecycled){
-                val scale=maxOf(w/wallpaper.width,h/wallpaper.height)
+                val scale=maxOf(w/wallpaper.width,fullH/wallpaper.height)
                 val iw=wallpaper.width*scale;val ih=wallpaper.height*scale
                 paint.style=Paint.Style.FILL;paint.alpha=options.brightness*255/100;paint.isFilterBitmap=true
-                c.drawBitmap(wallpaper,null,RectF(x+(w-iw)/2,y+(h-ih)/2,x+(w+iw)/2,y+(h+ih)/2),paint)
+                c.drawBitmap(wallpaper,null,RectF(x+(w-iw)/2,fullY+(fullH-ih)/2,x+(w+iw)/2,fullY+(fullH+ih)/2),paint)
                 paint.alpha=255
             }
             fun text(t:String,cx:Float,baseline:Float,size:Float,maxW:Float,color:Int,bold:Boolean=false){
@@ -47,6 +47,22 @@ class SurfaceDashboardRenderer{
                 if(wallpaper!=null&&color==p.panel)paint.alpha=options.opacity*255/100
                 val radius=min(right-left,bottom-top)*.12f
                 c.drawRoundRect(left,top,right,bottom,radius,radius,paint);paint.alpha=255
+            }
+            val body=if(wide)SurfacePageLayout.body(r,dpi) else r
+            val h=body.height.toFloat();val y=body.top.toFloat()
+            if(wide){
+                val hh=SurfacePageLayout.headerHeight(r,dpi).toFloat()
+                val tabW=w/4
+                SurfacePage.entries.forEachIndexed{i,tab->
+                    val l=x+i*tabW+margin*.5f
+                    val active=page==tab
+                    panel(l,fullY+margin*.35f,l+tabW-margin,fullY+hh-margin*.55f,if(active)p.line else p.panel)
+                    text(tab.label,x+(i+.5f)*tabW,fullY+hh*.61f,min(hh*.43f,tabW*.17f),tabW*.85f,if(active)p.green else if(pagesEnabled)p.ink else p.muted,true)
+                }
+                if(page!=SurfacePage.DASH&&pagesEnabled){
+                    drawDetail(c,body,page,v,p,::text,::panel)
+                    return
+                }
             }
             val leftWidth=if(wide)w*.57f else w
             val statLabel=min(h*.044f,leftWidth*.041f)
@@ -123,8 +139,61 @@ class SurfaceDashboardRenderer{
                     text(pair.first,cx,top+rowH*.33f,min(h*.045f,detailW*.15f),detailW*.92f,p.muted)
                     text(pair.second,cx,top+rowH*.78f,min(h*.075f,detailW*.24f),detailW*.92f,p.ink,true)
                 }
-                text("详细数据请停车核对",x+leftWidth+rw/2,y+h*.975f,min(h*.043f,rw*.052f),rw*.9f,p.muted)
+                text(if(pagesEnabled)"左右滑动 · 切换页面" else "停车后可切换页面",x+leftWidth+rw/2,y+h*.975f,min(h*.043f,rw*.052f),rw*.9f,p.muted)
             }
         }finally{c.restore()}
+    }
+
+    private fun drawDetail(c:Canvas,r:ProbeRect,page:SurfacePage,v:WebDashboardSnapshot,p:Palette,
+        text:(String,Float,Float,Float,Float,Int,Boolean)->Unit,
+        panel:(Float,Float,Float,Float,Int)->Unit){
+        val w=r.width.toFloat();val h=r.height.toFloat();val x=r.left.toFloat();val y=r.top.toFloat()
+        val g=min(w*.015f,h*.025f)
+        fun metric(label:String,value:String,l:Float,t:Float,ww:Float,hh:Float,accent:Boolean=false){
+            panel(l,t,l+ww,t+hh,p.panel)
+            text(label,l+ww/2,t+hh*.34f,min(hh*.29f,ww*.13f),ww*.94f,p.muted,false)
+            text(value,l+ww/2,t+hh*.77f,min(hh*.38f,ww*.22f),ww*.94f,if(accent)p.green else p.ink,true)
+        }
+        fun unit(n:Double?,digits:Int,u:String)=if(n==null||!n.isFinite())"—" else fmt(n,digits)+u
+        fun grid(items:List<Pair<String,String>>,cols:Int,top:Float,bottom:Float,accent:Int=-1){
+            val rows=(items.size+cols-1)/cols
+            val ww=(w-(cols+1)*g)/cols;val hh=(bottom-top-(rows-1)*g)/rows
+            items.forEachIndexed{i,(label,value)->metric(label,value,x+g+(i%cols)*(ww+g),top+(i/cols)*(hh+g),ww,hh,i==accent)}
+        }
+        val footer=when(page){
+            SurfacePage.RANGE->{
+                grid(listOf("综合续航" to SurfaceMetric.RANGE.value(v),"动态续航" to SurfaceMetric.DYNAMIC.value(v),"近10km电耗" to SurfaceMetric.RECENT.value(v)),3,y+g,y+h*.26f,1)
+                val top=y+h*.29f;val bottom=y+h*.86f
+                val labelW=w*.14f;val valueW=w*.22f
+                val rowH=(bottom-top)/7
+                val max=v.speedRanges.mapNotNull{it.second?.takeIf{n->n.isFinite()&&n>0}}.maxOrNull()?:1.0
+                (20..80 step 10).forEachIndexed{i,speed->
+                    val value=v.speedRanges.firstOrNull{it.first==speed}?.second?.takeIf{it.isFinite()&&it>=0}
+                    val t=top+i*rowH;val l=x+labelW;val right=x+w-valueW
+                    text("$speed km/h",x+labelW/2,t+rowH*.67f,rowH*.50f,labelW*.90f,p.muted,false)
+                    panel(l,t+rowH*.20f,right,t+rowH*.80f,p.line)
+                    if(value!=null&&value>0)panel(l,t+rowH*.20f,l+(right-l)*(value/max).coerceIn(0.0,1.0).toFloat(),t+rowH*.80f,p.green)
+                    text(unit(value,0," km"),right+valueW/2,t+rowH*.67f,rowH*.54f,valueW*.9f,p.ink,true)
+                }
+                "历史车速样本预测 · — 表示样本不足"
+            }
+            SurfacePage.TRIP->{
+                val t=v.surfaceTrip
+                val title=if(t==null)"等待行程记录" else if(t.live)"本次骑行 · 记录中" else "最近一次骑行 · 已记录"
+                text(title,x+w/2,y+h*.085f,h*.057f,w*.9f,p.green,true)
+                grid(listOf("行程里程" to unit(t?.km,2," km"),"净耗容量" to unit(t?.netAh,2," Ah"),"平均电效" to unit(t?.kmPerAh,2," km/Ah"),
+                    "放电容量" to unit(t?.outAh,2," Ah"),"回充容量" to unit(t?.returnedAh,2," Ah"),"净耗电量" to unit(t?.kwh,3," kWh"),
+                    "平均电耗" to unit(t?.whPerKm,1," Wh/km"),"平均时速" to unit(t?.averageKmh,1," km/h"),"最高时速" to unit(t?.maxSpeed,0," km/h")),3,y+h*.12f,y+h*.88f,2)
+                if(t!=null&&t.outAh==null)"旧行程未采集 Ah · 不估算" else "净耗 = 放电 − 回充 · 有效样本才显示电效"
+            }
+            SurfacePage.BATTERY->{
+                grid(listOf(SurfaceMetric.SOC,SurfaceMetric.REMAIN,SurfaceMetric.CAPACITY,SurfaceMetric.VOLTAGE,SurfaceMetric.CURRENT,SurfaceMetric.DELTA,
+                    SurfaceMetric.TEMP,SurfaceMetric.MOS,SurfaceMetric.ENERGY,SurfaceMetric.MIN,SurfaceMetric.MAX).map{it.label to it.value(v)}+
+                    ("电池状态" to when(v.state){"online"->"已连接";"warning"->"提醒";"protection"->"保护";else->"等待数据"}),4,y+g,y+h*.88f,0)
+                "蚂蚁 BMS 实时数据 · 只读"
+            }
+            else->""
+        }
+        text(footer,x+w/2,y+h*.965f,min(h*.052f,w*.032f),w*.96f,p.muted,false)
     }
 }
