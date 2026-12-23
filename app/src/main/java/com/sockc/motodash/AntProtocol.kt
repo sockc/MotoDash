@@ -1,7 +1,7 @@
 package com.sockc.motodash
 
 /** Independently implemented from documented ANT 7E A1 read-only protocol. */
-data class Battery(val voltage: Double, val current: Double, val soc: Int, val capacity: Double, val remaining: Double, val power: Int, val cells: List<Int>, val temperatures: List<Int>, val mos: Int, val balanceTemp: Int, val protection: Long, val warning: Long, val state: Int, val chargeMos: Int, val dischargeMos: Int) {
+data class Battery(val voltage: Double, val current: Double, val soc: Int, val capacity: Double, val remaining: Double, val power: Int, val cells: List<Int>, val temperatures: List<Int>, val mos: Int, val balanceTemp: Int, val protection: Long, val warning: Long, val state: Int, val chargeMos: Int, val dischargeMos: Int, val counters: BmsCounters = BmsCounters()) {
     val delta get() = (cells.maxOrNull() ?: 0) - (cells.minOrNull() ?: 0)
 }
 object AntProtocol {
@@ -24,9 +24,12 @@ object AntProtocol {
         fun s():Int=w().toShort().toInt()
         fun d():Long=dword(p).also { p+=4 }
         fun b():Int { require(p<end); return u(a,p++) }
-        val cells=List(n){w()}; val temps=List(m){s()}; val mos=s(); val balance=s(); val voltage=w()/100.0; val current=s()/10.0; val soc=w(); w(); val dis=b(); val ch=b(); w(); val capacity=d()/1e6; val remaining=d()/1e6; d(); val power=d().toInt()
+        val cells=List(n){w()}; val temps=List(m){s()}; val mos=s(); val balance=s(); val voltage=w()/100.0; val current=s()/10.0; val soc=w(); val soh=w(); val dis=b(); val ch=b(); w(); val capacity=d()/1e6; val remaining=d()/1e6; val cycle=d(); val power=d().toInt()
+        val tail=6+2*n+2*m
+        fun optionalD(offset:Int):Long?=if(tail+offset+4<=end)dword(tail+offset).takeUnless{it==0xffffffffL} else null
+        val counters=BmsCounters(soh.takeIf{it in 1..100},cycle.takeUnless{it==0xffffffffL}?.div(1000.0),optionalD(90)?.div(1000.0),optionalD(94)?.div(1000.0),optionalD(98),optionalD(102),optionalD(106))
         require(cells.all { it in 500..5000 } && voltage in 1.0..200.0 && soc in 0..100 && capacity in 0.0..1000.0 && remaining in 0.0..1000.0)
-        Battery(voltage,current,soc,capacity,remaining,power,cells,temps,mos,balance,dword(10) or (dword(14) shl 32),dword(18) or (dword(22) shl 32),u(a,7),ch,dis)
+        Battery(voltage,current,soc,capacity,remaining,power,cells,temps,mos,balance,dword(10) or (dword(14) shl 32),dword(18) or (dword(22) shl 32),u(a,7),ch,dis,counters)
     }.getOrNull()
 }
 class AntAssembler {

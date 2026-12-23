@@ -20,5 +20,21 @@ class AntProtocolTest {
     @Test fun data(){val b=AntAssembler().feed(frame()).single();assertEquals(81.04,b.voltage,0.001);assertEquals(49.2,b.current,0.001);assertEquals(5,b.delta);assertEquals(20,b.cells.size);assertEquals(102.6,b.remaining,0.001);assertEquals(135.0,b.capacity,0.001);assertEquals(3987,b.power)}
     @Test fun fragmentation(){val a=frame(true);val assembler=AntAssembler();val out=a.asList().chunked(20).flatMap{assembler.feed(it.toByteArray())};assertEquals(1,out.size)}
     @Test fun crcFailure(){val a=frame();a[40]=0;assertTrue(AntAssembler().feed(a).isEmpty())}
+    @Test fun optionalCounters(){
+        val a=frame();val end=6+AntProtocol.u(a,5);val tail=6+2*20+2*4
+        fun put(i:Int,v:Int,n:Int=4){repeat(n){j->a[i+j]=(v ushr (8*j)).toByte()}}
+        put(tail+52,123456);put(tail+90,200123);put(tail+94,201234);put(tail+98,3600);put(tail+102,7200);put(tail+106,-1)
+        put(end,AntProtocol.crc(a,1,end),2)
+        val c=AntProtocol.decode(a)!!.counters
+        assertEquals(100,c.soh!!);assertEquals(123.456,c.cycleAh!!,0.0001);assertEquals(200.123,c.dischargeAh!!,0.0001)
+        assertEquals(201.234,c.chargeAh!!,0.0001);assertEquals(3600L,c.dischargeSeconds!!);assertEquals(7200L,c.chargeSeconds!!);assertNull(c.lastChargeSeconds)
+    }
+    @Test fun legacyShortPayloadHasNoCumulativeFields(){
+        val end=6+2*20+2*4+60
+        val a=frame().copyOf(end+4);a[5]=(end-6).toByte()
+        val crc=AntProtocol.crc(a,1,end);a[end]=crc.toByte();a[end+1]=(crc shr 8).toByte();a[end+2]=0xaa.toByte();a[end+3]=0x55
+        val b=AntProtocol.decode(a)!!
+        assertEquals(3987,b.power);assertNull(b.counters.chargeAh);assertNull(b.counters.dischargeSeconds)
+    }
     @Test fun multiple(){assertEquals(2,AntAssembler().feed(frame()+frame()).size)}
 }

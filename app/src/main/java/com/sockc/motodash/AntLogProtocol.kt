@@ -64,10 +64,10 @@ object AntLogProtocol{
 }
 
 /** A bounded user-initiated page. Missing reply never proves the device is empty. */
-data class AntLogPage(val start:Int=1,val rows:List<AntLog> = emptyList(),val running:Boolean=false,val status:String="连接后手动读取"){
+data class AntLogPage(val start:Int=1,val rows:List<AntLog> = emptyList(),val running:Boolean=false,val status:String="连接后手动读取",val batchSize:Int=20){
     val next get()=start+rows.size
-    val limit get()=minOf(65535,start+19)
-    fun begin(index:Int)=AntLogPage(index.coerceIn(1,65535),running=true,status="读取中")
+    val limit get()=minOf(65535,start+batchSize-1)
+    fun begin(index:Int,count:Int=20)=AntLogPage(index.coerceIn(1,65535),running=true,status="读取中",batchSize=count.coerceIn(1,100))
     fun accept(log:AntLog):AntLogPage{
         if(!running||log.index!=next)return this
         val done=log.index>=limit

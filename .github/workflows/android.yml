@@ -58,28 +58,28 @@ jobs:
           actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' dist/signature.txt | tr '[:upper:]' '[:lower:]')
           [[ "$actual" == "$EXPECTED" ]]
           [[ "$actual" == "28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33" ]]
-          cp "$apk" dist/MotoDash-v0.5.0.apk
-          (cd dist && sha256sum MotoDash-v0.5.0.apk > SHA256SUMS)
+          cp "$apk" dist/MotoDash-v0.6.0.apk
+          (cd dist && sha256sum MotoDash-v0.6.0.apk > SHA256SUMS)
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: steps.signed.outputs.signed == 'true'
         with:
-          name: MotoDash-v0.5.0-fixed-signed
+          name: MotoDash-v0.6.0-fixed-signed
           path: dist/
           if-no-files-found: error
-  publish-v0-5-0:
+  publish-v0-6-0:
     needs: build
     if: needs.build.outputs.signed == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     concurrency:
-      group: motodash-release-v0.5.0
+      group: motodash-release-v0.6.0
       cancel-in-progress: false
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: MotoDash-v0.5.0-fixed-signed
+          name: MotoDash-v0.6.0-fixed-signed
           path: dist/
       - name: Verify and publish release
         env:
@@ -90,8 +90,8 @@ jobs:
           set -euo pipefail
           (cd dist && sha256sum --check SHA256SUMS)
           grep -Fx 'Signer #1 certificate SHA-256 digest: 28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33' dist/signature.txt
-          if gh release view v0.5.0 --repo "$GH_REPO" >/dev/null 2>&1; then
+          if gh release view v0.6.0 --repo "$GH_REPO" >/dev/null 2>&1; then
             echo "Release already exists; will not overwrite."
             exit 0
           fi
-          gh release create v0.5.0 dist/MotoDash-v0.5.0.apk dist/SHA256SUMS dist/signature.txt --repo "$GH_REPO" --target "$GITHUB_SHA" --title "MotoDash V0.5.0" --notes "本机骑行、充电/回充自动记录，SQLite 检查点、日/月统计、历史温度压差曲线、CSV 导出、同电池动态续航。GPS 速度积分估算，缺失数据不补算，充电/回充方向和固件仍需真车验证。固定签名及 BMS 只读协议保留。"
+          gh release create v0.6.0 dist/MotoDash-v0.6.0.apk dist/SHA256SUMS dist/signature.txt --repo "$GH_REPO" --target "$GITHUB_SHA" --title "MotoDash V0.6.0" --notes "BMS 日志批量最多 100 条、逐条本地归档与去重，累计容量/时间与 BMS 报告 SOH，低电流同 SOC 区间历史电芯排行。原骑行记录数据库保留，固定签名不变；旧固件字段及真车待验证，未接入 Android Auto。"

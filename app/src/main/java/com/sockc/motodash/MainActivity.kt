@@ -104,7 +104,7 @@ class MainActivity:ComponentActivity(){
                 DashboardScreen(d,vehicle,sessions,settings,{settings=it;saveSettings(it)},
                     {start(MonitorService.SCAN)},{start(MonitorService.CONNECT,it)},
                     {send(MonitorService.STOP)},{send(MonitorService.RESET)},
-                    {send(MonitorService.LOG_READ,it.toString())},{send(MonitorService.LOG_STOP)},
+                    {index,count->send(MonitorService.LOG_READ,index.toString()+":"+count)},{send(MonitorService.LOG_STOP)},
                     {action,arg->if(action==VehicleProbeService.SCAN||action==VehicleProbeService.CONNECT)start(action,arg) else send(action,arg)},
                     {runCatching{startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/sockc/MotoDash/releases/latest")))}})
             }
@@ -290,7 +290,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     }
     OutlinedButton({update(s.copy(order=DashMetric.entries.toList(),hidden=emptySet()))},modifier=Modifier.fillMaxWidth()){Text("恢复默认仪表布局")}
     OutlinedButton(openRelease,modifier=Modifier.fillMaxWidth()){Text("查看 GitHub 最新版本")}
-    Text("MotoDash V0.5.0",fontSize=12.sp,color=muted)
+    Text("MotoDash V0.6.0",fontSize=12.sp,color=muted)
 }
 @Composable private fun ConnectionPanel(d:Dashboard,onScan:()->Unit,onConnect:(String)->Unit,onStop:()->Unit,onReset:()->Unit){
     Text("蚂蚁 BMS · 只读连接",fontWeight=FontWeight.Bold)
@@ -349,7 +349,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     }
 }
 
-@Composable private fun DashboardScreen(d:Dashboard,vehicle:VehicleState,sessions:SessionHistory,settings:DashboardSettings,update:(DashboardSettings)->Unit,onScan:()->Unit,onConnect:(String)->Unit,onStop:()->Unit,onReset:()->Unit,onReadLogs:(Int)->Unit,onStopLogs:()->Unit,onVehicle:(String,String?)->Unit,openRelease:()->Unit){
+@Composable private fun DashboardScreen(d:Dashboard,vehicle:VehicleState,sessions:SessionHistory,settings:DashboardSettings,update:(DashboardSettings)->Unit,onScan:()->Unit,onConnect:(String)->Unit,onStop:()->Unit,onReset:()->Unit,onReadLogs:(Int,Int)->Unit,onStopLogs:()->Unit,onVehicle:(String,String?)->Unit,openRelease:()->Unit){
     var now by remember{mutableLongStateOf(SystemClock.elapsedRealtime())}
     LaunchedEffect(Unit){while(true){now=SystemClock.elapsedRealtime();delay(500)}}
     var tab by rememberSaveable{mutableIntStateOf(0)}
@@ -365,7 +365,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     val wide=conf.screenWidthDp>=600&&conf.screenWidthDp>conf.screenHeightDp
     val labels=listOf("仪表","电池","统计","连接","设置")
     var historyTab by rememberSaveable{mutableStateOf(false)}
-    var logTab by rememberSaveable{mutableStateOf(false)}
+    var batteryTab by rememberSaveable{mutableIntStateOf(0)}
     val symbols=listOf("◉","▥","∿","⌁","⚙")
     Scaffold(containerColor=bg,bottomBar={if(!wide)NavigationBar(containerColor=panel){
         labels.forEachIndexed{i,label->NavigationBarItem(selected=tab==i,onClick={tab=i},icon={Text(symbols[i],fontSize=20.sp)},label={Text(label,fontSize=11.sp)})}
@@ -381,10 +381,11 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
                     0->DashboardPanel(m,settings,wide,{tab=3;onScan()})
                     1->{
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                            FilterChip(selected=!logTab,onClick={logTab=false},label={Text("实时电池")})
-                            FilterChip(selected=logTab,onClick={logTab=true},label={Text("BMS 历史")})
+                            FilterChip(selected=batteryTab==0,onClick={batteryTab=0},label={Text("实时")})
+                            FilterChip(selected=batteryTab==1,onClick={batteryTab=1},label={Text("BMS 日志")})
+                            FilterChip(selected=batteryTab==2,onClick={batteryTab=2},label={Text("电芯分析")})
                         }
-                        if(logTab)AntLogPanel(d.logs,b!=null,onReadLogs,onStopLogs) else BatteryPanel(b,wide)
+                        when(batteryTab){0->BatteryPanel(b,wide);1->AntLogPanel(d.logs,b!=null,pack,onReadLogs,onStopLogs);else->BatteryHealthPanel(b,pack)}
                     }
                     2->{
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
@@ -401,32 +402,46 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     }
 }
 
-@Composable private fun AntLogPanel(page:AntLogPage,online:Boolean,read:(Int)->Unit,stop:()->Unit){
+@Composable private fun AntLogPanel(page:AntLogPage,online:Boolean,pack:String?,read:(Int,Int)->Unit,stop:()->Unit){
     val context=LocalContext.current
+    var showArchive by rememberSaveable{mutableStateOf(false)}
+    var count by rememberSaveable{mutableIntStateOf(20)}
+    val storage by BmsArchiveStore.state.collectAsState()
+    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        FilterChip(selected=!showArchive,onClick={showArchive=false},label={Text("读取 BMS")})
+        FilterChip(selected=showArchive,onClick={showArchive=true},label={Text("本地归档")})
+    }
+    storage.error?.let{Text(it,color=amber,fontSize=12.sp)}
+    if(showArchive){ArchivePanel(pack,storage.revision);return}
     var indexText by rememberSaveable{mutableStateOf("1")}
     val index=indexText.toIntOrNull()?.takeIf{it in 1..65535}
     Text("保护板系统日志",fontWeight=FontWeight.Bold)
-    Text("停车后读取。每次最多 20 条，按 BMS 序号显示；历史时间为累计运行时间。",fontSize=12.sp,color=muted)
+    Text("停车后读取，按 BMS 序号同步至本地。事件时间为累计运行时间。",fontSize=12.sp,color=muted)
+    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        FilterChip(selected=count==20,onClick={count=20},enabled=!page.running,label={Text("20 条")})
+        FilterChip(selected=count==100,onClick={count=100},enabled=!page.running,label={Text("批量 100 条")})
+    }
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
         OutlinedTextField(value=indexText,onValueChange={if(it.length<=5&&it.all{c->c.isDigit()})indexText=it},label={Text("起始序号")},singleLine=true,enabled=!page.running,modifier=Modifier.weight(1f))
         if(page.running)OutlinedButton(onClick=stop){Text("停止")}
-        else Button(onClick={index?.let(read)},enabled=online&&index!=null){Text("读取")}
+        else Button(onClick={index?.let{read(it,count)}},enabled=online&&index!=null){Text("读取")}
     }
     Text(page.status+" · 已读取 "+page.rows.size+" / "+(page.limit-page.start+1),fontSize=12.sp,color=if(page.running)mint else muted)
     if(!online)Text("尚无实时连接，当前页面只显示已读取记录。",fontSize=12.sp,color=amber)
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-        OutlinedButton(onClick={val n=(page.start-20).coerceAtLeast(1);indexText=n.toString();read(n)},enabled=online&&!page.running&&page.start>1,modifier=Modifier.weight(1f)){Text("上一页")}
-        OutlinedButton(onClick={indexText=page.next.toString();read(page.next)},enabled=online&&!page.running&&page.rows.isNotEmpty()&&page.next<=65535,modifier=Modifier.weight(1f)){Text("继续读取")}
+        OutlinedButton(onClick={val n=(page.start-page.batchSize).coerceAtLeast(1);indexText=n.toString();read(n,count)},enabled=online&&!page.running&&page.start>1,modifier=Modifier.weight(1f)){Text("上一页")}
+        OutlinedButton(onClick={indexText=page.next.toString();read(page.next,count)},enabled=online&&!page.running&&page.rows.isNotEmpty()&&page.next<=65535,modifier=Modifier.weight(1f)){Text("继续读取")}
     }
     if(page.rows.isNotEmpty()){
         OutlinedButton(onClick={
             val clip=ClipData.newPlainText("MotoDash BMS 历史",page.rows.joinToString("\n\n"){it.report()})
             if(Build.VERSION.SDK_INT>=33)clip.description.extras=PersistableBundle().apply{putBoolean(ClipDescription.EXTRA_IS_SENSITIVE,true)}
             context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
-            Toast.makeText(context,"已复制本页日志",Toast.LENGTH_SHORT).show()
+            Toast.makeText(context,"已复制本批日志",Toast.LENGTH_SHORT).show()
         },modifier=Modifier.fillMaxWidth()){Text("复制本页日志")}
     }
-    page.rows.forEach{log->
+    if(page.rows.size>20)Text("下方显示本批最新 20 条；全部已接收记录可在本地归档查看。",fontSize=11.sp,color=muted)
+    page.rows.takeLast(20).forEach{log->
         Card(colors=CardDefaults.cardColors(containerColor=panel)){
             Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
                 Text("#"+log.index+"  "+log.title,fontWeight=FontWeight.SemiBold)
@@ -440,7 +455,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
             }
         }
     }
-    Text("当前仅本机内存保留本页；切换页前可复制，不上传、不清除保护板记录。固件兼容性待真机验证。",fontSize=11.sp,color=muted)
+    Text("有效日志逐条异步归档，不上传、不清除保护板记录；无响应停止，不推断全部记录已读完。设备固件待真机验证。",fontSize=11.sp,color=muted)
 }
 
 @Composable private fun SessionPanel(history:SessionHistory,all:List<SessionRecord>,active:SessionRecord?,pack:String?){
@@ -551,4 +566,100 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
         points.zipWithNext().forEach{(a,b)->if(b.second-a.second<=35)drawLine(color,xy(a),xy(b),2.dp.toPx())}
         if(points.size==1)drawCircle(color,3.dp.toPx(),xy(points.first()))
     }
+}
+
+@Composable private fun ArchivePanel(pack:String?,revision:Long){
+    val context=LocalContext.current
+    var page by rememberSaveable(pack){mutableIntStateOf(0)}
+    var result by remember(pack,page){mutableStateOf<ArchivePage?>(null)}
+    var failed by remember(pack,page){mutableStateOf(false)}
+    if(pack==null){Text("请先连接或选择已保存的保护板。",color=muted);return}
+    LaunchedEffect(pack,page,revision){
+        val r=withContext(Dispatchers.IO){runCatching{BmsArchiveStore.logs(context,pack,page)}}
+        result=r.getOrNull();failed=r.isFailure
+    }
+    val data=result
+    if(failed){Text("本地归档读取失败",color=amber);return}
+    if(data==null){Text("正在读取本地归档",color=muted);return}
+    Text("本地归档 · "+data.total+" 条 · 电池 "+pack.takeLast(8),fontWeight=FontWeight.Bold)
+    Text("按首次同步时间倒序；同一序号内容变化时保留新旧记录。",fontSize=11.sp,color=muted)
+    if(data.rows.isEmpty())Text("暂无归档，连接保护板后手动读取。",color=muted,fontSize=12.sp)
+    if(data.rows.isNotEmpty())OutlinedButton(onClick={
+        val clip=ClipData.newPlainText("MotoDash BMS 归档",data.rows.joinToString("\n\n"){it.log.report()})
+        if(Build.VERSION.SDK_INT>=33)clip.description.extras=PersistableBundle().apply{putBoolean(ClipDescription.EXTRA_IS_SENSITIVE,true)}
+        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+    },modifier=Modifier.fillMaxWidth()){Text("复制当前归档页")}
+    val date=remember{java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm:ss").withZone(java.time.ZoneId.systemDefault())}
+    data.rows.forEach{r->
+        Card(colors=CardDefaults.cardColors(containerColor=panel)){
+            Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                Text("#"+r.log.index+"  "+r.log.title+" · 事件 "+r.log.event,fontWeight=FontWeight.SemiBold)
+                Text("运行 "+r.log.runtime+" · 同步 "+date.format(java.time.Instant.ofEpochMilli(r.capturedAt)),fontSize=11.sp,color=muted)
+                Text(r.log.values.joinToString(" · "){it.label+" "+it.display()},fontSize=12.sp)
+            }
+        }
+    }
+    if(data.total>30)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
+        TextButton(onClick={page--},enabled=page>0){Text("上一页")}
+        Text("${page+1} / ${(data.total+29)/30}",fontSize=12.sp)
+        TextButton(onClick={page++},enabled=(page+1)*30<data.total){Text("下一页")}
+    }
+}
+@Composable private fun BatteryHealthPanel(b:Battery?,pack:String?){
+    val context=LocalContext.current
+    val storage by BmsArchiveStore.state.collectAsState()
+    val c=b?.counters
+    Text("BMS 累计数据",fontWeight=FontWeight.Bold)
+    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        Metric("BMS 报告 SOH",c?.soh?.let{"$it%"}?:"—",Modifier.weight(1f))
+        Metric("循环累计容量",fmt(c?.cycleAh,2)+" Ah",Modifier.weight(1f))
+    }
+    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        Metric("累计充入",fmt(c?.chargeAh,2)+" Ah",Modifier.weight(1f))
+        Metric("累计放出",fmt(c?.dischargeAh,2)+" Ah",Modifier.weight(1f))
+    }
+    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        Metric("累计充电",fmt(c?.chargeSeconds?.div(3600.0),1)+" h",Modifier.weight(1f))
+        Metric("累计放电",fmt(c?.dischargeSeconds?.div(3600.0),1)+" h",Modifier.weight(1f))
+    }
+    Text("以上按新版协议解释原始字段，缺失显示 —；SOH 是 BMS 报告值，并非实测可用容量。旧固件字段待核对。",fontSize=11.sp,color=muted)
+    HorizontalDivider()
+    Text("低电流电芯一致性 · 最近 7 天",fontWeight=FontWeight.Bold)
+    storage.error?.let{Text(it,color=amber,fontSize=12.sp)}
+    if(pack==null){Text("请先连接保护板。",color=muted);return}
+    var rows by remember(pack){mutableStateOf<List<CellSnapshot>?>(null)}
+    var failed by remember(pack){mutableStateOf(false)}
+    LaunchedEffect(pack,storage.revision){
+        val result=withContext(Dispatchers.IO){runCatching{BmsArchiveStore.cells(context,pack,System.currentTimeMillis())}}
+        rows=result.getOrNull();failed=result.isFailure
+    }
+    val cellCount=b?.cells?.size?:rows?.firstOrNull()?.cells?.size?:0
+    val defaultBand=b?.soc?.div(20)?.coerceAtMost(4)?:rows?.firstOrNull()?.band?:4
+    var bandOverride by rememberSaveable(pack){mutableIntStateOf(-1)}
+    val band=if(bandOverride in 0..4)bandOverride else defaultBand
+    Text("选择相近 SOC 区间比较；仅采集 |电流| ≤ 2 A 的实时电芯，约每分钟一次。",fontSize=11.sp,color=muted)
+    Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+        (0..2).forEach{i->FilterChip(selected=band==i,onClick={bandOverride=i},label={Text("${i*20}–${(i+1)*20}%")})}
+    }
+    Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+        (3..4).forEach{i->FilterChip(selected=band==i,onClick={bandOverride=i},label={Text("${i*20}–${(i+1)*20}%")})}
+    }
+    if(failed){Text("电芯历史读取失败",color=amber);return}
+    if(rows==null){Text("读取中…",color=muted);return}
+    val analysis=remember(rows,cellCount,band){BatteryHealth.analyze(rows.orEmpty(),cellCount,band)}
+    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        Metric("匹配样本",analysis.samples.toString(),Modifier.weight(1f))
+        Metric("最大压差",if(analysis.samples>0)analysis.maxDelta.toString()+" mV" else "—",Modifier.weight(1f))
+    }
+    if(analysis.samples<5){Text("至少 5 个同区间低电流样本后显示排名；继续连接采集。",color=muted,fontSize=12.sp);return}
+    Text("低压出现频率排行",fontWeight=FontWeight.SemiBold)
+    analysis.ranks.forEach{rank->
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            Text("#"+rank.index,modifier=Modifier.width(38.dp),fontSize=13.sp)
+            LinearProgressIndicator(progress={rank.lowCount.toFloat()/analysis.samples},modifier=Modifier.weight(1f),color=amber,trackColor=bg)
+            Text(rank.lowCount.toString()+"/"+analysis.samples,fontSize=11.sp,modifier=Modifier.width(66.dp))
+            Text(fmt(rank.meanOffset,1)+" mV",color=muted,fontSize=12.sp,modifier=Modifier.width(72.dp))
+        }
+    }
+    Text("只有整组压差 ≥ 5 mV 时才计最高/最低出现次数，末列为相对整组平均电压的偏差。排名只供观察，不能判定电芯损坏或指导更换。",fontSize=11.sp,color=muted)
 }

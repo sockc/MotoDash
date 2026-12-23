@@ -38,6 +38,7 @@ class MonitorService:Service(){
     private var gpsRunning=false; private var foreground=false
     private val tracker=SessionTracker()
     private var packKey:String?=null
+    private var healthPack:String?=null;private var healthAt=0L
     private val sampleHistory=object:Runnable {
         override fun run(){
             if(!foreground)return
@@ -47,6 +48,11 @@ class MonitorService:Service(){
             val k=packKey
             val sample=if(b!=null&&k!=null)SessionSample(k,t,System.currentTimeMillis(),d.speed?.takeIf{LiveHistory.fresh(t,d.gpsAt)},b.power.toDouble(),b.current,b.soc,b.delta,(b.temperatures+listOf(b.mos,b.balanceTemp)).maxOrNull()?:b.mos) else null
             tracker.step(sample).forEach{SessionStore.save(this@MonitorService,it)}
+            if(b!=null&&k!=null&&(healthPack!=k||t-healthAt>=BatteryHealth.PERIOD_MS)){
+                BatteryHealth.snapshot(System.currentTimeMillis(),b)?.let{snapshot->
+                    healthPack=k;healthAt=t;BmsArchiveStore.saveCells(this@MonitorService,k,snapshot)
+                }
+            }
             data.update{v->v.copy(history=LiveHistory.append(v.history,LiveHistory.sample(v,t)),session=tracker.active,pack=k)}
             handler.postDelayed(this,1000L)
         }
@@ -78,7 +84,10 @@ class MonitorService:Service(){
             LOG_READ -> {
                 if(ready&&lastBatteryAt>0&&now()-lastBatteryAt in 0..3000&&!data.value.logs.running){
                     logIndex=null;logSentAt=0
-                    data.update{it.copy(logs=it.logs.begin(intent.getStringExtra("address")?.toIntOrNull()?:1))}
+                    val args=intent.getStringExtra("address").orEmpty().split(":")
+                    val start=args.getOrNull(0)?.toIntOrNull()?:1
+                    val count=args.getOrNull(1)?.toIntOrNull()?:20
+                    data.update{it.copy(logs=it.logs.begin(start,count))}
                 }
                 return START_NOT_STICKY
             }
@@ -178,6 +187,7 @@ class MonitorService:Service(){
             if(AntProtocol.u(frame,2)==0x13){
                 val log=AntLogProtocol.decode(frame)
                 if(log!=null&&log.index==logIndex&&data.value.logs.running){
+                    packKey?.let{BmsArchiveStore.saveLog(this,it,log,System.currentTimeMillis())}
                     data.update{it.copy(logs=it.logs.accept(log))};logIndex=null;logSentAt=0
                 }
                 continue
