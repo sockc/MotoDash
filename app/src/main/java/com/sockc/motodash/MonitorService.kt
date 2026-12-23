@@ -27,8 +27,9 @@ class MonitorService:Service(){
         val manualRide=MutableStateFlow(false)
         val phoneVisible=MutableStateFlow(false)
         val hasConnectionTarget=MutableStateFlow(false)
-        // Reserved for a future verified read-only decoder. No current producer.
+        // Read-only vehicle speed and separate GPS diagnostic reference.
         internal val verifiedVehicleSpeed=MutableStateFlow<SpeedReading?>(null)
+        internal val gpsReference=MutableStateFlow<SpeedReading?>(null)
         const val WEB_ON="web_on";const val WEB_OFF="web_off";const val SCAN="scan"; const val CONNECT="connect"; const val AUTO_CONNECT="auto_connect_saved"; const val STOP="stop"; const val RESET="reset"; const val LOG_READ="log_read"; const val LOG_STOP="log_stop";const val OVERLAY_ON="overlay_on";const val OVERLAY_OFF="overlay_off"
         private val SERVICE=UUID.fromString("0000ffe0-0000-1000-8000-00805f9b34fb")
         private fun characteristicId(n:Int)=UUID.fromString("0000"+n.toString(16)+"-0000-1000-8000-00805f9b34fb")
@@ -54,6 +55,25 @@ class MonitorService:Service(){
     private val aaObserver=Observer<Int>{value->data.update{it.copy(aaConnected=value==CarConnection.CONNECTION_TYPE_PROJECTION)}}
     private val rideGate=RideGate();private var lastEnergy:EnergySample?=null
     private fun selectedSpeed(t:Long)=SpeedSelector.choose(SpeedMode.parse(prefs.getString("speed_mode",null)),t,gpsReading,verifiedVehicleSpeed.value,fusedReading)
+    private var vehicleAttempts=0
+    private var vehicleAttemptAt:Long?=null
+    private var vehicleWaitingSince:Long?=null
+    private var vehicleDemand=false
+    private fun manageVehicle(t:Long,wanted:Boolean){
+        if(!wanted){
+            if(VehicleProbeService.managed.value)stopService(Intent(this,VehicleProbeService::class.java))
+            vehicleDemand=false;vehicleAttempts=0;vehicleAttemptAt=null;vehicleWaitingSince=null
+            return
+        }
+        if(!vehicleDemand){vehicleDemand=true;vehicleAttempts=0;vehicleAttemptAt=null;vehicleWaitingSince=t}
+        val v=VehicleProbeService.state.value
+        if(VehicleProbeService.paused||prefs.getString(VehicleProbeService.SAVED_ADDRESS,null)==null){vehicleWaitingSince=null;return}
+        if(v.connected&&!v.discovering){if(v.selectedAddress==prefs.getString(VehicleProbeService.SAVED_ADDRESS,null))VehicleProbeService.managed.value=true;if(verifiedVehicleSpeed.value?.fresh(t)==true)vehicleWaitingSince=null;return}
+        if(v.discovering||v.active&&!VehicleProbeService.managed.value)return
+        if(vehicleAttempts>=3||vehicleAttemptAt?.let{t-it<60000L}==true)return
+        vehicleAttempts++;vehicleAttemptAt=t
+        runCatching{startForegroundService(Intent(this,VehicleProbeService::class.java).setAction(VehicleProbeService.AUTO_CONNECT))}
+    }
     private var gpsRunning=false; private var foreground=false
     private var gpsPromoted=false;private var gpsBlock:String?=null
     private var monitorNotification:Notification?=null
@@ -84,8 +104,12 @@ class MonitorService:Service(){
             val phone=phoneVisible.value||d.overlay
             val aa=d.aaConnected||AutoWake.carVisible.value
             if(address!=null&&b==null&&gatt==null&&!scanning&&ReconnectPolicy.shouldSleep(aa,transportFailures,protocolFailures)){sleepAway();return}
-            val motion=gpsReading?.takeIf{it.fresh(t)}?:fusedReading?.takeIf{it.fresh(t)}?:verifiedVehicleSpeed.value?.takeIf{it.fresh(t)}
-            val nextDemand=gpsPolicy.step(t,mode,phone,aa,manual,b?.power?.toDouble(),b?.current,motion?.kmh)
+            val speedMode=SpeedMode.parse(prefs.getString("speed_mode",null))
+            val motion=selectedSpeed(t)
+            val baseDemand=gpsPolicy.step(t,mode,phone,aa,manual,b?.power?.toDouble(),b?.current,motion?.kmh)
+            val vehicleWanted=speedMode!=SpeedMode.GPS&&(baseDemand.enabled||mode==GpsMode.BATTERY_ONLY&&(aa||phone&&b!=null)) 
+            manageVehicle(t,vehicleWanted)
+            val nextDemand=SpeedGpsPolicy.demand(baseDemand,speedMode,verifiedVehicleSpeed.value,t,vehicleWaitingSince)
             val wake=nextDemand.enabled&&!gpsDemand.enabled
             gpsDemand=nextDemand
             if(!nextDemand.enabled){if(gpsRunning)stopGps()}else if(wake||t-lastGpsAttempt>=15000L&&(!gpsRunning||t-lastGpsCallback>=15000L))startGps()
@@ -93,12 +117,11 @@ class MonitorService:Service(){
             val k=packKey
             val allow=rideGate.step(t,RecordMode.parse(prefs.getString("record_mode",null)),aa,manualRide.value,speed?.kmh,b?.power?.toDouble())
             val wall=System.currentTimeMillis()
-            val motionRef=gpsReading?.takeIf{it.fresh(t)}?:fusedReading?.takeIf{it.fresh(t)}?:verifiedVehicleSpeed.value?.takeIf{it.fresh(t)}
+            val motionRef=selectedSpeed(t)
             val charging=b!=null&&b.power< -100&&b.current< -1&&(motionRef==null||motionRef.kmh<2.0)
             // Recording modes affect rides only; charge and battery health remain independent.
-            val sample=if(b!=null&&k!=null&&(allow||charging))SessionSample(k,t,wall,speed?.kmh,b.power.toDouble(),b.current,b.soc,b.delta,(b.temperatures+listOf(b.mos,b.balanceTemp)).maxOrNull()?:b.mos) else null
+            val sample=if(b!=null&&k!=null&&(allow||charging))SessionSample(k,t,wall,speed?.kmh,b.power.toDouble(),b.current,b.soc,b.delta,(b.temperatures+listOf(b.mos,b.balanceTemp)).maxOrNull()?:b.mos,speed?.source) else null
             val energy=if(allow&&speed!=null&&k!=null&&b!=null)EnergySample(k,speed.source,t,speed.kmh,b.power.toDouble()) else null
-            if(lastEnergy!=null&&energy!=null&&lastEnergy?.source!=energy.source)tracker.finish()?.let{SessionStore.save(this@MonitorService,it)}
             tracker.step(sample).forEach{SessionStore.save(this@MonitorService,it)}
             RangeLearningStore.select(this@MonitorService,k,speed?.source?:RangeLearningStore.state.value.source)
             RangeLearningStore.step(this@MonitorService,energy,wall)
@@ -108,7 +131,7 @@ class MonitorService:Service(){
                 (previous.power.coerceAtLeast(0.0)+energy.power.coerceAtLeast(0.0))/2*(energy.at-previous.at)/3600000.0 else 0.0
             lastEnergy=energy
             data.update{it.copy(speed=speed?.kmh,gpsAt=speed?.at?:0L,speedSource=speed?.source,recording=allow,
-                gpsStatus=if(speed!=null)speed.source.label else if(!gpsDemand.enabled)gpsDemand.reason else if(!permission(Manifest.permission.ACCESS_FINE_LOCATION))"未授予精确定位" else if(!gpsRunning)(gpsBlock?:"GPS 不可用 / 等待重试") else "定位中 / 等待有效速度",
+                gpsStatus=if(!gpsDemand.enabled)gpsDemand.reason else if(speed!=null&&speed.source==SpeedSource.VEHICLE)"原车蓝牙 · GPS 对照中" else if(speed!=null)speed.source.label else if(!permission(Manifest.permission.ACCESS_FINE_LOCATION))"未授予精确定位" else if(!gpsRunning)(gpsBlock?:"GPS 不可用 / 等待重试") else "定位中 / 等待有效速度",
                 peakKw=if(energy!=null)maxOf(it.peakKw?:0.0,energy.power.coerceAtLeast(0.0)/1000.0)else it.peakKw,
                 km=it.km+(segment?.km?:0.0),pairedKm=it.pairedKm+(segment?.km?:0.0),wh=it.wh+usedWh)}
             if(b!=null&&k!=null&&(healthPack!=k||t-healthAt>=BatteryHealth.PERIOD_MS)){
@@ -147,12 +170,12 @@ class MonitorService:Service(){
         if(!bt){status("需要蓝牙权限");AutoWake.failure("采集服务缺少蓝牙权限");stopSelf();return false}
         val open=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val stop=PendingIntent.getService(this,1,Intent(this,MonitorService::class.java).setAction(STOP),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val notification=Notification.Builder(this,"monitor").setSmallIcon(R.drawable.ic_dash).setContentTitle("MotoDash 实时监控").setContentText("只读采集 BMS 和 GPS").setContentIntent(open).addAction(Notification.Action.Builder(null,"停止",stop).build()).setOngoing(true).build()
+        val notification=Notification.Builder(this,"monitor").setSmallIcon(R.drawable.ic_dash).setContentTitle("MotoDash 实时监控").setContentText("只读采集 BMS、车辆速度及按需定位").setContentIntent(open).addAction(Notification.Action.Builder(null,"停止",stop).build()).setOngoing(true).build()
         try {
             if(Build.VERSION.SDK_INT>=29)startForeground(1,notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE) else startForeground(1,notification)
         } catch(e:Exception){status("无法启动后台监控");AutoWake.failure("采集服务启动失败 · "+e.javaClass.simpleName);if(AutoWake.carVisible.value)AutoWake.notifyFallback(this);stopSelf();return false}
         monitorNotification=notification;gpsPromoted=false;AutoWake.gpsPromoted(false)
-        foreground=true;manualRide.value=false
+        foreground=true;manualRide.value=false;VehicleProbeService.resumeAutomatic()
         data.update{it.copy(active=true,history=emptyList())}
         runCatching{CarConnection(this).type.also{aaConnection=it;it.observeForever(aaObserver)}}
         gpsPolicy.reset();gpsDemand=GpsDemand(false,"等待监控需求");missingSince=null;reconnectSleeping=false
@@ -265,7 +288,7 @@ class MonitorService:Service(){
         AutoWake.markPhoneSleep()
         AutoWake.stage("离车休眠 · 等待车机或手动连接")
         status("离车休眠")
-        gpsDemand=GpsDemand(false,"离车休眠");stopGps()
+        gpsDemand=GpsDemand(false,"离车休眠");manageVehicle(now(),false);stopGps()
         stopSelf()
     }
     private fun discover(g:BluetoothGatt){
@@ -405,20 +428,22 @@ class MonitorService:Service(){
             if(source==SpeedSource.GPS)gpsReading=reading else fusedReading=reading
         }
         lastGpsCallback=now
+        gpsReference.value=gpsReading?.takeIf{it.fresh(now)}
         val selected=selectedSpeed(now)
         diag{it.copy(gpsAccuracy=l.accuracy.takeIf{l.hasAccuracy()},gpsSpeedAccuracy=l.speedAccuracyMetersPerSecond.takeIf{l.hasSpeedAccuracy()}?.times(3.6f),gpsSampleAt=t)}
         data.update{it.copy(speed=selected?.kmh,gpsAt=selected?.at?:0L,speedSource=selected?.source,gpsStatus=selected?.source?.label?:"定位中")}
     }
     private fun stopGps(){
-        gpsRunning=false;gpsReading=null;fusedReading=null
+        gpsRunning=false;gpsReading=null;fusedReading=null;gpsReference.value=null
         runCatching{loc.removeUpdates(listener)}
         diag{it.copy(gpsSampleAt=0L,gpsAccuracy=null,gpsSpeedAccuracy=null)}
-        data.update{it.copy(speed=null,gpsAt=0L,speedSource=null,gpsStatus=gpsDemand.reason)}
+        val selected=selectedSpeed(now())
+        data.update{it.copy(speed=selected?.kmh,gpsAt=selected?.at?:0L,speedSource=selected?.source,gpsStatus=gpsDemand.reason)}
     }
     private fun startGps(){
         lastGpsAttempt=now();lastGpsCallback=lastGpsAttempt
         if(gpsRunning)runCatching{loc.removeUpdates(listener)}
-        gpsRunning=false;gpsReading=null;fusedReading=null
+        gpsRunning=false;gpsReading=null;fusedReading=null;gpsReference.value=null
         gpsBlock=null
         val fine=permission(Manifest.permission.ACCESS_FINE_LOCATION)
         val bg=Build.VERSION.SDK_INT<29||permission(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
@@ -439,8 +464,10 @@ class MonitorService:Service(){
         for(provider in listOf(LocationManager.GPS_PROVIDER,"fused").filter{it in providers}){
             runCatching{loc.requestLocationUpdates(provider,1000L,0f,listener,Looper.getMainLooper());gpsRunning=true}
         }
-        data.update{it.copy(gpsStatus=if(gpsRunning)"GPS 定位中" else "GPS 不可用",speed=null,gpsAt=0,speedSource=null)}
+        val selected=selectedSpeed(now())
+        data.update{it.copy(gpsStatus=if(gpsRunning)"GPS 定位中" else "GPS 不可用",speed=selected?.kmh,gpsAt=selected?.at?:0L,speedSource=selected?.source)}
     }
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);if(data.value.overlay)overlay.clamp()}
-    override fun onDestroy(){DashboardWeb.stop();if(data.value.overlay)overlay.hide();foreground=false;manualRide.value=false;verifiedVehicleSpeed.value=null;aaConnection?.removeObserver(aaObserver);aaConnection=null;address=null;hasConnectionTarget.value=false;stopScan();closeLink();handler.removeCallbacksAndMessages(null);stopGps();gpsPolicy.reset();gpsPromoted=false;monitorNotification=null;AutoWake.gpsPromoted(false);data.update{it.copy(active=false,status=if(sleepingStop)"离车休眠" else "已停止",speed=null,gpsAt=0,gpsStatus=if(sleepingStop)"离车休眠" else "已停止",aaConnected=false,recording=false,speedSource=null,diagnostics=it.diagnostics.copy(capture=false))};super.onDestroy()}
+    override fun onDestroy(){DashboardWeb.stop();if(data.value.overlay)overlay.hide();foreground=false;manualRide.value=false;manageVehicle(now(),false);verifiedVehicleSpeed.value=null;aaConnection?.removeObserver(aaObserver);aaConnection=null;address=null;hasConnectionTarget.value=false;stopScan();closeLink();handler.removeCallbacksAndMessages(null);stopGps();gpsPolicy.reset();gpsPromoted=false;monitorNotification=null;AutoWake.gpsPromoted(false);data.update{it.copy(active=false,status=if(sleepingStop)"离车休眠" else "已停止",speed=null,gpsAt=0,gpsStatus=if(sleepingStop)"离车休眠" else "已停止",aaConnected=false,recording=false,speedSource=null,diagnostics=it.diagnostics.copy(capture=false))};super.onDestroy()}
 }
+

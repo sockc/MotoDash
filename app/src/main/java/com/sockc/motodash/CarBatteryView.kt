@@ -3,7 +3,7 @@ package com.sockc.motodash
 import java.util.Locale
 
 /** Read-only presentation derived exclusively from fresh monitor state.
- * GPS speed is not decoded NIU vehicle speed or a replacement for the original instrument.
+ * Speed is selected by the monitor; never a replacement for the original instrument.
  */
 data class CarBatteryView(val connection:String,val capacity:String,val power:String,val details:String,
     val speed:String,val socCapacity:String,val powerOnly:String,val delta:String,val range:String,val voltageStatus:String){
@@ -33,3 +33,4 @@ data class CarBatteryView(val connection:String,val capacity:String,val power:St
         }
     }
 }
+

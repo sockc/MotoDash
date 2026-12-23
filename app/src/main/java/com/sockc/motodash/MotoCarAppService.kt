@@ -66,7 +66,7 @@ private class BatteryScreen(context:CarContext):Screen(context){
                 val image=CarIcon.Builder(IconCompat.createWithResource(carContext,icon)).build()
                 items.addItem(GridItem.Builder().setTitle(title).setText(value).setImage(image,GridItem.IMAGE_TYPE_ICON).build())
             }
-            tile("GPS 时速",v.speed,R.drawable.aa_speed)
+            tile("实时速度",v.speed,R.drawable.aa_speed)
             tile("电池功率",v.powerOnly,R.drawable.aa_power)
             tile("电量 / 剩余",v.socCapacity,R.drawable.aa_battery)
             tile("估算续航",v.range,R.drawable.aa_range)
@@ -76,7 +76,7 @@ private class BatteryScreen(context:CarContext):Screen(context){
         }
         // Stable title/row labels permit template refresh instead of navigating through new pages.
         val pane=Pane.Builder()
-            .addRow(Row.Builder().setTitle("GPS 时速 / 连接状态").addText(v.speed+" · "+v.connection).build())
+            .addRow(Row.Builder().setTitle("实时速度 / 连接状态").addText(v.speed+" · "+v.connection).build())
             .addRow(Row.Builder().setTitle("电量 / 剩余容量").addText(v.capacity).build())
             .addRow(Row.Builder().setTitle("功率 / 总电压").addText(v.power).build())
             .addRow(Row.Builder().setTitle("电芯压差 / 估算续航").addText(v.details).build())
@@ -84,3 +84,4 @@ private class BatteryScreen(context:CarContext):Screen(context){
         return PaneTemplate.Builder(pane).setTitle("MotoDash 仪表").setHeaderAction(Action.APP_ICON).build()
     }
 }
+

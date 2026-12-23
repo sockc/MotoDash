@@ -47,3 +47,19 @@ class GpsPowerPolicy {
     fun shouldSlowReconnect(at:Long,mode:GpsMode,phone:Boolean,aa:Boolean,manual:Boolean,missingSince:Long?):Boolean=
         mode!=GpsMode.CONTINUOUS&&!phone&&!aa&&!manual&&missingSince?.let{at-it>=AWAY_MS}==true
 }
+
+
+/** Separate speed-source preference from the existing ride/away/charge demand.
+ * Never infer motion or zero from battery power alone. Expired speed is not reused. */
+object SpeedGpsPolicy {
+    const val VEHICLE_WAIT_MS=8000L
+    fun demand(base:GpsDemand,mode:SpeedMode,vehicle:SpeedReading?,now:Long,waitingSince:Long?):GpsDemand {
+        if(mode==SpeedMode.VEHICLE)return GpsDemand(false,"仅原车 · GPS 关闭")
+        if(!base.enabled)return base
+        if(mode==SpeedMode.AUTO){
+            if(vehicle?.source==SpeedSource.VEHICLE&&vehicle.fresh(now))return GpsDemand(false,"原车蓝牙 · GPS 休眠")
+            if(waitingSince!=null&&now-waitingSince in 0L until VEHICLE_WAIT_MS)return GpsDemand(false,"等待原车蓝牙 · GPS 暂停")
+        }
+        return base
+    }
+}

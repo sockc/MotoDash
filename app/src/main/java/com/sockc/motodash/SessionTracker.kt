@@ -6,7 +6,7 @@ import java.util.Locale
 import java.util.UUID
 
 enum class SessionKind { RIDE, CHARGE }
-data class SessionSample(val pack:String,val elapsed:Long,val wall:Long,val speed:Double?,val power:Double,val current:Double,val soc:Int,val delta:Int,val temperature:Int)
+data class SessionSample(val pack:String,val elapsed:Long,val wall:Long,val speed:Double?,val power:Double,val current:Double,val soc:Int,val delta:Int,val temperature:Int,val speedSource:SpeedSource?=null)
 data class SessionRecord(
     val id:String,val pack:String,val kind:SessionKind,val start:Long,val end:Long,
     val seconds:Double=0.0,val km:Double=0.0,val dischargeWh:Double=0.0,val chargeWh:Double=0.0,val chargeAh:Double=0.0,
@@ -76,7 +76,7 @@ class SessionTracker(private val ids:()->String={UUID.randomUUID().toString()}){
                 val charge=((-p.power).coerceAtLeast(0.0)+(-s.power).coerceAtLeast(0.0))/2*hours
                 val ah=((-p.current).coerceAtLeast(0.0)+(-s.current).coerceAtLeast(0.0))/2*hours
                 val outAh=(p.current.coerceAtLeast(0.0)+s.current.coerceAtLeast(0.0))/2*hours
-                val km=if(kind==SessionKind.RIDE&&p.speed!=null&&s.speed!=null&&(p.speed>=2.0||s.speed>=2.0))(p.speed+s.speed)/2*hours else 0.0
+                val km=if(kind==SessionKind.RIDE&&p.speedSource==s.speedSource&&p.speed!=null&&s.speed!=null&&(p.speed>=2.0||s.speed>=2.0))(p.speed+s.speed)/2*hours else 0.0
                 val updated=r.copy(end=s.wall,seconds=r.seconds+dt,km=r.km+km,dischargeWh=r.dischargeWh+discharge,chargeWh=r.chargeWh+charge,chargeAh=r.chargeAh+ah,dischargeAh=r.dischargeAh?.plus(outAh),endSoc=s.soc,maxDelta=maxOf(r.maxDelta,s.delta),maxTemp=maxOf(r.maxTemp,s.temperature),maxSpeed=maxOf(r.maxSpeed,if(kind==SessionKind.RIDE)s.speed?:0.0 else 0.0),gpsMissing=r.gpsMissing||s.speed==null)
                 record=updated
                 if(updated.qualified&&(lastCheckpoint==0.0||updated.seconds-lastCheckpoint>=15.0)){
@@ -123,3 +123,4 @@ object SessionStats{
         }
     }
 }
+

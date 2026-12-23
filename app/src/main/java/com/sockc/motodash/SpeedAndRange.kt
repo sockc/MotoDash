@@ -3,18 +3,18 @@ package com.sockc.motodash
 import kotlin.math.abs
 import kotlin.math.pow
 
-enum class SpeedSource(val label:String){GPS("GPS"),FUSED("融合定位"),VEHICLE("车辆")}
-enum class SpeedMode{AUTO,GPS,VEHICLE;
+enum class SpeedSource(val label:String){GPS("GPS"),FUSED("融合定位"),VEHICLE("原车蓝牙")}
+enum class SpeedMode{AUTO,GPS,VEHICLE,DUAL;
     companion object{fun parse(s:String?)=entries.firstOrNull{it.name==s}?:AUTO}}
 data class SpeedReading(val kmh:Double,val at:Long,val source:SpeedSource){
     fun fresh(now:Long)=kmh.isFinite()&&kmh in 0.0..216.0&&at>0&&now-at in 0..2999
 }
-/** Vehicle reading must come from a verified decoder; no producer is enabled in RC4. */
+/** Vehicle reading must come from the validated NIU frame decoder. */
 object SpeedSelector{
     fun choose(mode:SpeedMode,now:Long,gps:SpeedReading?,verifiedVehicle:SpeedReading?,fused:SpeedReading?=null):SpeedReading?{
         val g=gps?.takeIf{it.source==SpeedSource.GPS&&it.fresh(now)}?:fused?.takeIf{it.source==SpeedSource.FUSED&&it.fresh(now)}
         val v=verifiedVehicle?.takeIf{it.source==SpeedSource.VEHICLE&&it.fresh(now)}
-        return when(mode){SpeedMode.AUTO->v?:g;SpeedMode.GPS->g;SpeedMode.VEHICLE->v}
+        return when(mode){SpeedMode.AUTO,SpeedMode.DUAL->v?:g;SpeedMode.GPS->g;SpeedMode.VEHICLE->v}
     }
 }
 enum class RecordMode{SMART,AA_ONLY,MANUAL;
@@ -86,3 +86,4 @@ object RangeSegments{
         return EnergySlice(km,wh) to bin
     }
 }
+

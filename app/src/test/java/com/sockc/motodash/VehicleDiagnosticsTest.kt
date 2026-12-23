@@ -46,12 +46,12 @@ class VehicleDiagnosticsTest {
         assertEquals(512,history.size)
         assertEquals(88L,history.first().elapsedMs)
     }
-    @Test fun reportOmitsAddressAndNameAndNeverClaimsVehicleSpeed() {
+    @Test fun reportOmitsAddressAndNameAndScopesValidation() {
         val s=VehicleState(selectedAddress="AA:BB:CC:DD:EE:FF",selectedName="NIU PRIVATE",frames=listOf(VehicleDiagnostics.frame(1,"service",byteArrayOf(1),null)))
         val r=VehicleDiagnostics.report(s)
         assertFalse(r.contains("AA:BB:CC:DD:EE:FF"))
         assertFalse(r.contains("NIU PRIVATE"))
-        assertTrue(r.contains("NOT VERIFIED"))
+        assertTrue(r.contains("higher speeds experimental"))
         assertTrue(r.contains("gps=—"))
     }
 }

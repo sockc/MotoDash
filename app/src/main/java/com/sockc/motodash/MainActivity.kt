@@ -358,7 +358,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
                         if(i>0)HorizontalDivider(Modifier.padding(horizontal=10.dp),color=bg)
                         Row(Modifier.fillMaxWidth().clickable{navigate(item)}.heightIn(min=46.dp).padding(horizontal=11.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically){
                             Text(item,fontSize=14.sp,modifier=Modifier.weight(1f))
-                            val detail=when(item){"外观与屏幕"->when(phoneTheme){"day"->"浅色";"night"->"深色";else->"自动"};"电池参数"->fmt(prefs.nominalV,0)+"V · "+fmt(prefs.ratedAh,0)+"Ah";"关于与更新"->"V0.15.0";else->""}
+                            val detail=when(item){"外观与屏幕"->when(phoneTheme){"day"->"浅色";"night"->"深色";else->"自动"};"电池参数"->fmt(prefs.nominalV,0)+"V · "+fmt(prefs.ratedAh,0)+"Ah";"关于与更新"->"V0.15.1";else->""}
                             if(detail.isNotEmpty())Text(detail,fontSize=11.sp,color=muted)
                             Text(" ›",fontSize=20.sp,color=muted)
                         }
@@ -390,7 +390,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
         }
         "定位与行程记录"->Rc4RideSettings()
         "高级设置与诊断"->{SurfaceDiagnosticsPanel();HorizontalDivider();WebDashboardPanel();RideSettings(prefs,updatePrefs,pack,stopped,demo,"demo")}
-        "关于与更新"->{ReleasePanel(openRelease);Text("MotoDash V0.15.0",fontSize=12.sp,color=muted)}
+        "关于与更新"->{ReleasePanel(openRelease);Text("MotoDash V0.15.1",fontSize=12.sp,color=muted)}
     }
 }
 @Composable private fun PhoneMetricSettings(s:DashboardSettings,update:(DashboardSettings)->Unit){
@@ -415,7 +415,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
         FilterChip(selected=aaGrid,onClick={aaGrid=true;aaPrefs.edit().putBoolean("aa_grid",true).apply()},label={Text("六宫格")})
         FilterChip(selected=!aaGrid,onClick={aaGrid=false;aaPrefs.edit().putBoolean("aa_grid",false).apply()},label={Text("经典列表")})
     }
-    Text("停车后修改，断开并重连 Android Auto 后生效。时速来自有效手机定位，小牛原车速度尚未验证；数据过期留空。车机字体、分屏和音乐由 Android Auto 主机管理；可在手机 Android Auto 设置中开启应用快捷控制。本页仍是实验性接入，不保证所有主机兼容。",fontSize=12.sp,color=muted)
+    Text("停车后修改，断开并重连 Android Auto 后生效。支持原车蓝牙优先及手机定位备用；数据过期留空。车机字体、分屏和音乐由 Android Auto 主机管理；可在手机 Android Auto 设置中开启应用快捷控制。本页仍是实验性接入，不保证所有主机兼容。",fontSize=12.sp,color=muted)
  }
 @Composable private fun ConnectionPanel(d:Dashboard,onScan:()->Unit,onConnect:(String,AntChannel)->Unit,onStop:()->Unit,onReset:()->Unit,now:Long){
     Text("蚂蚁 BMS · 只读连接",fontWeight=FontWeight.Bold)
@@ -434,7 +434,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     d.devices.forEach{device->OutlinedButton(onClick={onConnect(device.address,channel)},modifier=Modifier.fillMaxWidth()){Text(device.name+"   "+device.rssi+" dBm")}}
     if(d.active){OutlinedButton(onClick=onStop,modifier=Modifier.fillMaxWidth()){Text("停止监控")};OutlinedButton(onClick=onReset,modifier=Modifier.fillMaxWidth()){Text("清空本次仪表统计（保留历史）")}}
     Text("GPS："+d.gpsStatus)
-    Text("速度来源："+(d.speedSource?.label?:"等待有效速度")+"（小牛车速尚未验证）")
+    Text("速度来源："+(d.speedSource?.label?:"等待有效速度"))
     AntDiagnosticPanel(d,now)
     Text("仅发送实时及日志读请求，不修改 BMS 参数或控制车辆。首次连接请退出蚂蚁官方 App。",color=muted,fontSize=12.sp)
 }
@@ -472,18 +472,19 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     val d by MonitorService.data.collectAsState()
     val ss=v.candidate
     val live=ss.fresh(now).takeIf{v.connected&&v.subscriptions.isNotEmpty()}
-    val gps=d.speed?.takeIf{d.speedSource==SpeedSource.GPS&&LiveHistory.fresh(now,d.gpsAt)}
+    val gpsRef by MonitorService.gpsReference.collectAsState()
+    val gps=gpsRef?.takeIf{it.fresh(now)}?.kmh
     Card(colors=CardDefaults.cardColors(containerColor=panel)){
         Column(Modifier.fillMaxWidth().padding(12.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
-            Text("小牛车速验证 · 未确认",fontWeight=FontWeight.Bold,color=amber)
+            Text("小牛车速 · 实车验证",fontWeight=FontWeight.Bold,color=amber)
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                Column(Modifier.weight(1f)){Text("车辆候选 km/h",fontSize=12.sp,color=muted);Text(live?.toString()?:"—",fontSize=36.sp,fontWeight=FontWeight.Bold)}
+                Column(Modifier.weight(1f)){Text("原车 km/h",fontSize=12.sp,color=muted);Text(live?.toString()?:"—",fontSize=36.sp,fontWeight=FontWeight.Bold)}
                 Column(Modifier.weight(1f)){Text("手机 GPS km/h",fontSize=12.sp,color=muted);Text(fmt(gps,1),fontSize=36.sp,fontWeight=FontWeight.Bold)}
             }
             Text("有效 "+ss.valid+" · 归零 "+ss.zero+" · 校验拒绝 "+ss.rejected+" · 其他 "+ss.other,fontSize=12.sp)
             Text("对比 "+ss.pairs+" 帧 · 平均绝对差 "+fmt(ss.mae,2)+" km/h",fontSize=12.sp)
             Text("平均通知间隔 "+fmt(ss.meanInterval,0)+" ms · GPS 样本年龄 "+(ss.latestReferenceAge?.toString()?:"—")+" ms",fontSize=12.sp)
-            Text("选车后手动监听 8ec94e31，可同时开启 7ee484ea；请在停车后查看本页和导出报告。候选值不写入车速来源、里程或续航。",fontSize=11.sp,color=muted)
+            Text("自动订阅 8ec94e31。已在 FX 风速低速实车核对，更高速度待验证。双源模式可对照 GPS。请停车后操作。",fontSize=11.sp,color=muted)
         }
     }
 }
@@ -494,7 +495,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     Text("小牛车辆 · BLE 只读诊断",fontWeight=FontWeight.Bold)
     Text(v.status,color=if(v.connected)mint else muted,fontSize=13.sp)
     VehicleCandidatePanel(v)
-    Text("请在停车时操作。首次测试请暂时退出小牛官方 App；BMS 连接保持不变。",color=muted,fontSize=12.sp)
+    Text("请在停车时操作。首次选车后自动保存，需打开小牛官方 App 使车辆推送数据；BMS 连接保持不变。",color=muted,fontSize=12.sp)
     Button(onClick={action(VehicleProbeService.SCAN,null)},modifier=Modifier.fillMaxWidth()){Text("扫描小牛车辆")}
     v.devices.forEach{d->
         OutlinedButton(onClick={action(VehicleProbeService.CONNECT,d.address)},enabled=!v.discovering,modifier=Modifier.fillMaxWidth()){
@@ -503,7 +504,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     }
     if(v.active)OutlinedButton(onClick={action(VehicleProbeService.STOP,null)},modifier=Modifier.fillMaxWidth()){Text("断开小牛（不停止 BMS）")}
     if(v.characteristics.isNotEmpty()){
-        Text("发现 "+v.characteristics.size+" 个特征 · 候选车速不参与正式采集",color=muted,fontSize=12.sp)
+        Text("发现 "+v.characteristics.size+" 个特征 · 原车速度已接入",color=muted,fontSize=12.sp)
         TextButton(onClick={expanded=!expanded}){Text(if(expanded)"收起 GATT 详情" else "查看全部 GATT 特征")}
         val rows=if(expanded)v.characteristics else v.characteristics.filter{it.notify||it.indicate}
         rows.forEach{c->
@@ -730,7 +731,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
         Metric("百公里净电耗",fmt(totals.whPerKm?.div(10),2)+" kWh",Modifier.weight(1f))
         Metric("记录充入容量",fmt(totals.ah,2)+" Ah",Modifier.weight(1f))
     }
-    Text("骑行里程由有效 GPS 速度积分估算；放电量不扣回充，净电耗扣除骑行回充。跨日记录按开始日期归类。",fontSize=11.sp,color=muted)
+    Text("骑行里程由有效原车或定位速度积分估算；放电量不扣回充，净电耗扣除骑行回充。跨日记录按开始日期归类。",fontSize=11.sp,color=muted)
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
         listOf("全部","骑行","充电/回充").forEachIndexed{i,label->FilterChip(selected=type==i,onClick={type=i;page=0;selected=null},label={Text(label)})}
     }
@@ -1087,7 +1088,7 @@ class DemoActivity:ComponentActivity(){
                 Metric("BMS 报告剩余时间",time(e.bmsMinutes),Modifier.weight(1f))
                 Metric("按当前电流估算",time(e.constantCurrentMinutes),Modifier.weight(1f))
             }
-            Text("估计尚需 "+fmt(e.missingAh,2)+" Ah；电流后期可能下降，时间不保证。"+if(speed==null)" 无有效 GPS，无法确认是外部充电。" else "",fontSize=11.sp,color=muted)
+            Text("估计尚需 "+fmt(e.missingAh,2)+" Ah；电流后期可能下降，时间不保证。"+if(speed==null)" 无有效速度，无法确认是外部充电。" else "",fontSize=11.sp,color=muted)
         }
     }
 }
@@ -1179,3 +1180,4 @@ class DemoActivity:ComponentActivity(){
     result?.takeIf{it.newer}?.let{r->Button(onClick={runCatching{context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(r.page)))}},modifier=Modifier.fillMaxWidth()){Text("打开 "+r.tag+" 下载页")}}
     OutlinedButton(openLatest,modifier=Modifier.fillMaxWidth()){Text("查看 GitHub 发布")}
 }
+

@@ -35,8 +35,8 @@ object VehicleDiagnostics {
     }
     fun append(frames:List<VehicleFrame>,frame:VehicleFrame)=(frames+frame).takeLast(MAX_FRAMES)
     fun report(state:VehicleState):String=buildString {
-        appendLine("MotoDash vehicle diagnostics RC4.2")
-        appendLine("Vehicle speed decoder: NOT VERIFIED; shadow candidate only; never used for ride/range")
+        appendLine("MotoDash vehicle diagnostics V0.15.1")
+        appendLine("Vehicle speed decoder: FX low-speed field user-verified (0–25 km/h); higher speeds experimental; selected source may use this reading")
         appendLine("Vehicle device identifiers omitted. Raw payloads may contain private data; inspect before sharing.")
         appendLine("State: "+state.status)
         appendLine("Subscribed: "+state.subscriptions.joinToString().ifEmpty{"—"}+"; pending="+state.pending)
@@ -51,3 +51,4 @@ object VehicleDiagnostics {
         state.frames.forEach{f->appendLine("+"+f.elapsedMs+" ms | "+f.characteristic+" | len="+f.length+" | gps="+(f.gpsKmh?.toString()?:"—")+" km/h | gpsAge="+(f.gpsAgeMs?:"—")+" ms | candidate="+(f.candidateKmh?:"—")+" km/h | bmsV=${f.bmsVoltage?:"—"} bmsA=${f.bmsCurrent?:"—"} bmsW=${f.bmsPower?:"—"} bmsAge=${f.bmsAgeMs?:"—"} ms | "+f.hex+(if(f.length>MAX_BYTES)" [truncated]" else ""))}
     }
 }
+

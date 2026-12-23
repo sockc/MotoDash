@@ -34,19 +34,22 @@ import java.util.Locale
         }
     }
     Text(when(gps){
-        GpsMode.SMART->"车机或有效 BMS 连接时按需定位；仅打开手机查看离线数据不启动定位。停车及确认充电时休眠。"
+        GpsMode.SMART->"车机或有效 BMS 连接时按需定位，原车速度优先；仅打开手机查看离线数据不启动定位。停车及确认充电时休眠。"
         GpsMode.AA_ONLY->"仅 Android Auto 连接时定位；无车机时不记录 GPS 骑行里程。"
         GpsMode.CONTINUOUS->"监控期间持续请求定位，耗电较高。"
-        GpsMode.BATTERY_ONLY->"停止定位，不计算 GPS 骑行里程；BMS 监控和充电记录保留。"
+        GpsMode.BATTERY_ONLY->"停止定位；原车速度可用时仍可计算骑行里程，BMS 和充电记录保留。"
     },fontSize=12.sp)
     Text("当前："+d.gpsStatus+"。保留后台蓝牙唤醒；系统强制停止后须重新打开。",fontSize=12.sp)
     Text("车速来源",fontWeight=FontWeight.Bold)
-    Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
-        listOf(SpeedMode.AUTO to "自动",SpeedMode.GPS to "手机定位",SpeedMode.VEHICLE to "车辆").forEach{(m,label)->
+    Column{
+        listOf(SpeedMode.AUTO to "智能省电",SpeedMode.VEHICLE to "仅原车",SpeedMode.GPS to "仅 GPS",SpeedMode.DUAL to "双源校验").chunked(2).forEach{items->
+      Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){items.forEach{(m,label)->
             FilterChip(selected=speed==m,onClick={speed=m;p.edit().putString("speed_mode",m.name).apply()},label={Text(label)})
         }
     }
-    Text("车辆车速解码尚未验证；选择车辆模式会显示缺失，自动模式使用有效手机定位。",fontSize=12.sp)
+    }
+    }
+    Text("原车优先，速度超时才按定位策略启动 GPS；双源校验同时定位。首次在连接页选车，当前仍需打开小牛官方 App 激活数据。",fontSize=12.sp)
     Text("骑行记录",fontWeight=FontWeight.Bold)
     Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
         listOf(RecordMode.SMART to "智能",RecordMode.AA_ONLY to "仅车机",RecordMode.MANUAL to "手动").forEach{(m,label)->
@@ -149,3 +152,4 @@ import java.util.Locale
     }
     Text("剩余能量按剩余 Ah × 标称电压估算，续航按预留比例扣减；不保证实际行驶距离。",fontSize=12.sp)
 }
+

@@ -2,7 +2,7 @@ package com.sockc.motodash
 
 import kotlin.math.abs
 
-/** Shadow-only interpretation from user captures; not a verified vehicle speed provider. */
+/** NIU FX field confirmed against the original instrument at 0–25 km/h; higher values remain experimental. */
 object NiuSpeedCandidate {
     const val SERVICE="8ec94e30-f315-4f60-9fb8-838830daea52"
     const val CHARACTERISTIC="8ec94e31-f315-4f60-9fb8-838830daea52"
@@ -50,3 +50,4 @@ data class CandidateSpeedStats(
     }
     fun clearLive()=copy(latest=null,latestAt=0,latestReference=null,latestReferenceAge=null,lastInterval=null)
 }
+
