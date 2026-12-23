@@ -1,4 +1,4 @@
-# MotoDash 智能仪表 · V0.9.0
+# MotoDash 智能仪表 · V0.10.0
 
 Android 原生 Kotlin / Compose。固定包名 `com.sockc.motodash`。面向小牛 FX 风速 + ANT@BLE24CBUB / 20S 电池的只读监控候选版本。
 
@@ -62,6 +62,13 @@ Android 原生 Kotlin / Compose。固定包名 `com.sockc.motodash`。面向小�
 - BMS 连接诊断显示尝试、失败、请求、通知、有效实时帧、实时载荷解析拒绝、最后失败及 GPS 精度（过期留空）。手动开启本机收发捕获，最多 64 条、每条 256 字节，停止监控自动关闭；可复制或清空，不自动上传，不统计所有 CRC/分片拒绝原因。蓝牙写回调 2.5 秒超时重连，连接代次防止旧重连覆盖新连接，部分系统拒绝操作安全回退。计数仅当前进程。
 - 真实 ANT 固件、车机、后台权限和驾驶限制仍需实际停车测试，原历史数据库及 BMS 读协议不变。
 
+## V0.10.0 容量、续航与报警分析
+- 电池页新增容量 / 续航：将现有同电池已留存的充电段（排除当前活跃段、无有效定位、SOC 增量不足 30 个百分点、时长不足 15 分钟、时钟跨度异常及明显混合放电）按充入 Ah / SOC 增幅外推，最近最多 10 段，至少 3 段才显示中位数与样本范围。会话检查点可能是部分充电段；BMS SOC 与容量计量可能同源，绝不是独立实测容量、SOH 或容量衰减结论。
+- 最近最多 10 段同电池已留存有效骑行（每段 ≥3 km），至少 3 段，展示净电耗最小、中位、最大对应的剩余续航情景；使用新鲜 BMS 剩余 Ah、标称电压和预留比例，无数据留空。不替换已有主仪表及车机估算；历史范围并非保证范围。
+- 电芯分析增加同串数、同 SOC 区间最近 7 天的每日压差中位数、最大值、样本量；低电流条件和至少 5 个样本门槛不变，不能判断电芯损坏。
+- 自定义报警触发时按真实电池地址哈希分别保存手机触发时间、类型、实测值及当时阈值，即使未授权通知也记录。仅当前设备保留所有电池合计最近 500 条，异步 SharedPreferences 持久化，异常退出可能丢失尚未写盘记录；旧备份不含报警历史。不把模拟或 BMS 内部事件当作自定义报警。
+- 原协议、历史 SQLite schema、固定签名及 Android Auto 实验性接入不变；实际硬件和 Android Auto 主机未验收。
+
 ## 固定签名（首次配置）
 在自己可信电脑安装 Java、openssl、GitHub CLI，登录有仓库权限的 GitHub 账户后执行：
 
@@ -71,7 +78,7 @@ cd MotoDash
 bash scripts/setup-signing.sh
 ```
 
-脚本创建或复用一份私有 PKCS12，保存在 `~/.motodash-signing/`；需离线备份全部文件。不要上传私钥到公开仓库或 Actions artifacts。之后在 [Actions](https://github.com/sockc/MotoDash/actions/workflows/android.yml) 手动 Run workflow。成功后下载 `MotoDash-v0.9.0-fixed-signed` 产物。CI 核验签名指纹，只有配置固定密钥才会输出正式可安装 APK，不分发临时 debug 签名。
+脚本创建或复用一份私有 PKCS12，保存在 `~/.motodash-signing/`；需离线备份全部文件。不要上传私钥到公开仓库或 Actions artifacts。之后在 [Actions](https://github.com/sockc/MotoDash/actions/workflows/android.yml) 手动 Run workflow。成功后下载 `MotoDash-v0.10.0-fixed-signed` 产物。CI 核验签名指纹，只有配置固定密钥才会输出正式可安装 APK，不分发临时 debug 签名。
 
 后续升级必须使用原签名与包名，并提高 versionCode。不要重复生成密钥。现有项目固定签名已配置，后续不应重新生成。
 

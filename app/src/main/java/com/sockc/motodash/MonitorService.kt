@@ -56,7 +56,9 @@ class MonitorService:Service(){
                     healthPack=k;healthAt=t;BmsArchiveStore.saveCells(this@MonitorService,k,snapshot)
                 }
             }
-            val warning=reminders.step(t,b,RidePreferences.read(this@MonitorService,k))
+            val alertPrefs=RidePreferences.read(this@MonitorService,k)
+            val warning=reminders.step(t,b,alertPrefs)
+            if(b!=null&&k!=null&&warning.raised.isNotEmpty())AlarmHistory.append(this@MonitorService,warning.raised.map{AlarmEvent.from(k,System.currentTimeMillis(),it,b,alertPrefs)})
             warning.raised.forEach{notifyReminder(it)}
             data.update{v->v.copy(history=LiveHistory.append(v.history,LiveHistory.sample(v,t)),session=tracker.active,pack=k,reminders=warning.active)}
             if(data.value.overlay)overlay.render(data.value,t)
