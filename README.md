@@ -1,4 +1,4 @@
-# MotoDash 智能仪表 · V0.10.1
+# MotoDash 智能仪表 · V0.10.2
 
 Android 原生 Kotlin / Compose。固定包名 `com.sockc.motodash`。面向小牛 FX 风速 + ANT@BLE24CBUB / 20S 电池的只读监控候选版本。
 
@@ -75,6 +75,12 @@ Android 原生 Kotlin / Compose。固定包名 `com.sockc.motodash`。面向小�
 - 诊断报告新增连接阶段、MTU、FFE0 特征属性、订阅类型、读模式、写回调数量/状态、当前连接通知条数和最近 16 个尝试事件。未知数据不展示；原始捕获仍需主动开启且仅在本机。
 - 参考 [ANT 通信协议](https://support-wiki.antbms.com/docs/app-help-documentation/bluetooth-protocol/connection-protocol/english/index.html) 与 [ESPHome ANT BLE](https://github.com/syssi/esphome-ant-bms/blob/main/components/ant_bms_ble/ant_bms_ble.cpp)。单元测试仅验读请求及模式选择，实际用户设备仍需停车验证。
  
+## V0.10.2 24CBUB 多通道兼容候选
+- 用户 V0.10.1 报告：116 次写回调成功、无任何通知，官方 ANT App 正常；FFE0 服务发现 FFE1(0x1e)、FFF1/3/5(0x0c)、FFF2/4/6(0x1e)。现有 FFE1 固定通道不适配的可能性增加，不代表确认厂商映射。
+- 以该实测特征集合推导有限候选 FFF1→FFF2、FFF3→FFF4、FFF5→FFF6、FFE1 自收发及偶数特征自收发备选。仅 FFE0 服务内精确 UUID、TX 支持写入、RX 支持通知/指示且存在 CCCD 才进入候选；每次只订阅一个 RX、只向选定 TX 发文档规定实时读请求（旧 FFE1 路径保留设备信息读）。不扫描任意写特征、不发送控制/密码/参数命令。
+- 多通道优先轮询再更换读取模式；无通知约 6.5 秒自动切换，已收到通知但无有效帧最多约 12 秒；有效 CRC 和载荷解析后才记住该电池的成功通道和模式，后续优先恢复。轮询有上限候选集与间隔，停止监控可终止。报告记录 TX→RX、CCC、候选数及最近尝试记录。
+- 原数据解析、历史存储、Android Auto 和固定签名不变。上述通道映射是根据实际 GATT 属性的实验性推断；官方 App 的通道选择功能存在，但未取得实际 ATT 通信记录，不保证真机成功。若仍失败，下一步应停车时获取官方 App 的最小只读 BLE 通信记录，同时避免收集密码及其他设备数据。
+
 ## 固定签名（首次配置）
 在自己可信电脑安装 Java、openssl、GitHub CLI，登录有仓库权限的 GitHub 账户后执行：
 
@@ -84,7 +90,7 @@ cd MotoDash
 bash scripts/setup-signing.sh
 ```
 
-脚本创建或复用一份私有 PKCS12，保存在 `~/.motodash-signing/`；需离线备份全部文件。不要上传私钥到公开仓库或 Actions artifacts。之后在 [Actions](https://github.com/sockc/MotoDash/actions/workflows/android.yml) 手动 Run workflow。成功后下载 `MotoDash-v0.10.1-fixed-signed` 产物。CI 核验签名指纹，只有配置固定密钥才会输出正式可安装 APK，不分发临时 debug 签名。
+脚本创建或复用一份私有 PKCS12，保存在 `~/.motodash-signing/`；需离线备份全部文件。不要上传私钥到公开仓库或 Actions artifacts。之后在 [Actions](https://github.com/sockc/MotoDash/actions/workflows/android.yml) 手动 Run workflow。成功后下载 `MotoDash-v0.10.2-fixed-signed` 产物。CI 核验签名指纹，只有配置固定密钥才会输出正式可安装 APK，不分发临时 debug 签名。
 
 后续升级必须使用原签名与包名，并提高 versionCode。不要重复生成密钥。现有项目固定签名已配置，后续不应重新生成。
 

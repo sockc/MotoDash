@@ -327,7 +327,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     Text("Android Auto · 实验性 BMS 状态页",fontWeight=FontWeight.Bold)
     Text("停车后先在手机连接蚂蚁，车机仅显示 BMS 电量、容量、功率、电压、压差和估算续航；不自动连接、不控制车辆。手机 GPS 速度及全屏仪表不变。需受信任安装渠道与 Android Auto 主机验证；GitHub APK 不保证在车机菜单出现。",fontSize=12.sp,color=muted)
     ReleasePanel(openRelease)
-    Text("MotoDash V0.10.1",fontSize=12.sp,color=muted)
+    Text("MotoDash V0.10.2",fontSize=12.sp,color=muted)
 }
 @Composable private fun ConnectionPanel(d:Dashboard,onScan:()->Unit,onConnect:(String)->Unit,onStop:()->Unit,onReset:()->Unit,now:Long){
     Text("蚂蚁 BMS · 只读连接",fontWeight=FontWeight.Bold)
@@ -351,7 +351,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
         Text("连接尝试 ${q.attempts} · 失败 ${q.failures} · 读请求 ${q.requests}",fontSize=12.sp)
         Text("接收通知 ${q.notifications} · 有效实时帧 ${q.valid} · 实时载荷解析拒绝 ${q.rejected}",fontSize=12.sp)
         Text("阶段 ${q.stage} · MTU ${q.mtu?:"—"} · FFE1 属性 ${q.properties}",fontSize=12.sp)
-        Text("读取模式 ${q.profile} · 订阅 ${q.subscription} · 当前连接 RX ${q.linkNotifications} / 写回调 ${q.linkWriteCallbacks}",fontSize=12.sp)
+        Text("通信通道 ${q.profile} · 订阅 ${q.subscription} · 候选 ${q.candidateCount} · 当前连接 RX ${q.linkNotifications} / 写回调 ${q.linkWriteCallbacks}",fontSize=12.sp)
         if(q.events.isNotEmpty())Text(q.events.takeLast(4).joinToString("\n"),fontSize=11.sp,color=muted)
         Text("实时帧年龄 "+(age?.let{fmt(it/1000.0)+" 秒"}?:"—")+"；超过 3 秒不显示实时值",fontSize=12.sp)
         Text("GPS 定位精度 "+fmt(q.gpsAccuracy?.toDouble()?.takeIf{gpsFresh})+" m · 速度精度 ±"+fmt(q.gpsSpeedAccuracy?.toDouble()?.takeIf{gpsFresh})+" km/h",fontSize=12.sp)

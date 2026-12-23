@@ -58,28 +58,28 @@ jobs:
           actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' dist/signature.txt | tr '[:upper:]' '[:lower:]')
           [[ "$actual" == "$EXPECTED" ]]
           [[ "$actual" == "28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33" ]]
-          cp "$apk" dist/MotoDash-v0.10.1.apk
-          (cd dist && sha256sum MotoDash-v0.10.1.apk > SHA256SUMS)
+          cp "$apk" dist/MotoDash-v0.10.2.apk
+          (cd dist && sha256sum MotoDash-v0.10.2.apk > SHA256SUMS)
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: steps.signed.outputs.signed == 'true'
         with:
-          name: MotoDash-v0.10.1-fixed-signed
+          name: MotoDash-v0.10.2-fixed-signed
           path: dist/
           if-no-files-found: error
-  publish-v0-10-1:
+  publish-v0-10-2:
     needs: build
     if: needs.build.outputs.signed == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     concurrency:
-      group: motodash-release-v0.10.1
+      group: motodash-release-v0.10.2
       cancel-in-progress: false
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: MotoDash-v0.10.1-fixed-signed
+          name: MotoDash-v0.10.2-fixed-signed
           path: dist/
       - name: Verify and publish release
         env:
@@ -90,8 +90,8 @@ jobs:
           set -euo pipefail
           (cd dist && sha256sum --check SHA256SUMS)
           grep -Fx 'Signer #1 certificate SHA-256 digest: 28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33' dist/signature.txt
-          if gh release view v0.10.1 --repo "$GH_REPO" >/dev/null 2>&1; then
+          if gh release view v0.10.2 --repo "$GH_REPO" >/dev/null 2>&1; then
             echo "Release already exists; will not overwrite."
             exit 0
           fi
-          gh release create v0.10.1 dist/MotoDash-v0.10.1.apk dist/SHA256SUMS dist/signature.txt --repo "$GH_REPO" --target "$GITHUB_SHA" --title "MotoDash V0.10.1" --notes "ANT BLE 无通知专项兼容候选：按特征属性自动尝试无响应/有响应读请求、BE/F5 读取长度，先读设备信息，增加 MTU、GATT 属性、订阅及写回调诊断。只读，无认证或参数控制，实际用户固件待验证。固定签名不变。"
+          gh release create v0.10.2 dist/MotoDash-v0.10.2.apk dist/SHA256SUMS dist/signature.txt --repo "$GH_REPO" --target "$GITHUB_SHA" --title "MotoDash V0.10.2" --notes "ANT 24CBUB 多通道兼容候选：依据实际 FFE0 广播服务特征属性自动尝试 FFF1/FFF2、FFF3/FFF4、FFF5/FFF6 及 FFE1 等有限候选，分别订阅 RX 和发送只读请求 TX，有效实时帧后记住通道。通道映射待真机验证；固定签名不变。"

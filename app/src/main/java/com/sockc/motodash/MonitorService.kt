@@ -23,7 +23,7 @@ class MonitorService:Service(){
         val data=MutableStateFlow(Dashboard())
         const val SCAN="scan"; const val CONNECT="connect"; const val STOP="stop"; const val RESET="reset"; const val LOG_READ="log_read"; const val LOG_STOP="log_stop";const val OVERLAY_ON="overlay_on";const val OVERLAY_OFF="overlay_off"
         private val SERVICE=UUID.fromString("0000ffe0-0000-1000-8000-00805f9b34fb")
-        private val CHAR=UUID.fromString("0000ffe1-0000-1000-8000-00805f9b34fb")
+        private fun characteristicId(n:Int)=UUID.fromString("0000"+n.toString(16)+"-0000-1000-8000-00805f9b34fb")
         private val CCC=UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
     }
     private val handler=Handler(Looper.getMainLooper())
@@ -31,10 +31,12 @@ class MonitorService:Service(){
     private val loc get()=getSystemService(LocationManager::class.java)
     private var gatt:BluetoothGatt?=null
     private var characteristic:BluetoothGattCharacteristic?=null
+    private var notifyCharacteristic:BluetoothGattCharacteristic?=null
     private var address:String?=null
     private var scanning=false; private var scanSession:ScanCallback?=null; private var ready=false; private var pending=false; private var retry=0
     private var generation=0L;private var pendingAt=0L
     private var waitingMtu=false;private var profileIndex=0;private var profile:AntLinkProfile?=null
+    private var route:AntRoute?=null;private var preferredRoute:String?=null;private var routeCount=1
     private var infoPending=false;private var linkRx=0L;private var linkWrites=0L
     private var lastBattery:Battery?=null; private var lastBatteryAt=0L
     private var lastLocation:Location?=null; private var lastLocationAt=0L
@@ -117,7 +119,7 @@ class MonitorService:Service(){
         if(!startMonitor())return START_NOT_STICKY
         when(intent?.action){
             SCAN -> scan()
-            CONNECT -> intent.getStringExtra("address")?.let{address=it;retry=0;profileIndex=0;data.update{d->d.copy(logs=AntLogPage())};prefs.edit().putString("address",it).apply();data.update{d->d.copy(chosen=it)};connect()}
+            CONNECT -> intent.getStringExtra("address")?.let{address=it;retry=0;profileIndex=0;preferredRoute=prefs.getString("ant_route_"+SessionStore.pack(it),null);data.update{d->d.copy(logs=AntLogPage())};prefs.edit().putString("address",it).apply();data.update{d->d.copy(chosen=it)};connect()}
         }
         return START_NOT_STICKY
     }
@@ -142,7 +144,7 @@ class MonitorService:Service(){
     private fun stopScan(){val cb=scanSession;scanSession=null;if(scanning&&cb!=null)runCatching{adapter.bluetoothLeScanner?.stopScan(cb)};scanning=false}
     private fun stopLogs(message:String){logIndex=null;logSentAt=0;data.update{it.copy(logs=it.logs.stop(message))}}
     private fun finishSession(){tracker.finish()?.let{SessionStore.save(this,it)};packKey=null;reminders.reset();data.update{it.copy(session=null,reminders=emptySet())}}
-    private fun closeLink(){generation++;pendingAt=0L;waitingMtu=false;profile=null;infoPending=false;linkRx=0;linkWrites=0;finishSession();stopLogs("连接断开，保留已读取记录");ready=false;pending=false;lastWriteWasLog=false;characteristic=null;assembler.clear();lastBattery=null;lastBatteryAt=0;val old=gatt;gatt=null;runCatching{old?.disconnect();old?.close()};data.update{it.copy(battery=null,batteryAt=0)}}
+    private fun closeLink(){generation++;pendingAt=0L;waitingMtu=false;profile=null;route=null;notifyCharacteristic=null;infoPending=false;linkRx=0;linkWrites=0;finishSession();stopLogs("连接断开，保留已读取记录");ready=false;pending=false;lastWriteWasLog=false;characteristic=null;assembler.clear();lastBattery=null;lastBatteryAt=0;val old=gatt;gatt=null;runCatching{old?.disconnect();old?.close()};data.update{it.copy(battery=null,batteryAt=0)}}
     private fun connect(){
         stopScan();closeLink();val addr=address?:return
         packKey=SessionStore.pack(addr)
@@ -154,10 +156,11 @@ class MonitorService:Service(){
     }
     private fun fail(s:String,advance:Boolean=false){
         val detail=data.value.diagnostics
-        if(advance&&lastBatteryAt==0L)profileIndex=(profileIndex+1)%1024
-        closeLink();status(s);diag{it.copy(failures=it.failures+1,lastFailure=s,stage="FAILED",events=(it.events+"失败: ${detail.profile} · RX=${detail.linkNotifications} · ACK=${detail.linkWriteCallbacks} · $s").takeLast(16))};val target=address?:return
+        val probe=advance&&lastBatteryAt==0L
+        if(probe)profileIndex=(profileIndex+1)%1024
+        closeLink();status(s);diag{it.copy(failures=it.failures+1,lastFailure=s,stage="FAILED",events=(it.events+"失败: ${detail.profile} · RX=${detail.linkNotifications} · ACK=${detail.linkWriteCallbacks} · $s").takeLast(40))};val target=address?:return
         val token=generation
-        val delay=(2000L shl retry.coerceAtMost(4)).coerceAtMost(30000L);retry++
+        val delay=if(probe){if(profileIndex%routeCount.coerceAtLeast(1)==0)15000L else 1200L} else (2000L shl retry.coerceAtMost(4)).coerceAtMost(30000L);retry++
         handler.postDelayed({if(generation==token&&address==target&&gatt==null&&foreground)connect()},delay)
     }
     private fun discover(g:BluetoothGatt){
@@ -174,7 +177,7 @@ class MonitorService:Service(){
                 diag{it.copy(stage="MTU")}
                 waitingMtu=true
                 // The platform may negotiate a different MTU; never require a particular value.
-                if((profileIndex/4)%2!=0||!runCatching{g.requestMtu(247)}.getOrDefault(false))discover(g)
+                if((profileIndex/minOf(routeCount.coerceAtLeast(1),7))%2!=0||!runCatching{g.requestMtu(247)}.getOrDefault(false))discover(g)
                 else handler.postDelayed({discover(g)},3500)
             }
         }}
@@ -186,32 +189,36 @@ class MonitorService:Service(){
         override fun onServicesDiscovered(g:BluetoothGatt,status:Int){handler.post{
             if(gatt!==g)return@post
             val service=g.getService(SERVICE)
-            val c=service?.getCharacteristic(CHAR)
-            val d=c?.getDescriptor(CCC)
-            val props=c?.properties?:0
-            diag{it.copy(services=service?.characteristics?.joinToString(","){ch->ch.uuid.toString().substring(4,8)+":0x"+ch.properties.toString(16)}.orEmpty(),properties="0x"+props.toString(16))}
-            val notify=props and BluetoothGattCharacteristic.PROPERTY_NOTIFY!=0
-            val indicate=props and BluetoothGattCharacteristic.PROPERTY_INDICATE!=0
-            val options=AntLinkProfile.options(props and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE!=0,props and BluetoothGattCharacteristic.PROPERTY_WRITE!=0)
-            val selected=AntLinkProfile.pick(options,profileIndex)
-            if(status!=BluetoothGatt.GATT_SUCCESS||c==null||d==null||selected==null||(!notify&&!indicate)){fail("不兼容的 ANT BLE 服务");return@post}
-            profile=selected;characteristic=c
-            diag{it.copy(stage="SUBSCRIBE",profile=selected.label,subscription=if(notify)"NOTIFY" else "INDICATE",events=(it.events+"尝试 ${selected.label}").takeLast(16))}
+            val ids=listOf(0xffe1,0xfff1,0xfff2,0xfff3,0xfff4,0xfff5,0xfff6)
+            val features=ids.mapNotNull{id->service?.getCharacteristic(characteristicId(id))?.let{q->AntGattFeature(id,q.properties,q.getDescriptor(CCC)!=null)}}
+            val routes=AntChannelPlan.routes(features,preferredRoute)
+            routeCount=routes.size.coerceAtLeast(1)
+            val selected=routes.getOrNull(profileIndex%routeCount)
+            val tx=selected?.let{service?.getCharacteristic(characteristicId(it.tx))}
+            val rx=selected?.let{service?.getCharacteristic(characteristicId(it.rx))}
+            val d=rx?.getDescriptor(CCC)
+            diag{it.copy(services=features.joinToString(","){q->q.id.toString(16)+":0x"+q.properties.toString(16)+(if(q.hasCcc)"+CCC" else "")},candidateCount=routes.size)}
+            if(status!=BluetoothGatt.GATT_SUCCESS||selected==null||tx==null||rx==null||d==null){fail("不兼容的 ANT BLE 通道");return@post}
+            val notify=rx.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY!=0
+            route=selected;profile=selected.profile;characteristic=tx;notifyCharacteristic=rx
+            diag{it.copy(stage="SUBSCRIBE",profile=selected.label,properties="TX:0x"+tx.properties.toString(16)+" RX:0x"+rx.properties.toString(16),subscription=if(notify)"NOTIFY" else "INDICATE",events=(it.events+"尝试 ${selected.label}").takeLast(40))}
             val descriptorValue=if(notify)BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE else BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
-            if(!runCatching{g.setCharacteristicNotification(c,true)}.getOrDefault(false)){fail("通知订阅失败");return@post}
+            if(!runCatching{g.setCharacteristicNotification(rx,true)}.getOrDefault(false)){fail("通知订阅失败",true);return@post}
             val ok=runCatching{if(Build.VERSION.SDK_INT>=33)g.writeDescriptor(d,descriptorValue)==BluetoothStatusCodes.SUCCESS else {d.value=descriptorValue;g.writeDescriptor(d)}}.getOrDefault(false)
-            if(!ok)fail("通知订阅失败")
+            if(!ok)fail("通知订阅失败",true)
         }}
         override fun onDescriptorWrite(g:BluetoothGatt,d:BluetoothGattDescriptor,status:Int){handler.post{
-            if(gatt!==g||d.uuid!=CCC)return@post
-            if(status!=BluetoothGatt.GATT_SUCCESS){fail("通知订阅失败");return@post}
-            ready=true;infoPending=true
+            if(gatt!==g||d.uuid!=CCC||d.characteristic.uuid!=notifyCharacteristic?.uuid)return@post
+            if(status!=BluetoothGatt.GATT_SUCCESS){fail("通知订阅失败 · GATT $status",true);return@post}
+            if(ready)return@post
+            ready=true;infoPending=route?.tx==0xffe1
             diag{it.copy(stage="READ")}
-            this@MonitorService.status("等待 BMS 响应 · "+profile?.label.orEmpty())
+            this@MonitorService.status("等待 BMS 响应 · "+route?.label.orEmpty())
+            handler.postDelayed({if(gatt===g&&lastBatteryAt==0L&&linkRx==0L)fail("当前通道无 BLE 通知 · 切换候选通道",true)},6500)
             handler.postDelayed({if(gatt===g&&lastBatteryAt==0L)fail(if(linkRx==0L)"无 BLE 通知 · 尝试其他读取模式" else "收到通知但无有效实时帧 · 尝试其他读取模式",true)},12000)
             handler.postDelayed({poll(g)},350)
         }}
-        override fun onCharacteristicWrite(g:BluetoothGatt,c:BluetoothGattCharacteristic,status:Int){handler.post{if(gatt===g&&c.uuid==CHAR){
+        override fun onCharacteristicWrite(g:BluetoothGatt,c:BluetoothGattCharacteristic,status:Int){handler.post{if(gatt===g&&c.uuid==characteristic?.uuid){
             pending=false;pendingAt=0L;linkWrites++
             diag{it.copy(writeCallbacks=it.writeCallbacks+1,linkWriteCallbacks=linkWrites,lastGattStatus=status)}
             if(status!=BluetoothGatt.GATT_SUCCESS)fail("读取请求失败 · GATT $status",true)
@@ -239,15 +246,15 @@ class MonitorService:Service(){
             if(useLog){logIndex=page.next;logSentAt=t}
             lastWriteWasLog=useLog
             pending=true;pendingAt=t
-            diag{it.packet(t,"TX",req).copy(requests=it.requests+1)}
+            diag{it.packet(t,"TX "+route?.tx?.toString(16).orEmpty(),req).copy(requests=it.requests+1)}
             val ok=runCatching{if(Build.VERSION.SDK_INT>=33)g.writeCharacteristic(c,req,writeType)==BluetoothStatusCodes.SUCCESS else {c.writeType=writeType;c.value=req;g.writeCharacteristic(c)}}.getOrDefault(false)
             if(!ok){fail("读取请求被系统拒绝",true);return}
         }
         handler.postDelayed({poll(g)},750)
     }
     private fun receive(g:BluetoothGatt,c:BluetoothGattCharacteristic,value:ByteArray){handler.post{
-        if(gatt!==g||c.uuid!=CHAR)return@post
-        linkRx++;diag{it.packet(now(),"RX",value).copy(notifications=it.notifications+1,linkNotifications=linkRx)}
+        if(gatt!==g||c.uuid!=notifyCharacteristic?.uuid)return@post
+        linkRx++;diag{it.packet(now(),"RX "+route?.rx?.toString(16).orEmpty(),value).copy(notifications=it.notifications+1,linkNotifications=linkRx)}
         for(frame in assembler.feedFrames(value)){
             if(AntProtocol.u(frame,2)==0x13){
                 val log=AntLogProtocol.decode(frame)
@@ -258,6 +265,15 @@ class MonitorService:Service(){
                 continue
             }
             val b=AntProtocol.decode(frame)?:run{diag{it.copy(rejected=it.rejected+1)};null}?:continue
+            if(lastBatteryAt==0L){
+                val selected=route
+                val key=packKey
+                if(selected!=null&&key!=null){
+                    preferredRoute=selected.key;profileIndex=0
+                    prefs.edit().putString("ant_route_"+key,selected.key).apply()
+                    diag{it.copy(events=(it.events+"有效实时帧: "+selected.label).takeLast(40))}
+                }
+            }
             diag{it.copy(valid=it.valid+1,stage="LIVE")}
             val t=now();val old=lastBattery;val dt=t-lastBatteryAt
             val valid=old!=null&&dt in 1..3000&&t-lastLocationAt<3000
