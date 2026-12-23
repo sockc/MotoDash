@@ -336,8 +336,10 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     Text("停车后修改，断开并重连 Android Auto 后生效。时速来自手机 GPS，不是小牛原车速度；数据过期留空。车机字体、分屏和音乐由 Android Auto 主机管理；可在手机 Android Auto 设置中开启应用快捷控制。本页仍是实验性接入，不保证所有主机兼容。",fontSize=12.sp,color=muted)
     HorizontalDivider()
     WebDashboardPanel()
+    HorizontalDivider()
+    SurfaceProbePanel()
     ReleasePanel(openRelease)
-    Text("MotoDash V0.12.0",fontSize=12.sp,color=muted)
+    Text("MotoDash V0.13.0 RC1",fontSize=12.sp,color=muted)
 }
 @Composable private fun ConnectionPanel(d:Dashboard,onScan:()->Unit,onConnect:(String,AntChannel)->Unit,onStop:()->Unit,onReset:()->Unit,now:Long){
     Text("蚂蚁 BMS · 只读连接",fontWeight=FontWeight.Bold)

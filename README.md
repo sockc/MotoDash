@@ -94,6 +94,12 @@ Android 原生 Kotlin / Compose。固定包名 `com.sockc.motodash`。面向小�
 - 自适应日夜主题跟随网页系统偏好，也可停车后通过手机设置中的日/夜链接选择。分屏、音乐保持由 Android Auto / CarWebWide 主机管理，不伪装导航或媒体类别，不绕过行驶限制，不控制音乐。
 - 本地浏览器地址若被第三方客户端拦截、进程网络隔离或 AA 主机不允许分屏，原六宫格/经典列表继续可用。真实 CarWebWide 是否接受回环地址、实际窗口尺寸、动画帧率均待实车停车验证。现有 BMS 通道及历史数据不变。
 
+## V0.13.0 RC1 原生车机显示实验（预发布）
+- 同包独立 MotoDash 仪表 RC1 CarAppService：实验使用 NavigationTemplate 与 SurfaceCallback 获取主机绘图区域，独立 Canvas 绘制新鲜 GPS 时速、BMS 功率和电量，宽区域/精简区域诊断；不需要 CarWeb、网页服务、Shizuku 或新蓝牙连接。未实现 RC2 的平滑动画和完整详细视图。
+- 不声明已开始导航、不发送伪造导航指令、不取代 Spotify、不绕过驾驶限制、不修改蓝牙协议或历史。只用于停车/台架验证，非 Google 官方认可的纯遥测类别。原 IoT 六宫格和网页仪表保留；同包入口是否分别出现、分屏是否支持由主机决定，不承诺兼容。
+- 安装后停车、断开并重连 AA，打开 MotoDash 仪表 RC1；开启原手机监控可显示真实数据，未连接留空。尝试 AA 系统分屏按钮并播放音乐。手机设置「原生车机诊断」可复制 Surface 尺寸/DPI、可见与稳定区域、绘制计数及错误数（不含设备标识/坐标/原始数据）。若只显示一个入口、出现空白或退出，请反馈诊断；回退到原 IoT 模式可在手机设置关闭实验入口并重新连接。
+- 固定签名，Build 17。预发布 tag v0.13.0-rc1，不替换正式 v0.12.0；自动检查正式版本逻辑仍仅识别数字版本。
+
 ## 固定签名（首次配置）
 在自己可信电脑安装 Java、openssl、GitHub CLI，登录有仓库权限的 GitHub 账户后执行：
 
@@ -103,7 +109,7 @@ cd MotoDash
 bash scripts/setup-signing.sh
 ```
 
-脚本创建或复用一份私有 PKCS12，保存在 `~/.motodash-signing/`；需离线备份全部文件。不要上传私钥到公开仓库或 Actions artifacts。之后在 [Actions](https://github.com/sockc/MotoDash/actions/workflows/android.yml) 手动 Run workflow。成功后下载 `MotoDash-v0.12.0-fixed-signed` 产物。CI 核验签名指纹，只有配置固定密钥才会输出正式可安装 APK，不分发临时 debug 签名。
+脚本创建或复用一份私有 PKCS12，保存在 `~/.motodash-signing/`；需离线备份全部文件。不要上传私钥到公开仓库或 Actions artifacts。之后在 [Actions](https://github.com/sockc/MotoDash/actions/workflows/android.yml) 手动 Run workflow。成功后下载 `MotoDash-v0.13.0-rc1-fixed-signed` 产物。CI 核验签名指纹，只有配置固定密钥才会输出正式可安装 APK，不分发临时 debug 签名。
 
 后续升级必须使用原签名与包名，并提高 versionCode。不要重复生成密钥。现有项目固定签名已配置，后续不应重新生成。
 
