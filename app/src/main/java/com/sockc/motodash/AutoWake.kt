@@ -41,6 +41,8 @@ object AutoWake {
     private val carTokens=mutableSetOf<Any>()
     private var lastRequestAt=-10000L
     private var lastSource:WakeSource?=null
+    private var phoneSleepAt:Long?=null
+    fun markPhoneSleep(){phoneSleepAt=SystemClock.elapsedRealtime()}
     fun carOpened(context:Context,token:Any){
         if(!carTokens.add(token))return
         carVisible.value=true
@@ -55,6 +57,7 @@ object AutoWake {
         listOf(Manifest.permission.BLUETOOTH_CONNECT,Manifest.permission.BLUETOOTH_SCAN).all{context.checkSelfPermission(it)==PackageManager.PERMISSION_GRANTED}
         else context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED
     fun request(context:Context,source:WakeSource,explicit:Boolean=false){
+        if(source==WakeSource.PHONE&&!explicit&&ReconnectPolicy.phoneCooling(SystemClock.elapsedRealtime(),phoneSleepAt)){stage("离车休眠 · 可手动连接");return}
         val c=context.applicationContext
         val p=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
         val enabled=explicit||p.getBoolean(if(source==WakeSource.CAR)"aa_auto_wake" else "auto_connect",true)

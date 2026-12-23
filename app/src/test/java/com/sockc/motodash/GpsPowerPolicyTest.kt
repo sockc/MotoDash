@@ -26,7 +26,7 @@ class GpsPowerPolicyTest {
     }
     @Test fun visibleRequestsAndModeOverrides(){
         val p=GpsPowerPolicy()
-        assertTrue(p.smart(1000,p=null,phone=true).enabled)
+        assertFalse(p.smart(1000,p=null,phone=true).enabled)
         assertTrue(p.smart(2000,p=null,aa=true).enabled)
         assertTrue(p.smart(3000,p=null,manual=true).enabled)
         assertFalse(p.step(4000,GpsMode.AA_ONLY,true,false,true,400.0,5.0,10.0).enabled)

@@ -92,7 +92,9 @@ private fun associated(c:Context,address:String?):Boolean{
         OutlinedButton(onClick={runCatching{c.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+c.packageName))) }},modifier=Modifier.fillMaxWidth()){Text("系统权限设置 · 可选始终允许定位")}
     }
     Text("仅自动唤醒，不绕过系统强行停止。若后台启动被拦截，停车后点击手机恢复通知。",fontSize=12.sp)
-    Text(diag.report()+"\nmonitor="+d.status+"\ngps="+d.gpsStatus,fontSize=12.sp)
+    var showDetails by remember{mutableStateOf(false)}
+    TextButton(onClick={showDetails=!showDetails}){Text(if(showDetails)"收起唤醒诊断" else "展开唤醒诊断")}
+    if(showDetails)Text(diag.report()+"\nmonitor="+d.status+"\ngps="+d.gpsStatus,fontSize=12.sp)
     if(message.isNotEmpty())Text(message,fontSize=12.sp)
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
         OutlinedButton(onClick={AutoWake.request(c,WakeSource.PHONE,true)},modifier=Modifier.weight(1f)){Text("重试连接")}

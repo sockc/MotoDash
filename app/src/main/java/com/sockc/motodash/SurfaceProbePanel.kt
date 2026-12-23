@@ -53,9 +53,6 @@ private object AaMode{
     var nativeTabs by remember(context){mutableStateOf(prefs.getBoolean("aa_native_tabs",true))}
     var expandTop by remember(context){mutableStateOf(prefs.getBoolean("aa_expand_top_calibrated",true))}
     var error by remember{mutableStateOf(false)}
-    val diag by SurfaceProbeDiagnostics.state.collectAsState()
-    val saved by SurfaceProbeDiagnostics.saved.collectAsState()
-    LaunchedEffect(context){SurfaceProbeDiagnostics.load(context)}
     fun switch(native:Boolean){
         error=runCatching{AaMode.set(context,native)}.isFailure
         mode=AaMode.state(context)
@@ -82,10 +79,16 @@ private object AaMode{
         Switch(expandTop,{expandTop=it;prefs.edit().putBoolean("aa_expand_top_calibrated",it).apply()})
     }
     Text("全屏放大原有四页；分屏行程数据优先在顶部，保留独立诊断。",fontSize=12.sp)
-    Text("原生车机诊断 · V0.14.4",fontWeight=FontWeight.Bold)
+}
+@Composable fun SurfaceDiagnosticsPanel(){
+    val context=LocalContext.current
+    val diag by SurfaceProbeDiagnostics.state.collectAsState()
+    val saved by SurfaceProbeDiagnostics.saved.collectAsState()
+    LaunchedEffect(context){SurfaceProbeDiagnostics.load(context)}
+    Text("原生车机诊断 · V0.15.0",fontWeight=FontWeight.Bold)
     Text(diag.report(),fontSize=12.sp)
     Text(saved.report(),fontSize=12.sp)
     OutlinedButton(onClick={
-        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("MotoDash Surface V0.14.4",diag.report()+"\n\n"+saved.report()))
+        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("MotoDash Surface V0.15.0",diag.report()+"\n\n"+saved.report()))
     },modifier=Modifier.fillMaxWidth()){Text("复制全部车机诊断")}
 }

@@ -40,7 +40,7 @@ class GpsPowerPolicy {
         if(mode==GpsMode.AA_ONLY)return if(aa)GpsDemand(true,"车机定位")else GpsDemand(false,"等待 Android Auto · 定位休眠")
         if(manual)return GpsDemand(true,"手动行程定位")
         if(confirmedCharge)return GpsDemand(false,"充电中 · 定位休眠")
-        if(phone||aa)return GpsDemand(true,if(aa)"车机定位" else "手机前台定位")
+        if(aa||phone&&bms)return GpsDemand(true,if(aa)"车机定位" else "手机前台 · BMS 已连接")
         if(lastBms?.let{at-it<AWAY_MS}!=true)return GpsDemand(false,"离车/未连接 · 定位休眠")
         return if(lastDemand?.let{at-it<IDLE_MS}==true)GpsDemand(true,"骑行/短暂停车定位")else GpsDemand(false,"停车待机 · 定位休眠")
     }

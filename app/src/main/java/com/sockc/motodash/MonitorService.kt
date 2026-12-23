@@ -61,6 +61,10 @@ class MonitorService:Service(){
     private var gpsDemand=GpsDemand(false,"定位休眠")
     private var missingSince:Long?=null
     private var reconnectSleeping=false
+    private var transportFailures=0;private var protocolFailures=0
+    private var sleepingStop=false
+    private var snapshotFrame:ByteArray?=null;private var snapshotWall=0L;private var snapshotAt=0L
+    private fun flushSnapshot(){val frame=snapshotFrame?:return;BatterySnapshotStore.save(this,packKey,frame,snapshotWall);snapshotFrame=null}
     private fun gpsMode()=GpsMode.parse(prefs.getString("gps_mode",null))
     private fun manualWake()=RecordMode.parse(prefs.getString("record_mode",null))==RecordMode.MANUAL&&manualRide.value
     private val tracker=SessionTracker()
@@ -79,7 +83,7 @@ class MonitorService:Service(){
             val manual=manualWake()
             val phone=phoneVisible.value||d.overlay
             val aa=d.aaConnected||AutoWake.carVisible.value
-            if(reconnectSleeping&&(phone||aa||manual||mode==GpsMode.CONTINUOUS)&&address!=null&&gatt==null&&!scanning)connect()
+            if(address!=null&&b==null&&gatt==null&&!scanning&&ReconnectPolicy.shouldSleep(aa,transportFailures,protocolFailures)){sleepAway();return}
             val motion=gpsReading?.takeIf{it.fresh(t)}?:fusedReading?.takeIf{it.fresh(t)}?:verifiedVehicleSpeed.value?.takeIf{it.fresh(t)}
             val nextDemand=gpsPolicy.step(t,mode,phone,aa,manual,b?.power?.toDouble(),b?.current,motion?.kmh)
             val wake=nextDemand.enabled&&!gpsDemand.enabled
@@ -198,7 +202,7 @@ class MonitorService:Service(){
         return START_NOT_STICKY
     }
     private fun selectAddress(target:String,channel:String?){
-        address=target;hasConnectionTarget.value=true;retry=0;profileIndex=0;reconnectSleeping=false;gpsPolicy.reset();missingSince=null
+        address=target;hasConnectionTarget.value=true;retry=0;profileIndex=0;snapshotAt=0L;reconnectSleeping=false;transportFailures=0;protocolFailures=0;sleepingStop=false;gpsPolicy.reset();missingSince=null
         val pack=SessionStore.pack(target)
         antChannel=AntChannel.parse(channel?:prefs.getString("ant_channel_"+pack,null))
         preferredRoute=prefs.getString("ant_route_"+pack+"_"+antChannel.name,null)
@@ -227,7 +231,7 @@ class MonitorService:Service(){
     private fun stopScan(){val cb=scanSession;scanSession=null;if(scanning&&cb!=null)runCatching{adapter.bluetoothLeScanner?.stopScan(cb)};scanning=false}
     private fun stopLogs(message:String){logIndex=null;logSentAt=0;data.update{it.copy(logs=it.logs.stop(message))}}
     private fun finishSession(){tracker.finish()?.let{SessionStore.save(this,it)};rideGate.reset();lastEnergy=null;RangeLearningStore.step(this,null,System.currentTimeMillis());packKey=null;reminders.reset();data.update{it.copy(session=null,tripLive=null,recording=false,reminders=emptySet())}}
-    private fun closeLink(){generation++;pendingAt=0L;waitingMtu=false;profile=null;route=null;notifyCharacteristic=null;infoPending=false;linkRx=0;linkWrites=0;finishSession();stopLogs("连接断开，保留已读取记录");ready=false;pending=false;lastWriteWasLog=false;characteristic=null;assembler.clear();lastBattery=null;lastBatteryAt=0;val old=gatt;gatt=null;runCatching{old?.disconnect();old?.close()};data.update{it.copy(battery=null,batteryAt=0)}}
+    private fun closeLink(){flushSnapshot();generation++;pendingAt=0L;waitingMtu=false;profile=null;route=null;notifyCharacteristic=null;infoPending=false;linkRx=0;linkWrites=0;finishSession();stopLogs("连接断开，保留已读取记录");ready=false;pending=false;lastWriteWasLog=false;characteristic=null;assembler.clear();lastBattery=null;lastBatteryAt=0;val old=gatt;gatt=null;runCatching{old?.disconnect();old?.close()};data.update{it.copy(battery=null,batteryAt=0)}}
     private fun connect(){
         reconnectSleeping=false;stopScan();closeLink();val addr=address?:return
         packKey=SessionStore.pack(addr)
@@ -245,10 +249,24 @@ class MonitorService:Service(){
         val token=generation
         val ordinary=if(probe){if(profileIndex%routeCount.coerceAtLeast(1)==0)15000L else 1200L} else (2000L shl retry.coerceAtMost(4)).coerceAtMost(30000L);retry++
         val t=now();if(missingSince==null)missingSince=t
-        reconnectSleeping=gpsPolicy.shouldSlowReconnect(t,gpsMode(),phoneVisible.value||data.value.overlay,(data.value.aaConnected||AutoWake.carVisible.value),manualWake(),missingSince)
-        val delay=if(reconnectSleeping)maxOf(ordinary,GpsPowerPolicy.RECONNECT_SLEEP_MS) else ordinary
-        if(reconnectSleeping)status("离车待机 · 低频重连")
-        handler.postDelayed({if(generation==token&&address==target&&gatt==null&&foreground)connect()},delay)
+        if(probe)protocolFailures++ else transportFailures++
+        val aa=data.value.aaConnected||AutoWake.carVisible.value
+        if(ReconnectPolicy.shouldSleep(aa,transportFailures,protocolFailures)){sleepAway();return}
+        handler.postDelayed({
+            if(generation==token&&address==target&&gatt==null&&foreground){
+                if(ReconnectPolicy.shouldSleep(data.value.aaConnected||AutoWake.carVisible.value,transportFailures,protocolFailures))sleepAway()
+                else connect()
+            }
+        },ordinary)
+    }
+    private fun sleepAway(){
+        if(sleepingStop)return
+        sleepingStop=true;reconnectSleeping=true
+        AutoWake.markPhoneSleep()
+        AutoWake.stage("离车休眠 · 等待车机或手动连接")
+        status("离车休眠")
+        gpsDemand=GpsDemand(false,"离车休眠");stopGps()
+        stopSelf()
     }
     private fun discover(g:BluetoothGatt){
         if(gatt!==g||!waitingMtu)return
@@ -364,7 +382,9 @@ class MonitorService:Service(){
             }
             diag{it.copy(valid=it.valid+1,stage="LIVE")}
             val t=now()
-            lastBattery=b;lastBatteryAt=t;retry=0
+            lastBattery=b;lastBatteryAt=t;retry=0;transportFailures=0;protocolFailures=0
+            snapshotFrame=frame.copyOf();snapshotWall=System.currentTimeMillis()
+            if(snapshotAt==0L||t-snapshotAt>=10000L){flushSnapshot();snapshotAt=t}
             data.update{it.copy(battery=b,batteryAt=t,status="BMS 已连接")}
         }
     }}
@@ -422,5 +442,5 @@ class MonitorService:Service(){
         data.update{it.copy(gpsStatus=if(gpsRunning)"GPS 定位中" else "GPS 不可用",speed=null,gpsAt=0,speedSource=null)}
     }
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);if(data.value.overlay)overlay.clamp()}
-    override fun onDestroy(){DashboardWeb.stop();if(data.value.overlay)overlay.hide();foreground=false;manualRide.value=false;verifiedVehicleSpeed.value=null;aaConnection?.removeObserver(aaObserver);aaConnection=null;address=null;hasConnectionTarget.value=false;stopScan();closeLink();handler.removeCallbacksAndMessages(null);stopGps();gpsPolicy.reset();gpsPromoted=false;monitorNotification=null;AutoWake.gpsPromoted(false);data.update{it.copy(active=false,status="已停止",speed=null,gpsAt=0,gpsStatus="已停止",aaConnected=false,recording=false,speedSource=null,diagnostics=it.diagnostics.copy(capture=false))};super.onDestroy()}
+    override fun onDestroy(){DashboardWeb.stop();if(data.value.overlay)overlay.hide();foreground=false;manualRide.value=false;verifiedVehicleSpeed.value=null;aaConnection?.removeObserver(aaObserver);aaConnection=null;address=null;hasConnectionTarget.value=false;stopScan();closeLink();handler.removeCallbacksAndMessages(null);stopGps();gpsPolicy.reset();gpsPromoted=false;monitorNotification=null;AutoWake.gpsPromoted(false);data.update{it.copy(active=false,status=if(sleepingStop)"离车休眠" else "已停止",speed=null,gpsAt=0,gpsStatus=if(sleepingStop)"离车休眠" else "已停止",aaConnected=false,recording=false,speedSource=null,diagnostics=it.diagnostics.copy(capture=false))};super.onDestroy()}
 }

@@ -34,7 +34,7 @@ import java.util.Locale
         }
     }
     Text(when(gps){
-        GpsMode.SMART->"手机前台 / 车机 / 有负载时定位；后台低负载停车约3分钟、无BMS约1分钟、确认充电时休眠。"
+        GpsMode.SMART->"车机或有效 BMS 连接时按需定位；仅打开手机查看离线数据不启动定位。停车及确认充电时休眠。"
         GpsMode.AA_ONLY->"仅 Android Auto 连接时定位；无车机时不记录 GPS 骑行里程。"
         GpsMode.CONTINUOUS->"监控期间持续请求定位，耗电较高。"
         GpsMode.BATTERY_ONLY->"停止定位，不计算 GPS 骑行里程；BMS 监控和充电记录保留。"
