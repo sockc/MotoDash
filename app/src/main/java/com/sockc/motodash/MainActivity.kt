@@ -16,6 +16,7 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -38,6 +39,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
 
@@ -83,6 +87,7 @@ class MainActivity:ComponentActivity(){
     }
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
+        SessionStore.load(this)
         val initial=loadSettings()
         saveSettings(initial)
         val savedAddress=prefs.getString("address",null)
@@ -95,7 +100,8 @@ class MainActivity:ComponentActivity(){
             MaterialTheme(colorScheme=darkColorScheme(primary=mint,background=bg,surface=panel,onSurface=Color.White)){
                 val d by MonitorService.data.collectAsState()
                 val vehicle by VehicleProbeService.state.collectAsState()
-                DashboardScreen(d,vehicle,settings,{settings=it;saveSettings(it)},
+                val sessions by SessionStore.state.collectAsState()
+                DashboardScreen(d,vehicle,sessions,settings,{settings=it;saveSettings(it)},
                     {start(MonitorService.SCAN)},{start(MonitorService.CONNECT,it)},
                     {send(MonitorService.STOP)},{send(MonitorService.RESET)},
                     {send(MonitorService.LOG_READ,it.toString())},{send(MonitorService.LOG_STOP)},
@@ -112,9 +118,8 @@ private fun batteryMode(b:Battery?)=when {
     b.power>20 -> "放电"
     else -> "待机"
 }
-private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard){
-    val consumption=if(d.pairedKm>=0.5&&d.wh>0)d.wh/d.pairedKm else null
-    val range=if(b!=null&&consumption!=null&&consumption>0)b.remaining*72*0.9/consumption else null
+private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val consumption:Double?){
+    val range=SessionStats.range(b?.remaining,consumption)
     fun display(metric:DashMetric)=when(metric){
         DashMetric.RANGE -> fmt(range,0)+" km"
         DashMetric.DELTA -> (b?.delta?.toString()?:"—")+" mV"
@@ -202,7 +207,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard){
         if(!m.d.active)Button(onClick=onConnect,modifier=Modifier.fillMaxWidth()){Text("连接保护板")}
     }
     if(b!=null && b.protection!=0L)Text("BMS 报告保护状态，请停车核对原始设备信息",color=amber,fontSize=13.sp)
-    Text(if(m.range==null)"需累计有效 BMS + GPS 数据才能估算续航" else "预计续航仅供参考 · 以实际车辆状态为准",color=muted,fontSize=11.sp)
+    Text(if(m.range==null)"同一电池需累计至少 3 km 有效骑行数据才能估算续航" else "历史电耗估算 · 72V 标称 · 剩余能量预留 10% · 仅供参考",color=muted,fontSize=11.sp)
 }
 @Composable private fun BatteryPanel(b:Battery?,wide:Boolean){
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
@@ -285,14 +290,14 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard){
     }
     OutlinedButton({update(s.copy(order=DashMetric.entries.toList(),hidden=emptySet()))},modifier=Modifier.fillMaxWidth()){Text("恢复默认仪表布局")}
     OutlinedButton(openRelease,modifier=Modifier.fillMaxWidth()){Text("查看 GitHub 最新版本")}
-    Text("MotoDash V0.4.0",fontSize=12.sp,color=muted)
+    Text("MotoDash V0.5.0",fontSize=12.sp,color=muted)
 }
 @Composable private fun ConnectionPanel(d:Dashboard,onScan:()->Unit,onConnect:(String)->Unit,onStop:()->Unit,onReset:()->Unit){
     Text("蚂蚁 BMS · 只读连接",fontWeight=FontWeight.Bold)
     Button(onClick=onScan,modifier=Modifier.fillMaxWidth()){Text("扫描附近设备")}
     d.chosen?.let{addr->OutlinedButton(onClick={onConnect(addr)},modifier=Modifier.fillMaxWidth()){Text("连接上次设备")}}
     d.devices.forEach{device->OutlinedButton(onClick={onConnect(device.address)},modifier=Modifier.fillMaxWidth()){Text(device.name+"   "+device.rssi+" dBm")}}
-    if(d.active){OutlinedButton(onClick=onStop,modifier=Modifier.fillMaxWidth()){Text("停止监控")};OutlinedButton(onClick=onReset,modifier=Modifier.fillMaxWidth()){Text("清空本次统计及曲线")}}
+    if(d.active){OutlinedButton(onClick=onStop,modifier=Modifier.fillMaxWidth()){Text("停止监控")};OutlinedButton(onClick=onReset,modifier=Modifier.fillMaxWidth()){Text("清空本次仪表统计（保留历史）")}}
     Text("GPS："+d.gpsStatus)
     Text("速度来源：GPS（小牛车速尚未验证）")
     Text("仅发送实时及日志读请求，不修改 BMS 参数或控制车辆。首次连接请退出蚂蚁官方 App。",color=muted,fontSize=12.sp)
@@ -344,17 +349,22 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard){
     }
 }
 
-@Composable private fun DashboardScreen(d:Dashboard,vehicle:VehicleState,settings:DashboardSettings,update:(DashboardSettings)->Unit,onScan:()->Unit,onConnect:(String)->Unit,onStop:()->Unit,onReset:()->Unit,onReadLogs:(Int)->Unit,onStopLogs:()->Unit,onVehicle:(String,String?)->Unit,openRelease:()->Unit){
+@Composable private fun DashboardScreen(d:Dashboard,vehicle:VehicleState,sessions:SessionHistory,settings:DashboardSettings,update:(DashboardSettings)->Unit,onScan:()->Unit,onConnect:(String)->Unit,onStop:()->Unit,onReset:()->Unit,onReadLogs:(Int)->Unit,onStopLogs:()->Unit,onVehicle:(String,String?)->Unit,openRelease:()->Unit){
     var now by remember{mutableLongStateOf(SystemClock.elapsedRealtime())}
     LaunchedEffect(Unit){while(true){now=SystemClock.elapsedRealtime();delay(500)}}
     var tab by rememberSaveable{mutableIntStateOf(0)}
     val displayNow=maxOf(now,SystemClock.elapsedRealtime())
     val b=d.battery?.takeIf{LiveHistory.fresh(displayNow,d.batteryAt)}
     val speed=d.speed?.takeIf{LiveHistory.fresh(displayNow,d.gpsAt)}
-    val m=Metrics(b,speed,d)
+    val combined=remember(sessions.rows,d.session){SessionStats.combined(sessions.rows,d.session)}
+    val chosenPack=remember(d.chosen){d.chosen?.let(SessionStore::pack)}
+    val pack=d.pack?:chosenPack
+    val consumption=remember(combined,pack){SessionStats.recentConsumption(combined,pack)}
+    val m=Metrics(b,speed,d,consumption)
     val conf=LocalConfiguration.current
     val wide=conf.screenWidthDp>=600&&conf.screenWidthDp>conf.screenHeightDp
-    val labels=listOf("仪表","电池","曲线","连接","设置")
+    val labels=listOf("仪表","电池","统计","连接","设置")
+    var historyTab by rememberSaveable{mutableStateOf(false)}
     var logTab by rememberSaveable{mutableStateOf(false)}
     val symbols=listOf("◉","▥","∿","⌁","⚙")
     Scaffold(containerColor=bg,bottomBar={if(!wide)NavigationBar(containerColor=panel){
@@ -376,7 +386,13 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard){
                         }
                         if(logTab)AntLogPanel(d.logs,b!=null,onReadLogs,onStopLogs) else BatteryPanel(b,wide)
                     }
-                    2->Trends(d,displayNow,wide)
+                    2->{
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                            FilterChip(selected=!historyTab,onClick={historyTab=false},label={Text("实时曲线")})
+                            FilterChip(selected=historyTab,onClick={historyTab=true},label={Text("历史统计")})
+                        }
+                        if(historyTab)SessionPanel(sessions,combined,d.session,pack) else Trends(d,displayNow,wide)
+                    }
                     3->{ConnectionPanel(d,onScan,onConnect,onStop,onReset);HorizontalDivider();VehiclePanel(vehicle,onVehicle)}
                     4->SettingsPanel(settings,update,openRelease)
                 }
@@ -425,4 +441,114 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard){
         }
     }
     Text("当前仅本机内存保留本页；切换页前可复制，不上传、不清除保护板记录。固件兼容性待真机验证。",fontSize=11.sp,color=muted)
+}
+
+@Composable private fun SessionPanel(history:SessionHistory,all:List<SessionRecord>,active:SessionRecord?,pack:String?){
+    val context=LocalContext.current
+    val scope=rememberCoroutineScope()
+    var period by rememberSaveable{mutableIntStateOf(0)}
+    var type by rememberSaveable{mutableIntStateOf(0)}
+    var showAll by rememberSaveable{mutableStateOf(false)}
+    var page by rememberSaveable{mutableIntStateOf(0)}
+    var selected by rememberSaveable{mutableStateOf<String?>(null)}
+    var csv by remember{mutableStateOf<String?>(null)}
+    val export=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")){uri->
+        val content=csv;csv=null
+        if(uri!=null){
+            scope.launch{
+                val ok=withContext(Dispatchers.IO){runCatching{
+                    checkNotNull(content)
+                    context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use{it.write(content)}?:error("No output")
+                }.isSuccess}
+                Toast.makeText(context,if(ok)"历史 CSV 已导出" else "导出失败，请重试",Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    val wall=System.currentTimeMillis()
+    val packRows=if(showAll||pack==null)all else all.filter{it.pack==pack}
+    val periodRows=when(period){0->SessionStats.day(packRows,wall,false);1->SessionStats.day(packRows,wall,true);else->packRows}
+    val rows=periodRows.filter{type==0||type==1&&it.kind==SessionKind.RIDE||type==2&&it.kind==SessionKind.CHARGE}
+    val totals=SessionStats.totals(rows)
+    val pages=((rows.size+29)/30).coerceAtLeast(1)
+    val currentPage=page.coerceIn(0,pages-1)
+    Text("本机采集历史",fontWeight=FontWeight.Bold)
+    Text(if(!history.loaded)"正在读取数据库" else history.error?:"自动记录 · 仅统计实际收到的数据",color=if(history.error!=null)amber else muted,fontSize=12.sp)
+    active?.let{Text("● "+if(it.kind==SessionKind.RIDE)"骑行记录中" else "充电/回充记录中",color=mint,fontSize=12.sp)}
+    if(pack!=null)Row(verticalAlignment=Alignment.CenterVertically){
+        Text(if(showAll)"全部电池" else "当前电池 · "+pack.takeLast(8),modifier=Modifier.weight(1f),fontSize=12.sp)
+        TextButton(onClick={showAll=!showAll;page=0;selected=null}){Text(if(showAll)"仅当前" else "查看全部")}
+    }
+    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        listOf("今日","本月","全部").forEachIndexed{i,label->FilterChip(selected=period==i,onClick={period=i;page=0;selected=null},label={Text(label)})}
+    }
+    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        Metric("骑行里程",fmt(totals.km,2)+" km",Modifier.weight(1f))
+        Metric("放电/充电",fmt(totals.discharged/1000,2)+"/"+fmt(totals.charged/1000,2)+" kWh",Modifier.weight(1f))
+    }
+    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        Metric("百公里净电耗",fmt(totals.whPerKm?.div(10),2)+" kWh",Modifier.weight(1f))
+        Metric("记录充入容量",fmt(totals.ah,2)+" Ah",Modifier.weight(1f))
+    }
+    Text("骑行里程由有效 GPS 速度积分估算；放电量不扣回充，净电耗扣除骑行回充。跨日记录按开始日期归类。",fontSize=11.sp,color=muted)
+    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        listOf("全部","骑行","充电/回充").forEachIndexed{i,label->FilterChip(selected=type==i,onClick={type=i;page=0;selected=null},label={Text(label)})}
+    }
+    OutlinedButton(onClick={
+        csv=SessionStats.csv(rows);export.launch("MotoDash-history-"+java.time.LocalDate.now()+".csv")
+    },modifier=Modifier.fillMaxWidth(),enabled=rows.isNotEmpty()){Text("导出当前筛选 CSV")}
+    if(rows.isEmpty())Text("暂无符合条件的记录；连接保护板并骑行或充电后自动产生。",fontSize=12.sp,color=muted)
+    val dateFormat=remember{java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(java.time.ZoneId.systemDefault())}
+    rows.drop(currentPage*30).take(30).forEach{r->
+        Card(colors=CardDefaults.cardColors(containerColor=panel)){
+            Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    Text(if(r.kind==SessionKind.RIDE)"骑行" else "充电/回充",fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
+                    Text(dateFormat.format(java.time.Instant.ofEpochMilli(r.start)),fontSize=12.sp,color=muted)
+                }
+                Text(if(r.kind==SessionKind.RIDE)fmt(r.km,2)+" km · "+fmt(r.dischargeWh/1000,3)+" kWh 放电 · "+fmt(r.consumption,1)+" Wh/km" else fmt(r.chargeWh/1000,3)+" kWh · "+fmt(r.chargeAh,2)+" Ah",fontSize=14.sp)
+                Text(fmt(r.seconds/60,1)+" min 实测 · SOC "+r.startSoc+"% → "+r.endSoc+"% · 电池 "+r.pack.takeLast(8),fontSize=11.sp,color=muted)
+                Text("最大压差 "+r.maxDelta+" mV · 最高温度 "+r.maxTemp+" °C"+if(r.gpsMissing)" · 无有效定位" else "",fontSize=12.sp,color=muted)
+                TextButton(onClick={selected=if(selected==r.id)null else r.id}){Text(if(selected==r.id)"收起曲线" else "压差 / 温度曲线")}
+                if(selected==r.id)SessionDetail(r)
+            }
+        }
+    }
+    if(pages>1)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
+        TextButton(onClick={page=currentPage-1},enabled=currentPage>0){Text("上一页")}
+        Text("${currentPage+1} / $pages",fontSize=12.sp)
+        TextButton(onClick={page=currentPage+1},enabled=currentPage+1<pages){Text("下一页")}
+    }
+    Text("最近最多 2000 条记录供查看和统计；本机数据库不自动删除历史。未定位时不能确认充电与回充的区别。停止监控、断连或数据过期会分段；异常退出可能丢失上一个检查点后的数据。",fontSize=11.sp,color=muted)
+}
+@Composable private fun SessionDetail(record:SessionRecord){
+    val context=LocalContext.current
+    var points by remember(record.id){mutableStateOf<List<SessionPoint>?>(null)}
+    var failed by remember(record.id){mutableStateOf(false)}
+    LaunchedEffect(record.id,record.seconds.toLong()/15){
+        val result=withContext(Dispatchers.IO){runCatching{SessionStore.points(context,record.id)}}
+        points=result.getOrNull();failed=result.isFailure
+    }
+    when{
+        failed->Text("历史曲线读取失败",color=amber,fontSize=12.sp)
+        points==null->Text("正在读取曲线",color=muted,fontSize=12.sp)
+        else->{
+            val p=points.orEmpty()
+            SessionChart("电芯压差","mV",p,{it.delta.toDouble()},mint)
+            SessionChart("最高温度","°C",p,{it.temp.toDouble()},amber)
+            Text("约 15 秒一个检查点 · 最多显示最近 1440 点",fontSize=11.sp,color=muted)
+        }
+    }
+}
+@Composable private fun SessionChart(name:String,unit:String,points:List<SessionPoint>,value:(SessionPoint)->Double,color:Color){
+    val lo=points.minOfOrNull(value);val hi=points.maxOfOrNull(value)
+    Text(name+if(lo!=null&&hi!=null)" · "+fmt(lo,0)+"–"+fmt(hi,0)+" "+unit else "",fontSize=12.sp,color=color)
+    if(lo==null||hi==null){Text("暂无检查点",fontSize=11.sp,color=muted);return}
+    Canvas(Modifier.fillMaxWidth().height(74.dp)){
+        val start=points.first().second;val span=(points.last().second-start).coerceAtLeast(1)
+        val range=(hi-lo).coerceAtLeast(1.0)
+        fun xy(p:SessionPoint)=Offset(((p.second-start).toDouble()/span*size.width).toFloat(),(size.height*(0.9-0.8*(value(p)-lo)/range)).toFloat())
+        repeat(3){i->val y=size.height*i/2;drawLine(Color(0xff34434d),Offset(0f,y),Offset(size.width,y),1.dp.toPx())}
+        points.zipWithNext().forEach{(a,b)->if(b.second-a.second<=35)drawLine(color,xy(a),xy(b),2.dp.toPx())}
+        if(points.size==1)drawCircle(color,3.dp.toPx(),xy(points.first()))
+    }
 }

@@ -16,7 +16,7 @@ import java.util.UUID
 import kotlin.math.abs
 
 data class Device(val name:String,val address:String,val rssi:Int)
-data class Dashboard(val status:String="未连接",val devices:List<Device> = emptyList(),val battery:Battery?=null,val batteryAt:Long=0,val speed:Double?=null,val gpsAt:Long=0,val km:Double=0.0,val wh:Double=0.0,val pairedKm:Double=0.0,val active:Boolean=false,val chosen:String?=null,val gpsStatus:String="未启动",val history:List<LivePoint> = emptyList(),val logs:AntLogPage=AntLogPage())
+data class Dashboard(val status:String="未连接",val devices:List<Device> = emptyList(),val battery:Battery?=null,val batteryAt:Long=0,val speed:Double?=null,val gpsAt:Long=0,val km:Double=0.0,val wh:Double=0.0,val pairedKm:Double=0.0,val active:Boolean=false,val chosen:String?=null,val gpsStatus:String="未启动",val history:List<LivePoint> = emptyList(),val logs:AntLogPage=AntLogPage(),val session:SessionRecord?=null,val pack:String?=null)
 @SuppressLint("MissingPermission")
 class MonitorService:Service(){
     companion object {
@@ -36,11 +36,18 @@ class MonitorService:Service(){
     private var lastBattery:Battery?=null; private var lastBatteryAt=0L
     private var lastLocation:Location?=null; private var lastLocationAt=0L
     private var gpsRunning=false; private var foreground=false
+    private val tracker=SessionTracker()
+    private var packKey:String?=null
     private val sampleHistory=object:Runnable {
         override fun run(){
             if(!foreground)return
             val t=now()
-            data.update{d->d.copy(history=LiveHistory.append(d.history,LiveHistory.sample(d,t)))}
+            val d=data.value
+            val b=d.battery?.takeIf{LiveHistory.fresh(t,d.batteryAt)}
+            val k=packKey
+            val sample=if(b!=null&&k!=null)SessionSample(k,t,System.currentTimeMillis(),d.speed?.takeIf{LiveHistory.fresh(t,d.gpsAt)},b.power.toDouble(),b.current,b.soc,b.delta,(b.temperatures+listOf(b.mos,b.balanceTemp)).maxOrNull()?:b.mos) else null
+            tracker.step(sample).forEach{SessionStore.save(this@MonitorService,it)}
+            data.update{v->v.copy(history=LiveHistory.append(v.history,LiveHistory.sample(v,t)),session=tracker.active,pack=k)}
             handler.postDelayed(this,1000L)
         }
     }
@@ -51,7 +58,7 @@ class MonitorService:Service(){
     private fun status(s:String)=data.update { it.copy(status=s) }
     private fun permission(p:String)=checkSelfPermission(p)==PackageManager.PERMISSION_GRANTED
     override fun onBind(intent:Intent?)=null
-    override fun onCreate(){ super.onCreate(); data.update { it.copy(chosen=prefs.getString("address",null)) }; getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("monitor","实时仪表",NotificationManager.IMPORTANCE_LOW)) }
+    override fun onCreate(){ super.onCreate(); SessionStore.load(this); data.update { it.copy(chosen=prefs.getString("address",null)) }; getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("monitor","实时仪表",NotificationManager.IMPORTANCE_LOW)) }
     private fun startMonitor():Boolean {
         if(foreground)return true
         val bt=if(Build.VERSION.SDK_INT>=31) permission(Manifest.permission.BLUETOOTH_CONNECT)&&permission(Manifest.permission.BLUETOOTH_SCAN) else permission(Manifest.permission.ACCESS_FINE_LOCATION)
@@ -86,7 +93,7 @@ class MonitorService:Service(){
         return START_NOT_STICKY
     }
     private fun scan(){
-        address=null;closeLink();stopScan();data.update{it.copy(devices=emptyList(),battery=null,batteryAt=0,status="扫描中…",logs=AntLogPage())}
+        address=null;closeLink();stopScan();data.update{it.copy(pack=null,devices=emptyList(),battery=null,batteryAt=0,status="扫描中…",logs=AntLogPage())}
         val scanner=runCatching{adapter.bluetoothLeScanner}.getOrNull()
         if(scanner==null){status("请开启蓝牙");return}
         val cb=object:ScanCallback(){
@@ -105,9 +112,12 @@ class MonitorService:Service(){
     }
     private fun stopScan(){val cb=scanSession;scanSession=null;if(scanning&&cb!=null)runCatching{adapter.bluetoothLeScanner?.stopScan(cb)};scanning=false}
     private fun stopLogs(message:String){logIndex=null;logSentAt=0;data.update{it.copy(logs=it.logs.stop(message))}}
-    private fun closeLink(){stopLogs("连接断开，保留已读取记录");ready=false;pending=false;lastWriteWasLog=false;characteristic=null;assembler.clear();lastBattery=null;lastBatteryAt=0;val old=gatt;gatt=null;runCatching{old?.disconnect();old?.close()};data.update{it.copy(battery=null,batteryAt=0)}}
+    private fun finishSession(){tracker.finish()?.let{SessionStore.save(this,it)};packKey=null;data.update{it.copy(session=null)}}
+    private fun closeLink(){finishSession();stopLogs("连接断开，保留已读取记录");ready=false;pending=false;lastWriteWasLog=false;characteristic=null;assembler.clear();lastBattery=null;lastBatteryAt=0;val old=gatt;gatt=null;runCatching{old?.disconnect();old?.close()};data.update{it.copy(battery=null,batteryAt=0)}}
     private fun connect(){
         stopScan();closeLink();val addr=address?:return
+        packKey=SessionStore.pack(addr)
+        data.update{it.copy(pack=packKey)}
         status("连接中…")
         try{gatt=adapter.getRemoteDevice(addr).connectGatt(this,false,callback,BluetoothDevice.TRANSPORT_LE)}catch(e:Exception){fail("连接失败");return}
         val attempt=gatt;handler.postDelayed({if(gatt===attempt&&!ready)fail("连接超时")},15000)

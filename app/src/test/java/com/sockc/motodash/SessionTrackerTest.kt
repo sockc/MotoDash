@@ -1,0 +1,71 @@
+package com.sockc.motodash
+
+import org.junit.Assert.*
+import org.junit.Test
+import java.time.ZoneId
+
+class SessionTrackerTest {
+    private fun sample(sec:Int,speed:Double?=36.0,power:Double=3600.0,current:Double=50.0,pack:String="A")=
+        SessionSample(pack,sec*1000L+10000,1700000000000L+sec*1000L,speed,power,current,80,5,25)
+    @Test fun rideEnergyDistanceAndStableCheckpoints(){
+        val t=SessionTracker{"ride"}
+        val saved=(0..100).flatMap{t.step(sample(it))}
+        val r=t.finish()!!.record
+        assertEquals(1.0,r.km,0.00001);assertEquals(100.0,r.dischargeWh,0.00001)
+        assertEquals(100.0,r.consumption!!,0.00001)
+        assertTrue(saved.size>=5);assertTrue(saved.all{it.record.id=="ride"})
+        assertEquals(100.0,r.seconds,0.001)
+    }
+    @Test fun chargingRequiresSustainedNegativeCurrentAndPower(){
+        val t=SessionTracker{"charge"}
+        for(i in 0..29)t.step(sample(i,null,-3600.0,-50.0))
+        assertNull(t.active)
+        t.step(sample(30,null,-3600.0,-50.0))
+        assertEquals(SessionKind.CHARGE,t.active!!.kind);assertTrue(t.active!!.gpsMissing)
+        for(i in 31..60)t.step(sample(i,null,-3600.0,-50.0))
+        val r=t.finish()!!.record
+        assertEquals(60.0,r.chargeWh,0.001);assertEquals(50.0/60,r.chargeAh,0.001);assertEquals(0.0,r.km,0.0)
+        val mismatch=SessionTracker();for(i in 0..40)mismatch.step(sample(i,null,-3600.0,50.0))
+        assertNull(mismatch.finish())
+    }
+    @Test fun movingRegenRemainsRide(){
+        val t=SessionTracker()
+        for(i in 0..40)t.step(sample(i,36.0,-3600.0,-50.0))
+        val r=t.finish()!!.record
+        assertEquals(SessionKind.RIDE,r.kind);assertEquals(40.0,r.chargeWh,0.001);assertNull(r.consumption)
+    }
+    @Test fun gapsPackChangeAndMissingLocationDoNotBridge(){
+        var id=0;val t=SessionTracker{(++id).toString()}
+        for(i in 0..20)t.step(sample(i))
+        val old=t.step(sample(90)).single().record
+        assertEquals(20.0,old.seconds,0.001)
+        assertNull(t.active)
+        for(i in 91..110)t.step(sample(i))
+        val old2=t.step(sample(111,pack="B")).single().record
+        assertNotEquals(old.id,old2.id);assertEquals("A",old2.pack)
+        for(i in 112..130)t.step(sample(i,pack="B"))
+        val old3=t.step(sample(131,null,pack="B")).single().record
+        assertEquals("B",old3.pack);assertEquals(19.0,old3.seconds,0.001)
+        assertNull(t.active)
+    }
+    @Test fun stoppedTrafficSplitsAfterMinute(){
+        val t=SessionTracker()
+        for(i in 0..20)t.step(sample(i))
+        for(i in 21..80)t.step(sample(i,0.0,100.0,1.0))
+        assertEquals(SessionKind.RIDE,t.active!!.kind)
+        val end=t.step(sample(81,0.0,100.0,1.0)).single().record
+        assertEquals(80.0,end.seconds,0.001);assertNull(t.active)
+    }
+    @Test fun packScopedRangeAndDedup(){
+        fun ride(id:String,pack:String,km:Double,wh:Double)=SessionRecord(id,pack,SessionKind.RIDE,1000,2000,100.0,km,wh,startSoc=90,maxDelta=5,maxTemp=25)
+        val a=ride("a","A",2.0,100.0);val b=ride("b","A",2.0,100.0);val c=ride("c","B",10.0,1000.0)
+        assertNull(SessionStats.recentConsumption(listOf(a,c),"A"))
+        val rows=SessionStats.combined(listOf(a,b,c),b)
+        assertEquals(3,rows.size)
+        assertEquals(50.0,SessionStats.recentConsumption(rows,"A")!!,0.001)
+        assertEquals(129.6,SessionStats.range(100.0,50.0)!!,0.001)
+        assertEquals(14.0,SessionStats.totals(rows).km,0.001)
+        assertEquals(3,SessionStats.day(rows,2000,true,ZoneId.of("UTC")).size)
+        assertEquals(4,SessionStats.csv(rows).trim().lines().size)
+    }
+}

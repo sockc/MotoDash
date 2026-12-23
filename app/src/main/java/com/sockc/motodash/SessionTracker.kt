@@ -1,0 +1,112 @@
+package com.sockc.motodash
+
+import java.time.Instant
+import java.time.ZoneId
+import java.util.Locale
+import java.util.UUID
+
+enum class SessionKind { RIDE, CHARGE }
+data class SessionSample(val pack:String,val elapsed:Long,val wall:Long,val speed:Double?,val power:Double,val current:Double,val soc:Int,val delta:Int,val temperature:Int)
+data class SessionRecord(
+    val id:String,val pack:String,val kind:SessionKind,val start:Long,val end:Long,
+    val seconds:Double=0.0,val km:Double=0.0,val dischargeWh:Double=0.0,val chargeWh:Double=0.0,val chargeAh:Double=0.0,
+    val startSoc:Int,val endSoc:Int=startSoc,val maxDelta:Int,val maxTemp:Int,val maxSpeed:Double=0.0,val gpsMissing:Boolean=false
+){
+    val netWh get()=dischargeWh-chargeWh
+    val qualified get()=when(kind){SessionKind.RIDE->seconds>=10&&km>=0.02;SessionKind.CHARGE->seconds>=30}
+    val consumption get()=if(kind==SessionKind.RIDE&&km>=0.5&&netWh>0)netWh/km else null
+}
+data class SessionPoint(val id:String,val second:Long,val delta:Int,val temp:Int)
+data class SessionCheckpoint(val record:SessionRecord,val point:SessionPoint)
+
+/** One sample per ~second, only fresh BMS data, speed nullable. No GPS coordinates stored. */
+class SessionTracker(private val ids:()->String={UUID.randomUUID().toString()}){
+    private var last:SessionSample?=null
+    private var lastMoving:Long?=null
+    private var record:SessionRecord?=null
+    private var lastCheckpoint=0.0
+    val active get()=record?.takeIf{it.qualified}
+    private fun checkpoint(r:SessionRecord,s:SessionSample)=SessionCheckpoint(r,SessionPoint(r.id,r.seconds.toLong(),s.delta,s.temperature))
+    fun finish():SessionCheckpoint? {
+        val r=record;val s=last
+        record=null;last=null;lastMoving=null;lastCheckpoint=0.0
+        return if(r!=null&&r.qualified&&s!=null)checkpoint(r,s) else null
+    }
+    fun step(input:SessionSample?):List<SessionCheckpoint>{
+        val out=mutableListOf<SessionCheckpoint>()
+        val s=input?.takeIf{it.pack.isNotBlank()&&it.power.isFinite()&&it.current.isFinite()&&(it.speed==null||it.speed.isFinite()&&it.speed in 0.0..216.0)}
+        val prev=last
+        if(s==null||prev!=null&&(s.pack!=prev.pack||s.elapsed-prev.elapsed !in 1..2500||s.wall<prev.wall||kotlin.math.abs((s.wall-prev.wall)-(s.elapsed-prev.elapsed))>5000)){
+            finish()?.let(out::add)
+        }
+        if(s==null)return out
+        val moving=s.speed?.let{it>=2.0}==true
+        if(moving)lastMoving=s.elapsed
+        val charging=s.power< -100&&s.current< -1
+        val prevKind=record?.kind
+        // Motion takes precedence (including regenerative braking). Stationary ride pauses up to 60 s.
+        val kind=when{
+            moving->SessionKind.RIDE
+            charging&&s.speed==null&&prevKind==SessionKind.RIDE->null
+            charging->SessionKind.CHARGE
+            prevKind==SessionKind.RIDE&&s.speed!=null&&lastMoving?.let{s.elapsed-it<=60000}==true->SessionKind.RIDE
+            else->null
+        }
+        if(kind!=prevKind){
+            val wasMoving=lastMoving
+            finish()?.let(out::add)
+            lastMoving=wasMoving
+            if(kind!=null){
+                record=SessionRecord(ids(),s.pack,kind,s.wall,s.wall,startSoc=s.soc,maxDelta=s.delta,maxTemp=s.temperature,maxSpeed=if(kind==SessionKind.RIDE)s.speed?:0.0 else 0.0,gpsMissing=s.speed==null)
+            }
+        }else if(kind!=null){
+            val r=record
+            val p=last
+            if(r!=null&&p!=null){
+                val dt=(s.elapsed-p.elapsed)/1000.0
+                val hours=dt/3600.0
+                val discharge=(p.power.coerceAtLeast(0.0)+s.power.coerceAtLeast(0.0))/2*hours
+                val charge=((-p.power).coerceAtLeast(0.0)+(-s.power).coerceAtLeast(0.0))/2*hours
+                val ah=((-p.current).coerceAtLeast(0.0)+(-s.current).coerceAtLeast(0.0))/2*hours
+                val km=if(kind==SessionKind.RIDE&&p.speed!=null&&s.speed!=null)(p.speed+s.speed)/2*hours else 0.0
+                val updated=r.copy(end=s.wall,seconds=r.seconds+dt,km=r.km+km,dischargeWh=r.dischargeWh+discharge,chargeWh=r.chargeWh+charge,chargeAh=r.chargeAh+ah,endSoc=s.soc,maxDelta=maxOf(r.maxDelta,s.delta),maxTemp=maxOf(r.maxTemp,s.temperature),maxSpeed=maxOf(r.maxSpeed,if(kind==SessionKind.RIDE)s.speed?:0.0 else 0.0),gpsMissing=r.gpsMissing||s.speed==null)
+                record=updated
+                if(updated.qualified&&(lastCheckpoint==0.0||updated.seconds-lastCheckpoint>=15.0)){
+                    out+=checkpoint(updated,s);lastCheckpoint=updated.seconds
+                }
+            }
+        }
+        last=s
+        return out
+    }
+}
+data class SessionTotals(val count:Int,val km:Double,val discharged:Double,val returned:Double,val charged:Double,val ah:Double){
+    val whPerKm get()=if(km>=0.5&&discharged>returned)(discharged-returned)/km else null
+}
+object SessionStats{
+    fun combined(rows:List<SessionRecord>,active:SessionRecord?):List<SessionRecord> =
+        (listOfNotNull(active)+rows).distinctBy{it.id}.sortedByDescending{it.start}
+    fun totals(rows:List<SessionRecord>):SessionTotals {
+        val r=rows.filter{it.kind==SessionKind.RIDE};val c=rows.filter{it.kind==SessionKind.CHARGE}
+        return SessionTotals(rows.size,r.sumOf{it.km},r.sumOf{it.dischargeWh},r.sumOf{it.chargeWh},c.sumOf{it.chargeWh},c.sumOf{it.chargeAh})
+    }
+    fun day(rows:List<SessionRecord>,now:Long,month:Boolean,zone:ZoneId=ZoneId.systemDefault()):List<SessionRecord>{
+        val today=Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        return rows.filter{val d=Instant.ofEpochMilli(it.start).atZone(zone).toLocalDate();if(month)d.year==today.year&&d.month==today.month else d==today}
+    }
+    fun recentConsumption(rows:List<SessionRecord>,pack:String?):Double?{
+        if(pack==null)return null
+        val chosen=rows.filter{it.pack==pack&&it.kind==SessionKind.RIDE&&it.qualified&&it.km>=0.1&&!it.gpsMissing}.sortedByDescending{it.start}.take(10)
+        val km=chosen.sumOf{it.km};val wh=chosen.sumOf{it.netWh}
+        return if(km>=3.0&&wh>0)(wh/km).takeIf{it.isFinite()&&it in 5.0..300.0} else null
+    }
+    fun range(remaining:Double?,consumption:Double?):Double? =
+        if(remaining!=null&&remaining.isFinite()&&remaining>=0&&consumption!=null&&consumption>0)remaining*72.0*0.9/consumption else null
+    fun csv(rows:List<SessionRecord>):String=buildString{
+        appendLine("id,pack,kind,start_iso,end_iso,observed_seconds,distance_km,discharge_Wh,returned_or_charge_Wh,charge_Ah,SOC_start,SOC_end,max_delta_mV,max_temp_C,max_speed_kmh,gps_missing")
+        rows.forEach{r->
+            val nums=listOf(r.seconds,r.km,r.dischargeWh,r.chargeWh,r.chargeAh,r.maxSpeed).map{String.format(Locale.US,"%.4f",it)}
+            appendLine(listOf(r.id,r.pack.takeLast(8),r.kind.name,Instant.ofEpochMilli(r.start),Instant.ofEpochMilli(r.end),nums[0],nums[1],nums[2],nums[3],nums[4],r.startSoc,r.endSoc,r.maxDelta,r.maxTemp,nums[5],r.gpsMissing).joinToString(","))
+        }
+    }
+}
