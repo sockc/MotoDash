@@ -1,4 +1,4 @@
-# MotoDash 智能仪表 · V0.2.1
+# MotoDash 智能仪表 · V0.3.0
 
 Android 原生 Kotlin / Compose。固定包名 `com.sockc.motodash`。面向小牛 FX 风速 + ANT@BLE24CBUB / 20S 电池的只读监控候选版本。
 
@@ -14,6 +14,12 @@ Android 原生 Kotlin / Compose。固定包名 `com.sockc.motodash`。面向小�
 - 启动时自动连接已保存的设备（已有蓝牙权限、未运行服务），屏幕常亮设置。电池充/放电状态提示，提供 GitHub 最新版本入口。
 - BLE 协议、请求周期和读取算法均沿用 V0.1.0，需实际设备对照验证；没有添加车辆控制命令。
 
+## V0.3.0 小牛 BLE 实验性诊断
+- 连接页新增独立小牛 BLE 扫描（NIU 名称）、手动选择、服务发现和手动监听通知/指示；不主动认证，不写车辆特征值。仅在订阅时写标准 CCCD 描述符。
+- 蚂蚁与小牛分别持有 GATT 连接和前台服务，停止小牛不停止蚂蚁。双连接硬件兼容性仍需实车测试。
+- 通知帧上限 64 条，每条 256 字节，关联新鲜 GPS 参考值；仅本地内存，可手动复制报告。报告不主动附加设备 MAC/名称，原始字节可能包含私密信息，请检查后分享。
+- FX 实际车速字段未确认，仪表及统计仍使用 GPS；没有发出任意车辆读写协议指令或控制请求。停车操作，不作为唯一安全仪表。
+
 ## 固定签名（首次配置）
 在自己可信电脑安装 Java、openssl、GitHub CLI，登录有仓库权限的 GitHub 账户后执行：
 
@@ -23,7 +29,7 @@ cd MotoDash
 bash scripts/setup-signing.sh
 ```
 
-脚本创建或复用一份私有 PKCS12，保存在 `~/.motodash-signing/`；需离线备份全部文件。不要上传私钥到公开仓库或 Actions artifacts。之后在 [Actions](https://github.com/sockc/MotoDash/actions/workflows/android.yml) 手动 Run workflow。成功后下载 `MotoDash-v0.2.1-fixed-signed` 产物。CI 核验签名指纹，只有配置固定密钥才会输出正式可安装 APK，不分发临时 debug 签名。
+脚本创建或复用一份私有 PKCS12，保存在 `~/.motodash-signing/`；需离线备份全部文件。不要上传私钥到公开仓库或 Actions artifacts。之后在 [Actions](https://github.com/sockc/MotoDash/actions/workflows/android.yml) 手动 Run workflow。成功后下载 `MotoDash-v0.3.0-fixed-signed` 产物。CI 核验签名指纹，只有配置固定密钥才会输出正式可安装 APK，不分发临时 debug 签名。
 
 后续升级必须使用原签名与包名，并提高 versionCode。不要重复生成密钥。现有项目固定签名已配置，后续不应重新生成。
 

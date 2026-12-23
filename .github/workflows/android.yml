@@ -58,28 +58,28 @@ jobs:
           actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' dist/signature.txt | tr '[:upper:]' '[:lower:]')
           [[ "$actual" == "$EXPECTED" ]]
           [[ "$actual" == "28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33" ]]
-          cp "$apk" dist/MotoDash-v0.2.1.apk
-          (cd dist && sha256sum MotoDash-v0.2.1.apk > SHA256SUMS)
+          cp "$apk" dist/MotoDash-v0.3.0.apk
+          (cd dist && sha256sum MotoDash-v0.3.0.apk > SHA256SUMS)
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: steps.signed.outputs.signed == 'true'
         with:
-          name: MotoDash-v0.2.1-fixed-signed
+          name: MotoDash-v0.3.0-fixed-signed
           path: dist/
           if-no-files-found: error
-  publish-v0-2-1:
+  publish-v0-3-0:
     needs: build
     if: needs.build.outputs.signed == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     concurrency:
-      group: motodash-release-v0.2.1
+      group: motodash-release-v0.3.0
       cancel-in-progress: false
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: MotoDash-v0.2.1-fixed-signed
+          name: MotoDash-v0.3.0-fixed-signed
           path: dist/
       - name: Verify and publish release
         env:
@@ -90,8 +90,8 @@ jobs:
           set -euo pipefail
           (cd dist && sha256sum --check SHA256SUMS)
           grep -Fx 'Signer #1 certificate SHA-256 digest: 28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33' dist/signature.txt
-          if gh release view v0.2.1 --repo "$GH_REPO" >/dev/null 2>&1; then
+          if gh release view v0.3.0 --repo "$GH_REPO" >/dev/null 2>&1; then
             echo "Release already exists; will not overwrite."
             exit 0
           fi
-          gh release create v0.2.1 dist/MotoDash-v0.2.1.apk dist/SHA256SUMS dist/signature.txt --repo "$GH_REPO" --target "$GITHUB_SHA" --title "MotoDash V0.2.1" --notes "横竖屏仪表、可排序隐藏的指标、最近 2 分钟实时曲线、启动时自动连接及常亮设置；修复显示时钟与采样差异、窄栏可读性。保留 ANT 只读 BLE 协议；尚需真机验证，小牛车速与 Android Auto 未接入。"
+          gh release create v0.3.0 dist/MotoDash-v0.3.0.apk dist/SHA256SUMS dist/signature.txt --repo "$GH_REPO" --target "$GITHUB_SHA" --title "MotoDash V0.3.0" --notes "小牛 BLE 只读诊断：独立连接、NIU 扫描、GATT 服务发现、手动被动通知监听与本地报告。保留 ANT BLE/GPS 仪表，不发送车辆控制指令。真实小牛车速尚未验证，Android Auto 未接入。"

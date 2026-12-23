@@ -2,6 +2,11 @@ package com.sockc.motodash
 
 import android.Manifest
 import android.content.Intent
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ClipDescription
+import android.os.PersistableBundle
+import android.widget.Toast
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -27,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -63,8 +69,12 @@ class MainActivity:ComponentActivity(){
         }else send(action,address)
     }
     private fun send(action:String,address:String?=null){
-        val i=Intent(this,MonitorService::class.java).setAction(action).putExtra("address",address)
-        if(action==MonitorService.STOP||action==MonitorService.RESET)startService(i) else startForegroundService(i)
+        val vehicle=action.startsWith("vehicle.")
+        val target=if(vehicle)VehicleProbeService::class.java else MonitorService::class.java
+        val i=Intent(this,target).setAction(action).putExtra("address",address).putExtra("characteristic",address)
+        val needsForeground=if(vehicle)action==VehicleProbeService.SCAN||action==VehicleProbeService.CONNECT
+            else action!=MonitorService.STOP&&action!=MonitorService.RESET
+        if(needsForeground)startForegroundService(i) else startService(i)
     }
     private fun loadSettings()=DashboardSettings.restore(prefs.getString("metric_order",null),prefs.getString("metric_hidden",null),prefs.getBoolean("auto_connect",true),prefs.getBoolean("stay_awake",true))
     private fun saveSettings(s:DashboardSettings){
@@ -84,9 +94,11 @@ class MainActivity:ComponentActivity(){
             var settings by remember{mutableStateOf(initial)}
             MaterialTheme(colorScheme=darkColorScheme(primary=mint,background=bg,surface=panel,onSurface=Color.White)){
                 val d by MonitorService.data.collectAsState()
-                DashboardScreen(d,settings,{settings=it;saveSettings(it)},
+                val vehicle by VehicleProbeService.state.collectAsState()
+                DashboardScreen(d,vehicle,settings,{settings=it;saveSettings(it)},
                     {start(MonitorService.SCAN)},{start(MonitorService.CONNECT,it)},
                     {send(MonitorService.STOP)},{send(MonitorService.RESET)},
+                    {action,arg->if(action==VehicleProbeService.SCAN||action==VehicleProbeService.CONNECT)start(action,arg) else send(action,arg)},
                     {runCatching{startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/sockc/MotoDash/releases/latest")))}})
             }
         }
@@ -272,7 +284,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard){
     }
     OutlinedButton({update(s.copy(order=DashMetric.entries.toList(),hidden=emptySet()))},modifier=Modifier.fillMaxWidth()){Text("恢复默认仪表布局")}
     OutlinedButton(openRelease,modifier=Modifier.fillMaxWidth()){Text("查看 GitHub 最新版本")}
-    Text("MotoDash V0.2.1",fontSize=12.sp,color=muted)
+    Text("MotoDash V0.3.0",fontSize=12.sp,color=muted)
 }
 @Composable private fun ConnectionPanel(d:Dashboard,onScan:()->Unit,onConnect:(String)->Unit,onStop:()->Unit,onReset:()->Unit){
     Text("蚂蚁 BMS · 只读连接",fontWeight=FontWeight.Bold)
@@ -281,10 +293,57 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard){
     d.devices.forEach{device->OutlinedButton(onClick={onConnect(device.address)},modifier=Modifier.fillMaxWidth()){Text(device.name+"   "+device.rssi+" dBm")}}
     if(d.active){OutlinedButton(onClick=onStop,modifier=Modifier.fillMaxWidth()){Text("停止监控")};OutlinedButton(onClick=onReset,modifier=Modifier.fillMaxWidth()){Text("清空本次统计及曲线")}}
     Text("GPS："+d.gpsStatus)
-    Text("小牛车速：未接入（当前使用 GPS）")
+    Text("速度来源：GPS（小牛车速尚未验证）")
     Text("仅发送实时读请求，不修改 BMS 参数或控制车辆。首次连接请退出蚂蚁官方 App。",color=muted,fontSize=12.sp)
 }
-@Composable private fun DashboardScreen(d:Dashboard,settings:DashboardSettings,update:(DashboardSettings)->Unit,onScan:()->Unit,onConnect:(String)->Unit,onStop:()->Unit,onReset:()->Unit,openRelease:()->Unit){
+@Composable private fun VehiclePanel(v:VehicleState,action:(String,String?)->Unit){
+    val context=LocalContext.current
+    var expanded by rememberSaveable{mutableStateOf(false)}
+    Text("小牛车辆 · BLE 只读诊断",fontWeight=FontWeight.Bold)
+    Text(v.status,color=if(v.connected)mint else muted,fontSize=13.sp)
+    Text("请在停车时操作。首次测试请暂时退出小牛官方 App；BMS 连接保持不变。",color=muted,fontSize=12.sp)
+    Button(onClick={action(VehicleProbeService.SCAN,null)},modifier=Modifier.fillMaxWidth()){Text("扫描小牛车辆")}
+    v.devices.forEach{d->
+        OutlinedButton(onClick={action(VehicleProbeService.CONNECT,d.address)},enabled=!v.discovering,modifier=Modifier.fillMaxWidth()){
+            Text(d.name+" · "+d.rssi+" dBm"+if(d.address==v.selectedAddress)" · 当前选择" else "")
+        }
+    }
+    if(v.active)OutlinedButton(onClick={action(VehicleProbeService.STOP,null)},modifier=Modifier.fillMaxWidth()){Text("断开小牛（不停止 BMS）")}
+    if(v.characteristics.isNotEmpty()){
+        Text("发现 "+v.characteristics.size+" 个特征 · 车速仍使用 GPS",color=muted,fontSize=12.sp)
+        TextButton(onClick={expanded=!expanded}){Text(if(expanded)"收起 GATT 详情" else "查看全部 GATT 特征")}
+        val rows=if(expanded)v.characteristics else v.characteristics.filter{it.notify||it.indicate}
+        rows.forEach{c->
+            Card(colors=CardDefaults.cardColors(containerColor=panel)){
+                Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
+                    Text(c.uuid,fontSize=11.sp,fontWeight=FontWeight.Medium)
+                    Text("服务 "+c.service,fontSize=10.sp,color=muted)
+                    Text(c.label,fontSize=11.sp,color=muted)
+                    if(v.connected&&(c.notify||c.indicate)){
+                        if(v.subscribed==c.key)OutlinedButton(onClick={action(VehicleProbeService.UNSUBSCRIBE,null)},enabled=!v.pending){Text("停止监听")}
+                        else OutlinedButton(onClick={action(VehicleProbeService.SUBSCRIBE,c.key)},enabled=v.subscribed==null&&!v.pending){Text("被动监听")}
+                    }
+                }
+            }
+        }
+        if(rows.isEmpty())Text("未发现可被动监听的特征，可展开全部 GATT 详情。",color=muted,fontSize=12.sp)
+        Text("已接收 "+v.received+" 帧 · 保留最近 "+v.frames.size+" 帧",fontSize=13.sp)
+        v.frames.takeLast(4).asReversed().forEach{f->
+            Text("+"+f.elapsedMs+"ms · "+f.length+" B · GPS "+fmt(f.gpsKmh,1)+" km/h",fontSize=11.sp,color=muted)
+            Text(f.hex.take(96)+if(f.hex.length>96)"…" else "",fontSize=12.sp)
+        }
+        OutlinedButton(onClick={
+            val clip=ClipData.newPlainText("MotoDash 本地车辆诊断",VehicleDiagnostics.report(v))
+            if(Build.VERSION.SDK_INT>=33)clip.description.extras=PersistableBundle().apply{putBoolean(ClipDescription.EXTRA_IS_SENSITIVE,true)}
+            context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+            Toast.makeText(context,"诊断已复制，请检查隐私信息后分享",Toast.LENGTH_SHORT).show()
+        },modifier=Modifier.fillMaxWidth()){Text("复制诊断报告")}
+        OutlinedButton(onClick={action(VehicleProbeService.CLEAR,null)},modifier=Modifier.fillMaxWidth()){Text("清空监听数据")}
+        Text("仅建立连接、发现服务及订阅标准通知描述符。不会发送车辆数据写指令。原始通知可能含私人信息，仅在本机保存，复制前请检查。",color=muted,fontSize=11.sp)
+    }
+}
+
+@Composable private fun DashboardScreen(d:Dashboard,vehicle:VehicleState,settings:DashboardSettings,update:(DashboardSettings)->Unit,onScan:()->Unit,onConnect:(String)->Unit,onStop:()->Unit,onReset:()->Unit,onVehicle:(String,String?)->Unit,openRelease:()->Unit){
     var now by remember{mutableLongStateOf(SystemClock.elapsedRealtime())}
     LaunchedEffect(Unit){while(true){now=SystemClock.elapsedRealtime();delay(500)}}
     var tab by rememberSaveable{mutableIntStateOf(0)}
@@ -310,7 +369,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard){
                     0->DashboardPanel(m,settings,wide,{tab=3;onScan()})
                     1->BatteryPanel(b,wide)
                     2->Trends(d,displayNow,wide)
-                    3->ConnectionPanel(d,onScan,onConnect,onStop,onReset)
+                    3->{ConnectionPanel(d,onScan,onConnect,onStop,onReset);HorizontalDivider();VehiclePanel(vehicle,onVehicle)}
                     4->SettingsPanel(settings,update,openRelease)
                 }
             }
