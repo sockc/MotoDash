@@ -58,28 +58,28 @@ jobs:
           actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' dist/signature.txt | tr '[:upper:]' '[:lower:]')
           [[ "$actual" == "$EXPECTED" ]]
           [[ "$actual" == "28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33" ]]
-          cp "$apk" dist/MotoDash-v0.10.3.apk
-          (cd dist && sha256sum MotoDash-v0.10.3.apk > SHA256SUMS)
+          cp "$apk" dist/MotoDash-v0.11.0.apk
+          (cd dist && sha256sum MotoDash-v0.11.0.apk > SHA256SUMS)
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: steps.signed.outputs.signed == 'true'
         with:
-          name: MotoDash-v0.10.3-fixed-signed
+          name: MotoDash-v0.11.0-fixed-signed
           path: dist/
           if-no-files-found: error
-  publish-v0-10-3:
+  publish-v0-11-0:
     needs: build
     if: needs.build.outputs.signed == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     concurrency:
-      group: motodash-release-v0.10.3
+      group: motodash-release-v0.11.0
       cancel-in-progress: false
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: MotoDash-v0.10.3-fixed-signed
+          name: MotoDash-v0.11.0-fixed-signed
           path: dist/
       - name: Verify and publish release
         env:
@@ -90,8 +90,8 @@ jobs:
           set -euo pipefail
           (cd dist && sha256sum --check SHA256SUMS)
           grep -Fx 'Signer #1 certificate SHA-256 digest: 28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33' dist/signature.txt
-          if gh release view v0.10.3 --repo "$GH_REPO" >/dev/null 2>&1; then
+          if gh release view v0.11.0 --repo "$GH_REPO" >/dev/null 2>&1; then
             echo "Release already exists; will not overwrite."
             exit 0
           fi
-          gh release create v0.10.3 dist/MotoDash-v0.10.3.apk dist/SHA256SUMS dist/signature.txt --repo "$GH_REPO" --target "$GITHUB_SHA" --title "MotoDash V0.10.3" --notes "官方通道截图确认：默认 FFE1 收发，备用 A FFF3 发/FFF4 收。手动选择并按电池记忆；A 会影响蚂蚁蓝牙屏通信，禁止备用 B 与未知通道探测，不用于升级固件。请勿安装 V0.10.2 候选。仍需真机测试，固定签名不变。"
+          gh release create v0.11.0 dist/MotoDash-v0.11.0.apk dist/SHA256SUMS dist/signature.txt --repo "$GH_REPO" --target "$GITHUB_SHA" --title "MotoDash V0.11.0" --notes "Android Auto 六宫格仪表、GPS 时速、经典列表兼容选项；部分正常 BMS 标志不再误报警。音乐快捷控制由 Android Auto 主机提供，不强制分屏，不伪装应用类别。保持已实车验证的 ANT 通道 A 与固定签名，新的车机布局待实车验证。"

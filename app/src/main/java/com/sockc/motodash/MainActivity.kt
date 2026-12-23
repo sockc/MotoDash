@@ -325,10 +325,17 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     }
     OutlinedButton({update(s.copy(order=DashMetric.entries.toList(),hidden=emptySet()))},modifier=Modifier.fillMaxWidth()){Text("恢复默认仪表布局")}
     HorizontalDivider()
-    Text("Android Auto · 实验性 BMS 状态页",fontWeight=FontWeight.Bold)
-    Text("停车后先在手机连接蚂蚁，车机仅显示 BMS 电量、容量、功率、电压、压差和估算续航；不自动连接、不控制车辆。手机 GPS 速度及全屏仪表不变。需受信任安装渠道与 Android Auto 主机验证；GitHub APK 不保证在车机菜单出现。",fontSize=12.sp,color=muted)
+    Text("Android Auto · 仪表布局",fontWeight=FontWeight.Bold)
+    val aaContext=LocalContext.current
+    val aaPrefs=remember(aaContext){aaContext.getSharedPreferences("motodash",android.content.Context.MODE_PRIVATE)}
+    var aaGrid by remember{mutableStateOf(aaPrefs.getBoolean("aa_grid",true))}
+    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        FilterChip(selected=aaGrid,onClick={aaGrid=true;aaPrefs.edit().putBoolean("aa_grid",true).apply()},label={Text("六宫格")})
+        FilterChip(selected=!aaGrid,onClick={aaGrid=false;aaPrefs.edit().putBoolean("aa_grid",false).apply()},label={Text("经典列表")})
+    }
+    Text("停车后修改，断开并重连 Android Auto 后生效。时速来自手机 GPS，不是小牛原车速度；数据过期留空。车机字体、分屏和音乐由 Android Auto 主机管理；可在手机 Android Auto 设置中开启应用快捷控制。本页仍是实验性接入，不保证所有主机兼容。",fontSize=12.sp,color=muted)
     ReleasePanel(openRelease)
-    Text("MotoDash V0.10.3",fontSize=12.sp,color=muted)
+    Text("MotoDash V0.11.0",fontSize=12.sp,color=muted)
 }
 @Composable private fun ConnectionPanel(d:Dashboard,onScan:()->Unit,onConnect:(String,AntChannel)->Unit,onStop:()->Unit,onReset:()->Unit,now:Long){
     Text("蚂蚁 BMS · 只读连接",fontWeight=FontWeight.Bold)

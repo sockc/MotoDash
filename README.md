@@ -1,4 +1,4 @@
-# MotoDash 智能仪表 · V0.10.3
+# MotoDash 智能仪表 · V0.11.0
 
 Android 原生 Kotlin / Compose。固定包名 `com.sockc.motodash`。面向小牛 FX 风速 + ANT@BLE24CBUB / 20S 电池的只读监控候选版本。
 
@@ -81,6 +81,13 @@ Android 原生 Kotlin / Compose。固定包名 `com.sockc.motodash`。面向小�
 - 默认 FFE1 自收发，A 严格 FFF3 TX / FFF4 RX。若任一所需特征不存在、不支持操作或 RX 无 CCCD，则不发送读请求；只在同一选定通道内切换文档只读 BE/F5 和 GATT 写方式。
 - 保持只读协议、历史数据库、固定签名和 Android Auto 不变。官方截图明确了通道映射，MotoDash 仍需要实际设备验证。
 
+## V0.11.0 Android Auto 仪表
+- V0.10.3 用户实车确认 ANT 通道 A 与 Android Auto 状态页可用。保留原蓝牙通道、数据采集、签名与历史。
+- 新默认 AndroidX GridTemplate 六个信息项：GPS 时速、功率、电量与剩余 Ah、估算续航、电芯压差、电压与连接状态。每两秒检查变化；固定标题，过期/缺失数据留空。速度来自已有手机 GPS（未验证 NIU 车辆速度），作为实验性辅助显示，不代替车辆原配仪表。
+- 手机设置可切换经典列表，两种布局均显示 GPS 时速。停车切换、重连 Android Auto 生效。原生模板由 AA 主机控制栅格、字体与颜色，不使用自定义绘图 Surface、不伪装导航/媒体，不强制分屏、不模拟音乐控件。可在手机 AA 设置启用「应用快捷控制」，由主机提供播放控制；不承诺 Spotify 独立卡片和仪表同屏。
+- 正常 ANT warningFlagBit 状态（例如充放电与 MOS 开启）不再触发通用警告；保护标志、真实告警、未知标志及自定义提醒仍提示核对。参考官方协议 https://support-wiki.antbms.com/docs/app-help-documentation/bluetooth-protocol/connection-protocol/english/index.html 。旧固件标志解释仍需核对。
+- 新六宫格、车机音乐快捷控制及 GPS 时速需要该实车验证，IoT 实验类别不代表 Google Play 认可车辆遥测仪表。
+
 ## 固定签名（首次配置）
 在自己可信电脑安装 Java、openssl、GitHub CLI，登录有仓库权限的 GitHub 账户后执行：
 
@@ -90,7 +97,7 @@ cd MotoDash
 bash scripts/setup-signing.sh
 ```
 
-脚本创建或复用一份私有 PKCS12，保存在 `~/.motodash-signing/`；需离线备份全部文件。不要上传私钥到公开仓库或 Actions artifacts。之后在 [Actions](https://github.com/sockc/MotoDash/actions/workflows/android.yml) 手动 Run workflow。成功后下载 `MotoDash-v0.10.3-fixed-signed` 产物。CI 核验签名指纹，只有配置固定密钥才会输出正式可安装 APK，不分发临时 debug 签名。
+脚本创建或复用一份私有 PKCS12，保存在 `~/.motodash-signing/`；需离线备份全部文件。不要上传私钥到公开仓库或 Actions artifacts。之后在 [Actions](https://github.com/sockc/MotoDash/actions/workflows/android.yml) 手动 Run workflow。成功后下载 `MotoDash-v0.11.0-fixed-signed` 产物。CI 核验签名指纹，只有配置固定密钥才会输出正式可安装 APK，不分发临时 debug 签名。
 
 后续升级必须使用原签名与包名，并提高 versionCode。不要重复生成密钥。现有项目固定签名已配置，后续不应重新生成。
 

@@ -24,4 +24,18 @@ class CarBatteryViewTest{
         assertEquals("BMS 报告保护",v.connection)
         assertTrue(v.power.startsWith("-0.81 kW"))
     }
+    @Test fun gpsIsFreshAndIndependentOfBattery(){
+        val v=view(d.copy(speed=42.6,gpsAt=10000))
+        assertEquals("43 km/h",v.speed)
+        assertEquals("— km/h",view(d.copy(speed=42.6,gpsAt=5000)).speed)
+        assertEquals("— km/h",view(d.copy(active=false,speed=42.6,gpsAt=10000)).speed)
+        assertEquals("43 km/h",view(d.copy(battery=null,speed=42.6,gpsAt=10000)).speed)
+    }
+    @Test fun normalStatusBitsDoNotTriggerWarning(){
+        val normal=(1L shl 18) or (1L shl 23) or (1L shl 24)
+        assertEquals("BMS 已连接",view(d.copy(battery=b.copy(warning=normal))).connection)
+        assertEquals("请停车后核对电池",view(d.copy(battery=b.copy(warning=normal or (1L shl 4)))).connection)
+        assertEquals("请停车后核对电池",view(d.copy(battery=b.copy(warning=1L shl 63))).connection)
+        assertEquals("BMS 报告保护",view(d.copy(battery=b.copy(warning=normal,protection=2))).connection)
+    }
 }
