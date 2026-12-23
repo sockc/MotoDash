@@ -22,7 +22,7 @@ class SurfaceDashboardRenderer{
     private val dark=Palette(rgb(9,17,26),rgb(18,30,42),Color.WHITE,rgb(173,190,204),rgb(43,60,74),rgb(66,227,176),rgb(105,181,255),rgb(255,208,113))
     private val light=Palette(rgb(232,239,244),Color.WHITE,rgb(19,37,52),rgb(67,88,106),rgb(195,210,220),rgb(0,120,88),rgb(7,93,168),rgb(153,85,0))
     private fun fmt(n:Double?,digits:Int=0)=n?.takeIf{it.isFinite()}?.let{String.format(Locale.ROOT,"%.${digits}f",it)}?:"—"
-    fun draw(c:Canvas,r:ProbeRect,wide:Boolean,frame:SurfaceFrame,day:Boolean,options:SurfaceOptions=SurfaceOptions(),wallpaper:Bitmap?=null,page:SurfacePage=SurfacePage.DASH,dpi:Int=160,pagesEnabled:Boolean=false){
+    fun draw(c:Canvas,r:ProbeRect,wide:Boolean,frame:SurfaceFrame,day:Boolean,options:SurfaceOptions=SurfaceOptions(),wallpaper:Bitmap?=null,page:SurfacePage=SurfacePage.DASH,dpi:Int=160,pagesEnabled:Boolean=false,nativeTabs:Boolean=false){
         val v=frame.snapshot;val p=if(day)light else dark
         c.drawColor(p.bg);c.save();c.clipRect(r.left,r.top,r.right,r.bottom)
         try{
@@ -48,9 +48,10 @@ class SurfaceDashboardRenderer{
                 val radius=min(right-left,bottom-top)*.12f
                 c.drawRoundRect(left,top,right,bottom,radius,radius,paint);paint.alpha=255
             }
-            val body=if(wide)SurfacePageLayout.body(r,dpi) else r
+            val body=SurfacePageLayout.content(r,dpi,wide,nativeTabs)
             val h=body.height.toFloat();val y=body.top.toFloat()
             if(wide){
+                if(!nativeTabs){
                 val hh=SurfacePageLayout.headerHeight(r,dpi).toFloat()
                 val tabW=w/4
                 SurfacePage.entries.forEachIndexed{i,tab->
@@ -58,6 +59,7 @@ class SurfaceDashboardRenderer{
                     val active=page==tab
                     panel(l,fullY+margin*.35f,l+tabW-margin,fullY+hh-margin*.55f,if(active)p.line else p.panel)
                     text(tab.label,x+(i+.5f)*tabW,fullY+hh*.61f,min(hh*.43f,tabW*.17f),tabW*.85f,if(active)p.green else if(pagesEnabled)p.ink else p.muted,true)
+                }
                 }
                 if(page!=SurfacePage.DASH&&pagesEnabled){
                     drawDetail(c,body,page,v,p,::text,::panel)

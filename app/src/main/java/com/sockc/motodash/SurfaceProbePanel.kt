@@ -50,6 +50,7 @@ private object AaMode{
     val prefs=remember(context){context.getSharedPreferences("motodash",Context.MODE_PRIVATE)}
     var mode by remember(context){mutableStateOf(AaMode.state(context))}
     var theme by remember(context){mutableStateOf(prefs.getString("aa_surface_theme","auto")?:"auto")}
+    var nativeTabs by remember(context){mutableStateOf(prefs.getBoolean("aa_native_tabs",true))}
     var error by remember{mutableStateOf(false)}
     val diag by SurfaceProbeDiagnostics.state.collectAsState()
     fun switch(native:Boolean){
@@ -69,10 +70,14 @@ private object AaMode{
             FilterChip(selected=theme==key,onClick={theme=key;prefs.edit().putString("aa_surface_theme",key).apply()},label={Text(label)})
         }
     }
-    Text("全屏：点顶部标签、左右滑动，或用车机下一页按钮。不受 GPS 时速限制；详细数据建议停车核对。分屏保持主仪表。",fontSize=12.sp)
-    Text("原生车机诊断 · V0.14.0",fontWeight=FontWeight.Bold)
+    Row(Modifier.fillMaxWidth(),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+        Column(Modifier.weight(1f)){Text("车机原生顶部标签");Text("Car API 7+ 实验功能；关闭恢复兼容布局，断开重连后生效",fontSize=12.sp)}
+        Switch(nativeTabs,{nativeTabs=it;prefs.edit().putBoolean("aa_native_tabs",it).apply()})
+    }
+    Text("全屏：点顶部标签或左右滑动。分屏保持主仪表。详细数据建议停车核对。",fontSize=12.sp)
+    Text("原生车机诊断 · V0.14.1",fontWeight=FontWeight.Bold)
     Text(diag.report(),fontSize=12.sp)
     OutlinedButton(onClick={
-        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("MotoDash Surface V0.14.0",diag.report()))
+        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("MotoDash Surface V0.14.1",diag.report()))
     },modifier=Modifier.fillMaxWidth()){Text("复制原生仪表诊断")}
 }

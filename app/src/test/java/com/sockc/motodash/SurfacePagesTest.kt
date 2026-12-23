@@ -3,6 +3,15 @@ import org.junit.Assert.*
 import org.junit.Test
 class SurfacePagesTest{
     val r=ProbeRect(11,78,629,399)
+    @Test fun nativeTabsUseFullSafeArea(){
+        assertFalse(SurfacePageLayout.nativeTabsSupported(6,true))
+        assertTrue(SurfacePageLayout.nativeTabsSupported(7,true))
+        assertFalse(SurfacePageLayout.nativeTabsSupported(8,false))
+        assertEquals(r,SurfacePageLayout.content(r,140,true,true))
+        assertEquals(SurfacePageLayout.body(r,140),SurfacePageLayout.content(r,140,true,false))
+        assertEquals(r,SurfacePageLayout.content(r,140,false,true))
+        assertEquals(r,SurfacePageLayout.content(r,140,false,false))
+    }
     @Test fun tabsRespectSafeArea(){
         assertEquals(SurfacePage.DASH,SurfacePageLayout.tab(r,140,12f,80f))
         assertEquals(SurfacePage.RANGE,SurfacePageLayout.tab(r,140,180f,80f))

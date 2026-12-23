@@ -6,6 +6,9 @@ enum class SurfacePage(val label:String){ DASH("仪表"), RANGE("续航"), TRIP(
 
 /** Same tab geometry for native drawing and hit testing, relative to safe host pixels. */
 object SurfacePageLayout {
+    // NavigationTemplate as TabContents needs Car API 7; API 6 only allows non-surface templates.
+    fun nativeTabsSupported(hostApi:Int,enabled:Boolean)=enabled&&hostApi>=7
+    fun content(area:ProbeRect,dpi:Int,wide:Boolean,nativeTabs:Boolean)=if(wide&&!nativeTabs)body(area,dpi) else area
     fun headerHeight(area:ProbeRect,dpi:Int):Int =
         maxOf((area.height*.147f).toInt(),(44f*(dpi.takeIf{it>0}?:160)/160f).toInt()).coerceIn(1,(area.height*.23f).toInt().coerceAtLeast(1))
     fun body(area:ProbeRect,dpi:Int)=ProbeRect(area.left,area.top+headerHeight(area,dpi),area.right,area.bottom)

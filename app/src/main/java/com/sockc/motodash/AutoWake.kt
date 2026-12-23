@@ -33,7 +33,7 @@ object AutoWakePolicy {
         foregroundGrant&&(api<29||phoneVisible||backgroundGrant||promoted)
 }
 data class WakeDiagnostic(val source:String="—",val stage:String="等待打开车机/手机",val attempts:Int=0,val failures:Int=0,val failure:String="—",val gpsType:Boolean=false){
-    fun report()="MotoDash Auto Wake V0.14.0\nsource=$source stage=$stage attempts=$attempts failures=$failures\nlastFailure=$failure gpsForeground=$gpsType"
+    fun report()="MotoDash Auto Wake V0.14.1\nsource=$source stage=$stage attempts=$attempts failures=$failures\nlastFailure=$failure gpsForeground=$gpsType"
 }
 object AutoWake {
     val diagnostics=MutableStateFlow(WakeDiagnostic())
