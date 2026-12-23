@@ -17,7 +17,7 @@ import java.util.UUID
  * Independent, user-started vehicle GATT inspection.
  * No vehicle control, authentication, arbitrary characteristic reads/writes,
  * or vehicle protocol queries. Shadow-only candidate decoding. The only descriptor write is the standard CCCD
- * used to request notifications from one characteristic after explicit vehicle selection.
+ * used to request notifications from explicitly selected characteristics.
  */
 @SuppressLint("MissingPermission")
 class VehicleProbeService:Service(){
@@ -37,9 +37,11 @@ class VehicleProbeService:Service(){
     private var scanCallback:ScanCallback?=null
     private var foreground=false
     private var discovered=false
-    private var subscribed:BluetoothGattCharacteristic?=null
+    private val subscriptions=mutableMapOf<String,BluetoothGattCharacteristic>()
     private var pending:BluetoothGattCharacteristic?=null
     private var enabling=false
+    private var operation=0L
+    private fun event(message:String){state.update{it.copy(events=(it.events+"+${(now()-it.startedAt).coerceAtLeast(0)} ms $message").takeLast(64))}}
     private fun now()=SystemClock.elapsedRealtime()
     private fun allowed()=if(Build.VERSION.SDK_INT>=31){
         checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)==PackageManager.PERMISSION_GRANTED &&
@@ -70,7 +72,7 @@ class VehicleProbeService:Service(){
         val command=intent ?: run{stopSelf();return START_NOT_STICKY}
         val action=command.action
         if(action==null||action==STOP){stopSelf();return START_NOT_STICKY}
-        if(action==CLEAR){state.update{it.copy(frames=emptyList(),received=0,startedAt=now(),candidate=CandidateSpeedStats())};if(!foreground)stopSelf();return START_NOT_STICKY}
+        if(action==CLEAR){state.update{it.copy(frames=emptyList(),received=0,startedAt=now(),candidate=CandidateSpeedStats(),channels=emptyMap(),events=emptyList())};event("capture cleared; active subscriptions retained");if(!foreground)stopSelf();return START_NOT_STICKY}
         if(!allowed()){setStatus("缺少蓝牙权限");stopSelf();return START_NOT_STICKY}
         if(!ensureForeground())return START_NOT_STICKY
         when(action){
@@ -81,7 +83,7 @@ class VehicleProbeService:Service(){
                 if(device!=null)connect(device) else setStatus("请先扫描并选择自己的小牛车辆")
             }
             SUBSCRIBE -> command.getStringExtra("characteristic")?.let{select(it,true)}
-            UNSUBSCRIBE -> subscribed?.let{select(key(it),false)}
+            UNSUBSCRIBE -> command.getStringExtra("characteristic")?.let{select(it,false)}
         }
         return START_NOT_STICKY
     }
@@ -90,12 +92,12 @@ class VehicleProbeService:Service(){
         if(old!=null)runCatching{adapter.bluetoothLeScanner?.stopScan(old)}
     }
     private fun closeLink(){
-        val old=gatt;gatt=null;discovered=false;subscribed=null;pending=null
+        val old=gatt;gatt=null;discovered=false;subscriptions.clear();pending=null;operation++
         runCatching{old?.disconnect();old?.close()}
-        state.update{it.copy(connected=false,discovering=false,subscribed=null,pending=false,candidate=it.candidate.clearLive())}
+        state.update{it.copy(connected=false,discovering=false,subscriptions=emptySet(),pending=false,candidate=it.candidate.clearLive())}
     }
     private fun fail(status:String){
-        stopScan();closeLink();setStatus(status)
+        event(status);stopScan();closeLink();setStatus(status)
     }
     private fun scan(){
         stopScan();closeLink()
@@ -119,7 +121,8 @@ class VehicleProbeService:Service(){
     }
     private fun connect(d:VehicleDevice){
         stopScan();closeLink()
-        state.update{it.copy(status="小牛连接中…",selectedAddress=d.address,selectedName=d.name,connected=false,discovering=true,characteristics=emptyList(),frames=emptyList(),received=0,startedAt=now(),candidate=CandidateSpeedStats())}
+        state.update{it.copy(status="小牛连接中…",selectedAddress=d.address,selectedName=d.name,connected=false,discovering=true,characteristics=emptyList(),frames=emptyList(),received=0,startedAt=now(),candidate=CandidateSpeedStats(),events=emptyList(),channels=emptyMap())}
+        event("connectGatt LE")
         val link=try{adapter.getRemoteDevice(d.address).connectGatt(this,false,callback,BluetoothDevice.TRANSPORT_LE)}
         catch(e:Exception){fail("小牛连接失败");return}
         if(link==null){fail("小牛连接失败");return}
@@ -132,27 +135,36 @@ class VehicleProbeService:Service(){
         val g=gatt?:return
         if(!discovered||pending!=null)return
         val c=all(g).firstOrNull{key(it)==id}?:return
-        if(enable&&subscribed!=null){setStatus("请先停止当前监听");return}
-        if(!enable&&subscribed!==c)return
+        if(enable&&id in subscriptions)return
+        if(!enable&&id !in subscriptions)return
+        // Only the two known proprietary channels may coexist; other probes remain single-channel.
+        if(enable&&!VehicleDiagnostics.canSubscribe(id,subscriptions.keys)){setStatus("请先停止其他监听");return}
         val descriptor=c.getDescriptor(CCCD)?:return
         val notify=c.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY!=0
         val indicate=c.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE!=0
         if(!notify&&!indicate)return
-        if(enable&&!g.setCharacteristicNotification(c,true)){setStatus("本地通知注册失败");return}
-        pending=c;enabling=enable
+        event("CCCD ${if(enable) "enable" else "disable"} $id")
+        if(enable){
+            val registered=runCatching{g.setCharacteristicNotification(c,true)}.getOrDefault(false)
+            event("local notification $registered $id")
+            if(!registered){setStatus("本地通知注册失败");return}
+        }
+        pending=c;enabling=enable;val op=++operation
         state.update{it.copy(pending=true,status=if(enable)"正在订阅通知…" else "正在取消订阅…")}
         val value=if(!enable)BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE
                   else if(notify)BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE else BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
-        val ok=try{
-            if(Build.VERSION.SDK_INT>=33)g.writeDescriptor(descriptor,value)==BluetoothStatusCodes.SUCCESS
-            else {descriptor.value=value;g.writeDescriptor(descriptor)}
-        }catch(e:Exception){false}
-        if(!ok){fail("小牛通知订阅失败，已断开");return}
-        handler.postDelayed({if(gatt===g&&pending===c)fail("小牛通知订阅超时，已断开")},9000)
+        val result=try{
+            if(Build.VERSION.SDK_INT>=33)g.writeDescriptor(descriptor,value)
+            else {descriptor.value=value;if(g.writeDescriptor(descriptor)) 0 else -1}
+        }catch(e:Exception){-2}
+        event("CCCD start=$result $id")
+        if(result!=0){fail("小牛通知订阅失败，已断开");return}
+        handler.postDelayed({if(gatt===g&&pending===c&&operation==op)fail("小牛通知订阅超时，已断开")},9000)
     }
     private val callback=object:BluetoothGattCallback(){
         override fun onConnectionStateChange(g:BluetoothGatt,status:Int,newState:Int){handler.post{
             if(gatt!==g)return@post
+            event("connection status=$status state=$newState")
             if(status!=BluetoothGatt.GATT_SUCCESS||newState==BluetoothProfile.STATE_DISCONNECTED){fail("小牛蓝牙断开（不自动重连）");return@post}
             if(newState==BluetoothProfile.STATE_CONNECTED){
                 state.update{it.copy(status="发现小牛 GATT 服务…",connected=true,discovering=true)}
@@ -169,29 +181,35 @@ class VehicleProbeService:Service(){
                 c.properties and BluetoothGattCharacteristic.PROPERTY_READ!=0)}
             discovered=true
             state.update{it.copy(status="小牛已连接 · 尚未验证车速",connected=true,discovering=false,characteristics=rows)}
-            val target=rows.singleOrNull{NiuSpeedCandidate.matches(it.service,it.uuid)&&it.notify}
-            if(target!=null)select(target.key,true)
+            event("services discovered=${rows.size}; manual subscription")
         }}
         override fun onDescriptorWrite(g:BluetoothGatt,d:BluetoothGattDescriptor,status:Int){handler.post{
             val c=pending
             if(gatt!==g||c==null||d.uuid!=CCCD||key(d.characteristic)!=key(c))return@post
+            event("CCCD callback=$status ${key(c)}")
             if(status!=BluetoothGatt.GATT_SUCCESS){fail("小牛通知订阅失败 "+status);return@post}
             val enabled=enabling;pending=null
-            if(enabled)subscribed=c else {runCatching{g.setCharacteristicNotification(c,false)};subscribed=null}
-            state.update{it.copy(pending=false,subscribed=if(enabled)key(c) else null,status=if(enabled)"被动监听中 · 不发送车辆命令" else "已停止监听",candidate=it.candidate.clearLive())}
+            if(enabled)subscriptions[key(c)]=c else {runCatching{g.setCharacteristicNotification(c,false)};subscriptions.remove(key(c))}
+            state.update{it.copy(pending=false,subscriptions=subscriptions.keys.toSet(),status=if(subscriptions.isNotEmpty())"被动监听中 · 不发送车辆命令" else "已停止监听",candidate=if(NiuSpeedCandidate.matches(c.service.uuid.toString(),c.uuid.toString()))it.candidate.clearLive() else it.candidate)}
         }}
-        override fun onCharacteristicChanged(g:BluetoothGatt,c:BluetoothGattCharacteristic,value:ByteArray){receive(g,c,value.copyOf())}
+        override fun onCharacteristicChanged(g:BluetoothGatt,c:BluetoothGattCharacteristic,value:ByteArray){receive(g,c,value.copyOf(),true,now())}
         @Deprecated("legacy Android callback")
-        override fun onCharacteristicChanged(g:BluetoothGatt,c:BluetoothGattCharacteristic){if(Build.VERSION.SDK_INT<33)receive(g,c,c.value?.copyOf()?:return)}
+        override fun onCharacteristicChanged(g:BluetoothGatt,c:BluetoothGattCharacteristic){receive(g,c,if(Build.VERSION.SDK_INT<33)c.value?.copyOf() else null,false,now())}
     }
-    private fun receive(g:BluetoothGatt,c:BluetoothGattCharacteristic,value:ByteArray){handler.post{
-        if(gatt!==g||subscribed?.let{key(it)}!=key(c))return@post
-        val t=now();val dash=MonitorService.data.value
-        val gps=dash.speed?.takeIf{dash.speedSource==SpeedSource.GPS&&LiveHistory.fresh(t,dash.gpsAt)}
+    private fun receive(g:BluetoothGatt,c:BluetoothGattCharacteristic,value:ByteArray?,modern:Boolean,t:Long){handler.post{
+        if(gatt!==g)return@post
+        val id=key(c)
+        val accepted=value!=null&&id in subscriptions
+        state.update{val stats=it.channels[id]?:VehicleRxStats();it.copy(channels=it.channels+(id to stats.step(modern,accepted,t-it.startedAt)))}
+        // On API 33+ the legacy callback may duplicate the modern callback: count but do not decode it.
+        if(!accepted||value==null)return@post
+        val dash=MonitorService.data.value
+        val gps=dash.speed?.takeIf{dash.speedSource==SpeedSource.GPS&&LiveHistory.fresh(t,dash.gpsAt)&&t>=dash.gpsAt}
         val gpsAge=(t-dash.gpsAt).takeIf{gps!=null&&it>=0}
+        val battery=dash.battery?.takeIf{LiveHistory.fresh(t,dash.batteryAt)&&t>=dash.batteryAt}
         val result=NiuSpeedCandidate.decode(c.service.uuid.toString(),c.uuid.toString(),value)
         state.update{s->
-            val frame=VehicleDiagnostics.frame(t-s.startedAt,c.uuid.toString(),value,gps,result.kmh,gpsAge)
+            val frame=VehicleDiagnostics.frame(t-s.startedAt,c.uuid.toString(),value,gps,result.kmh,gpsAge).copy(bmsVoltage=battery?.voltage,bmsCurrent=battery?.current,bmsPower=battery?.power,bmsAgeMs=battery?.let{t-dash.batteryAt})
             s.copy(frames=VehicleDiagnostics.append(s.frames,frame),received=s.received+1,candidate=s.candidate.step(result,t,gps,gpsAge))
         }
     }}

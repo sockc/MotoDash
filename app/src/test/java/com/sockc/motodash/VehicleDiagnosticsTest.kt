@@ -2,6 +2,31 @@ package com.sockc.motodash
 import org.junit.Assert.*
 import org.junit.Test
 class VehicleDiagnosticsTest {
+    @Test fun manualDualChannelPolicy() {
+        val a=NiuSpeedCandidate.SERVICE+"/1/"+NiuSpeedCandidate.CHARACTERISTIC+"/2"
+        val b="61751276-fdd6-11ed-be56-0242ac120002/3/7ee484ea-fbc4-11ed-be56-0242ac120002/4"
+        val hid="1812/1/2a4d/2"
+        assertTrue(VehicleDiagnostics.canSubscribe(a,emptySet()))
+        assertTrue(VehicleDiagnostics.canSubscribe(b,setOf(a)))
+        assertTrue(VehicleDiagnostics.canSubscribe(a,setOf(b)))
+        assertFalse(VehicleDiagnostics.canSubscribe(hid,setOf(a)))
+        assertFalse(VehicleDiagnostics.canSubscribe(a,setOf(hid)))
+        assertFalse(VehicleDiagnostics.canSubscribe(hid,setOf(a,b)))
+        assertFalse(VehicleDiagnostics.canSubscribe(a,setOf(a)))
+    }
+    @Test fun callbackCountsAndReport() {
+        val x=VehicleRxStats().step(true,false,1).step(false,false,2).step(true,true,3)
+        assertEquals(2L,x.modern)
+        assertEquals(1L,x.legacy)
+        assertEquals(1L,x.accepted)
+        assertEquals(1L,x.firstMs!!)
+        assertEquals(3L,x.lastMs!!)
+        val f=VehicleDiagnostics.frame(3,"test",byteArrayOf(1),null).copy(bmsPower=123,bmsAgeMs=20)
+        val r=VehicleDiagnostics.report(VehicleState(subscriptions=setOf("test"),channels=mapOf("test" to x),frames=listOf(f)))
+        assertTrue(r.contains("Subscribed: test"))
+        assertTrue(r.contains("modern=2 legacy=1 accepted=1"))
+        assertTrue(r.contains("bmsW=123 bmsAge=20"))
+    }
     @Test fun candidateNames() {
         assertTrue(VehicleDiagnostics.candidate("NIU Link"))
         assertTrue(VehicleDiagnostics.candidate("niu"))

@@ -397,7 +397,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     LaunchedEffect(Unit){while(true){now=SystemClock.elapsedRealtime();delay(300)}}
     val d by MonitorService.data.collectAsState()
     val ss=v.candidate
-    val live=ss.fresh(now).takeIf{v.connected&&v.subscribed!=null}
+    val live=ss.fresh(now).takeIf{v.connected&&v.subscriptions.isNotEmpty()}
     val gps=d.speed?.takeIf{d.speedSource==SpeedSource.GPS&&LiveHistory.fresh(now,d.gpsAt)}
     Card(colors=CardDefaults.cardColors(containerColor=panel)){
         Column(Modifier.fillMaxWidth().padding(12.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
@@ -409,7 +409,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
             Text("有效 "+ss.valid+" · 归零 "+ss.zero+" · 校验拒绝 "+ss.rejected+" · 其他 "+ss.other,fontSize=12.sp)
             Text("对比 "+ss.pairs+" 帧 · 平均绝对差 "+fmt(ss.mae,2)+" km/h",fontSize=12.sp)
             Text("平均通知间隔 "+fmt(ss.meanInterval,0)+" ms · GPS 样本年龄 "+(ss.latestReferenceAge?.toString()?:"—")+" ms",fontSize=12.sp)
-            Text("选车后自动监听 8ec94e31；请在停车后查看本页和导出报告。候选值不写入车速来源、里程或续航。",fontSize=11.sp,color=muted)
+            Text("选车后手动监听 8ec94e31，可同时开启 7ee484ea；请在停车后查看本页和导出报告。候选值不写入车速来源、里程或续航。",fontSize=11.sp,color=muted)
         }
     }
 }
@@ -438,9 +438,10 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
                     Text(c.uuid,fontSize=11.sp,fontWeight=FontWeight.Medium)
                     Text("服务 "+c.service,fontSize=10.sp,color=muted)
                     Text(c.label,fontSize=11.sp,color=muted)
+                    v.channels[c.key]?.let{rx->Text("系统回调 新 ${rx.modern} / 旧 ${rx.legacy} · 保留 ${rx.accepted}",fontSize=11.sp,color=muted)}
                     if(v.connected&&(c.notify||c.indicate)){
-                        if(v.subscribed==c.key)OutlinedButton(onClick={action(VehicleProbeService.UNSUBSCRIBE,null)},enabled=!v.pending){Text("停止监听")}
-                        else OutlinedButton(onClick={action(VehicleProbeService.SUBSCRIBE,c.key)},enabled=v.subscribed==null&&!v.pending){Text("被动监听")}
+                        if(c.key in v.subscriptions)OutlinedButton(onClick={action(VehicleProbeService.UNSUBSCRIBE,c.key)},enabled=!v.pending){Text("停止监听")}
+                        else OutlinedButton(onClick={action(VehicleProbeService.SUBSCRIBE,c.key)},enabled=VehicleDiagnostics.canSubscribe(c.key,v.subscriptions)&&!v.pending){Text("被动监听")}
                     }
                 }
             }
