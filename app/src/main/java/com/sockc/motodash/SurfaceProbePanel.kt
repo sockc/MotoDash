@@ -74,10 +74,10 @@ private object AaMode{
         Column(Modifier.weight(1f)){Text("车机原生顶部标签");Text("Car API 7+ 实验功能；关闭恢复兼容布局，断开重连后生效",fontSize=12.sp)}
         Switch(nativeTabs,{nativeTabs=it;prefs.edit().putBoolean("aa_native_tabs",it).apply()})
     }
-    Text("全屏：点顶部标签或左右滑动。分屏保持主仪表。详细数据建议停车核对。",fontSize=12.sp)
-    Text("原生车机诊断 · V0.14.1",fontWeight=FontWeight.Bold)
+    Text("全屏：点顶部标签或左右滑动。分屏显示主仪表及空间允许的本次行程数据；顶部额外可见区域由车机决定。",fontSize=12.sp)
+    Text("原生车机诊断 · V0.14.2",fontWeight=FontWeight.Bold)
     Text(diag.report(),fontSize=12.sp)
     OutlinedButton(onClick={
-        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("MotoDash Surface V0.14.1",diag.report()))
+        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("MotoDash Surface V0.14.2",diag.report()))
     },modifier=Modifier.fillMaxWidth()){Text("复制原生仪表诊断")}
 }

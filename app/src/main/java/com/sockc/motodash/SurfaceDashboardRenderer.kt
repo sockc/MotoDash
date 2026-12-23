@@ -4,6 +4,8 @@ import android.graphics.Canvas
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.LinearGradient
+import android.graphics.Shader
 import android.graphics.RectF
 import android.graphics.Typeface
 import java.util.Locale
@@ -22,19 +24,29 @@ class SurfaceDashboardRenderer{
     private val dark=Palette(rgb(9,17,26),rgb(18,30,42),Color.WHITE,rgb(173,190,204),rgb(43,60,74),rgb(66,227,176),rgb(105,181,255),rgb(255,208,113))
     private val light=Palette(rgb(232,239,244),Color.WHITE,rgb(19,37,52),rgb(67,88,106),rgb(195,210,220),rgb(0,120,88),rgb(7,93,168),rgb(153,85,0))
     private fun fmt(n:Double?,digits:Int=0)=n?.takeIf{it.isFinite()}?.let{String.format(Locale.ROOT,"%.${digits}f",it)}?:"—"
-    fun draw(c:Canvas,r:ProbeRect,wide:Boolean,frame:SurfaceFrame,day:Boolean,options:SurfaceOptions=SurfaceOptions(),wallpaper:Bitmap?=null,page:SurfacePage=SurfacePage.DASH,dpi:Int=160,pagesEnabled:Boolean=false,nativeTabs:Boolean=false){
+    fun draw(c:Canvas,r:ProbeRect,wide:Boolean,frame:SurfaceFrame,day:Boolean,options:SurfaceOptions=SurfaceOptions(),wallpaper:Bitmap?=null,page:SurfacePage=SurfacePage.DASH,dpi:Int=160,pagesEnabled:Boolean=false,nativeTabs:Boolean=false,topBand:ProbeRect?=null){
         val v=frame.snapshot;val p=if(day)light else dark
-        c.drawColor(p.bg);c.save();c.clipRect(r.left,r.top,r.right,r.bottom)
+        // Paint a continuous background across the host surface; all actual
+        // telemetry remains clipped to the explicitly visible rectangles.
+        c.drawColor(p.bg)
+        if(wallpaper!=null&&!wallpaper.isRecycled){
+            val cw=c.width.toFloat();val ch=c.height.toFloat()
+            val scale=maxOf(cw/wallpaper.width,ch/wallpaper.height)
+            val iw=wallpaper.width*scale;val ih=wallpaper.height*scale
+            val l=((r.left+r.right-iw)/2).coerceIn(minOf(0f,cw-iw),0f)
+            paint.style=Paint.Style.FILL;paint.alpha=options.brightness*255/100;paint.isFilterBitmap=true
+            c.drawBitmap(wallpaper,null,RectF(l,(ch-ih)/2,l+iw,(ch+ih)/2),paint)
+            paint.alpha=255
+        }else{
+            paint.style=Paint.Style.FILL;paint.color=Color.WHITE
+            paint.shader=LinearGradient(0f,0f,0f,c.height.toFloat().coerceAtLeast(1f),p.bg,p.line,Shader.TileMode.CLAMP)
+            c.drawRect(0f,0f,c.width.toFloat(),c.height.toFloat(),paint)
+            paint.shader=null
+        }
+        c.save()
         try{
             val w=r.width.toFloat();val fullH=r.height.toFloat();val x=r.left.toFloat();val fullY=r.top.toFloat()
-            val margin=min(w*.021f,fullH*.025f)
-            if(wallpaper!=null&&!wallpaper.isRecycled){
-                val scale=maxOf(w/wallpaper.width,fullH/wallpaper.height)
-                val iw=wallpaper.width*scale;val ih=wallpaper.height*scale
-                paint.style=Paint.Style.FILL;paint.alpha=options.brightness*255/100;paint.isFilterBitmap=true
-                c.drawBitmap(wallpaper,null,RectF(x+(w-iw)/2,fullY+(fullH-ih)/2,x+(w+iw)/2,fullY+(fullH+ih)/2),paint)
-                paint.alpha=255
-            }
+            val margin=min(w*.016f,fullH*.016f)
             fun text(t:String,cx:Float,baseline:Float,size:Float,maxW:Float,color:Int,bold:Boolean=false){
                 paint.style=Paint.Style.FILL;paint.typeface=if(bold)medium else regular
                 paint.textAlign=Paint.Align.CENTER;paint.color=color;paint.textSize=size.coerceAtLeast(1f)
@@ -48,8 +60,30 @@ class SurfaceDashboardRenderer{
                 val radius=min(right-left,bottom-top)*.12f
                 c.drawRoundRect(left,top,right,bottom,radius,radius,paint);paint.alpha=255
             }
-            val body=SurfacePageLayout.content(r,dpi,wide,nativeTabs)
-            val h=body.height.toFloat();val y=body.top.toFloat()
+            val validTop=topBand?.takeIf{it.usable&&it.bottom<=r.top&&it.left>=r.left&&it.right<=r.right}
+            val tripMetrics=listOf(SurfaceMetric.TRIP_DISTANCE,SurfaceMetric.TRIP_AH,SurfaceMetric.TRIP_EFF)
+            fun tripRow(area:ProbeRect,metrics:List<SurfaceMetric>){
+                if(!area.usable)return
+                val ww=area.width.toFloat();val hh=area.height.toFloat();val gap=min(ww*.016f,hh*.10f)
+                val cell=(ww-gap*(metrics.size+1))/metrics.size
+                metrics.forEachIndexed{i,m->
+                    val l=area.left+gap+i*(cell+gap)
+                    panel(l,area.top+gap,l+cell,area.bottom-gap)
+                    val cx=l+cell/2
+                    text(m.label,cx,area.top+hh*.36f,min(hh*.26f,cell*.16f),cell*.92f,p.muted)
+                    text(m.value(v),cx,area.top+hh*.78f,min(hh*.35f,cell*.23f),cell*.94f,p.ink,true)
+                }
+            }
+            // Extra region is optional and contains only noncritical read-only trip metrics.
+            if(validTop!=null){
+                c.save()
+                c.clipRect(validTop.left,validTop.top,validTop.right,validTop.bottom)
+                tripRow(validTop,if(wide)listOf(SurfaceMetric.TRIP_KWH,SurfaceMetric.AVERAGE,SurfaceMetric.TRIP_REGEN) else tripMetrics)
+                c.restore()
+            }
+            c.clipRect(r.left,r.top,r.right,r.bottom)
+            val base=SurfacePageLayout.content(r,dpi,wide,nativeTabs)
+
             if(wide){
                 if(!nativeTabs){
                 val hh=SurfacePageLayout.headerHeight(r,dpi).toFloat()
@@ -62,17 +96,37 @@ class SurfaceDashboardRenderer{
                 }
                 }
                 if(page!=SurfacePage.DASH&&pagesEnabled){
-                    drawDetail(c,body,page,v,p,::text,::panel)
+                    drawDetail(c,base,page,v,p,::text,::panel)
                     return
                 }
             }
-            val leftWidth=if(wide)w*.57f else w
-            val statLabel=min(h*.044f,leftWidth*.041f)
-            val state=when(v.state){"online"->"BMS 已连接";"protection"->"BMS 保护 · 停车核对";"warning"->"电池提醒 · 停车核对";else->v.wakeStatus?:"等待有效数据"}
+            val state=when(v.state){"online"->"BMS 已连接";"protection"->"BMS 保护 · 停车核对";"warning"->"电池提醒 · 停车核对";else->v.wakeStatus?:"等待 BMS"}
             val statusColor=if(v.state=="online")p.green else if(v.state=="protection") { if(day)rgb(174,24,32) else rgb(255,118,124) } else if(v.state=="warning")p.amber else p.muted
-            // No decorative header: use the host safe area's top edge.
+            val sh=SurfaceProbeLayout.statusHeight(base.height,dpi).coerceAtMost((base.height-1).coerceAtLeast(0))
+            val headerB=base.top+sh
+            if(sh>0){
+                panel(x+margin,base.top.toFloat(),x+w-margin,headerB.toFloat())
+                val baseline=base.top+sh*.72f
+                val source=v.speedSource?.label?:"等待定位"
+                val info=source+" · "+SurfaceMetric.TEMP.value(v)
+                // Wide: align connection info to the right, immediately below the battery tab.
+                // Compact: leading BMS status makes it easy to scan beside the instruments.
+                if(wide){
+                    text(info,x+w*.30f,baseline,min(sh*.56f,w*.043f),w*.56f,p.muted,true)
+                    text(state,x+w*.80f,baseline,min(sh*.61f,w*.045f),w*.37f,statusColor,true)
+                }else{
+                    text(state,x+w*.27f,baseline,min(sh*.61f,w*.045f),w*.49f,statusColor,true)
+                    text(info,x+w*.77f,baseline,min(sh*.56f,w*.043f),w*.42f,p.muted,true)
+                }
+            }
+            val body=ProbeRect(base.left,headerB,base.right,base.bottom)
+            val h=body.height.toFloat();val y=body.top.toFloat()
+            val leftWidth=if(wide)w*.57f else w
+            val statLabel=min(h*.048f,leftWidth*.041f)
+            val compactTrip=!wide&&SurfaceProbeLayout.showCompactTrip(body.width,body.height,dpi,validTop!=null)
             val gaugeTop=y+margin
-            val gaugeBottom=y+h*(if(wide).62f else .55f)
+            val wideTrip=wide&&validTop==null&&h/(if(dpi>0)dpi/160f else 1f)>=240
+            val gaugeBottom=y+h*(if(wide){if(wideTrip).64f else .71f} else if(compactTrip).53f else .65f)
             val cellW=(leftWidth-3*margin)/2
             val speedColor=SurfaceGaugeColors.speed(frame.speedArc,day)
             val powerColor=SurfaceGaugeColors.power(frame.powerArc,day)
@@ -80,8 +134,8 @@ class SurfaceDashboardRenderer{
                 val l=x+margin+index*(cellW+margin);val rr=l+cellW
                 panel(l,gaugeTop,rr,gaugeBottom)
                 val cx=(l+rr)/2
-                val rad=min(cellW*.43f,(gaugeBottom-gaugeTop)*.43f)
-                val cy=gaugeTop+rad*1.22f
+                val rad=min(cellW*.43f,(gaugeBottom-gaugeTop)*.40f)
+                val cy=gaugeTop+rad*1.15f
                 val oval=RectF(cx-rad,cy-rad,cx+rad,cy+rad)
                 paint.style=Paint.Style.STROKE;paint.strokeCap=Paint.Cap.ROUND;paint.strokeWidth=(rad*.13f).coerceAtLeast(2f);paint.color=p.line
                 c.drawArc(oval,135f,270f,false,paint)
@@ -106,7 +160,7 @@ class SurfaceDashboardRenderer{
             }
             dial(0,fmt(v.speed),"km/h",(v.speedSource?.label?:"定位")+" 时速",frame.speedArc,options.speedLimit.toDouble(),speedColor)
             dial(1,fmt(v.power,2),"kW",if(v.power==null)"电池功率" else if(v.power<0)"充入功率" else "放电功率",frame.powerArc,options.powerLimit.toDouble(),powerColor)
-            val statTop=gaugeBottom+margin;val statBottom=y+h*(if(wide).87f else .76f)
+            val statTop=gaugeBottom+margin;val statBottom=y+h*(if(wide){if(wideTrip).82f else .985f} else if(compactTrip).70f else .83f)
             val statW=(leftWidth-4*margin)/3
             val stats=options.compact.map{it.label to it.value(v)}
             stats.forEachIndexed{i,pair->
@@ -117,7 +171,9 @@ class SurfaceDashboardRenderer{
             }
             // Capacity and battery bar use only fresh BMS SOC and Ah; no inferred capacity.
             if(!wide){
-                val top=statBottom+margin;val bottom=y+h*.92f
+                val tripBottom=y+h*.855f
+                if(compactTrip)tripRow(ProbeRect(r.left,(statBottom+margin*.25f).toInt(),r.right,tripBottom.toInt()),tripMetrics)
+                val top=(if(compactTrip)tripBottom else statBottom)+margin;val bottom=y+h*.99f
                 panel(x+margin,top,x+leftWidth-margin,bottom)
                 val capacity=if(v.remaining!=null&&v.capacity!=null)fmt(v.remaining,1)+" / "+fmt(v.capacity,1)+" Ah" else "—"
                 text("剩余容量  "+capacity,x+leftWidth/2,top+(bottom-top)*.48f,min(h*.048f,leftWidth*.052f),leftWidth-4*margin,p.ink,true)
@@ -126,12 +182,12 @@ class SurfaceDashboardRenderer{
                 panel(barL,barTop,barR,barBottom,p.line)
                 v.soc?.coerceIn(0,100)?.takeIf{it>0}?.let{panel(barL,barTop,barL+(barR-barL)*it/100f,barBottom,p.green)}
             }
-            text(state+if(v.speedSource!=null)" · "+v.speedSource.label else " · 等待定位",x+leftWidth/2,y+h*.975f,min(h*.043f,leftWidth*.043f),leftWidth*.93f,statusColor)
             if(wide){
+                if(wideTrip)tripRow(ProbeRect(r.left,(statBottom+margin*.25f).toInt(),(x+leftWidth).toInt(),body.bottom),listOf(SurfaceMetric.TRIP_KWH,SurfaceMetric.AVERAGE,SurfaceMetric.TRIP_REGEN))
                 val rw=w-leftWidth
                 val detailW=(rw-3*margin)/2
                 val detailTop=y+margin
-                val rowH=(h*.92f-margin-3*margin)/4
+                val rowH=(h*.985f-margin-3*margin)/4
                 val data=options.wide.map{it.label to it.value(v)}
                 data.forEachIndexed{i,pair->
                     val l=x+leftWidth+margin+(i%2)*(detailW+margin)
@@ -141,7 +197,6 @@ class SurfaceDashboardRenderer{
                     text(pair.first,cx,top+rowH*.33f,min(h*.045f,detailW*.15f),detailW*.92f,p.muted)
                     text(pair.second,cx,top+rowH*.78f,min(h*.075f,detailW*.24f),detailW*.92f,p.ink,true)
                 }
-                text(if(pagesEnabled)"左右滑动 · 切换页面" else "全屏可切换页面",x+leftWidth+rw/2,y+h*.975f,min(h*.043f,rw*.052f),rw*.9f,p.muted)
             }
         }finally{c.restore()}
     }

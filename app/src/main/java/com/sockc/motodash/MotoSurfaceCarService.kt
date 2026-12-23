@@ -42,11 +42,11 @@ class MotoSurfaceCarService:CarAppService(){
     }
 }
 data class SurfaceProbeDiagnostic(
-    val stage:String="未打开 V0.14.1",val width:Int=0,val height:Int=0,val dpi:Int=0,
+    val stage:String="未打开 V0.14.2",val width:Int=0,val height:Int=0,val dpi:Int=0,
     val visible:String="—",val stable:String="—",val area:String="—",val layout:String="—",
-    val frames:Long=0,val errors:Int=0,val page:String="仪表",val switches:Int=0,val scrolls:Int=0,val flings:Int=0,val taps:Int=0,val enabled:Boolean=false,val hostApi:Int=0,val navigation:String="—"
+    val frames:Long=0,val errors:Int=0,val page:String="仪表",val switches:Int=0,val scrolls:Int=0,val flings:Int=0,val taps:Int=0,val enabled:Boolean=false,val hostApi:Int=0,val navigation:String="—",val topBand:String="—"
 ){
-    fun report()="MotoDash Android Auto Surface V0.14.1\nstage=$stage surface=${width}x$height dpi=$dpi\nvisible=$visible stable=$stable\narea=$area layout=$layout frames=$frames errors=$errors\npage=$page switches=$switches scrolls=$scrolls flings=$flings taps=$taps enabled=$enabled\nhostApi=$hostApi navigation=$navigation"
+    fun report()="MotoDash Android Auto Surface V0.14.2\nstage=$stage surface=${width}x$height dpi=$dpi\nvisible=$visible stable=$stable\narea=$area layout=$layout frames=$frames errors=$errors\npage=$page switches=$switches scrolls=$scrolls flings=$flings taps=$taps enabled=$enabled\nhostApi=$hostApi navigation=$navigation\ntopBand=$topBand"
 }
 object SurfaceProbeDiagnostics{
     val state=MutableStateFlow(SurfaceProbeDiagnostic())
@@ -109,7 +109,7 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
         val layout=SurfaceProbeLayout.calculate(width,height,dpi,visible,stable)
         SurfaceProbeDiagnostics.state.value=SurfaceProbeDiagnostic(stage,width,height,dpi,
             visible?.toString()?:"—",stable?.toString()?:"—",layout?.bounds?.toString()?:"—",
-            layout?.let{if(it.wide)"wide" else "compact"}?:"—",frames,errors,pages.page.label,pages.switches,scrolls,flings,taps,pageEnabled,hostApi,if(nativeTabs)"native-tabs" else "surface-tabs")
+            layout?.let{if(it.wide)"wide" else "compact"}?:"—",frames,errors,pages.page.label,pages.switches,scrolls,flings,taps,pageEnabled,hostApi,if(nativeTabs)"native-tabs" else "surface-tabs",layout?.topBand?.toString()?:"—")
     }
     private fun clearSurface(resetPage:Boolean=true){
         runCatching{surface?.release()}
@@ -163,19 +163,18 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
             override fun onStop(owner:LifecycleOwner){
                 AutoWake.carClosed(wakeToken)
                 runCatching{carContext.getCarService(AppManager::class.java).setSurfaceCallback(null)}
-                handler.post{running=false;handler.removeCallbacks(draw);clearSurface();publish("已离开 V0.14.1")}
+                handler.post{running=false;handler.removeCallbacks(draw);clearSurface();publish("已离开 V0.14.2")}
             }
             override fun onDestroy(owner:LifecycleOwner){
                 AutoWake.carClosed(wakeToken)
-                handler.post{running=false;handler.removeCallbacks(draw);clearSurface();publish("V0.14.1 已关闭");worker.quitSafely()}
+                handler.post{running=false;handler.removeCallbacks(draw);clearSurface();publish("V0.14.2 已关闭");worker.quitSafely()}
             }
         })
     }
     private fun icon(res:Int)=CarIcon.Builder(IconCompat.createWithResource(carContext,res)).build()
     private fun navigationTemplate():NavigationTemplate{
-        // NavigationTemplate requires a non-empty action strip. Native tabs hide
-        // this embedded strip; fallback keeps a useful status action, never exit/next.
-        val status=Action.Builder().setIcon(icon(R.drawable.aa_status)).setTitle("连接状态")
+        // Required non-empty action strip: keep a compact icon only. Host owns placement.
+        val status=Action.Builder().setIcon(icon(R.drawable.aa_status))
             .setOnClickListener{CarToast.makeText(carContext,MonitorService.data.value.status,CarToast.LENGTH_SHORT).show()}.build()
         val nav=NavigationTemplate.Builder().setActionStrip(ActionStrip.Builder().addAction(status).build())
         if(hostApi>=2){
@@ -242,7 +241,7 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
                     pageEnabled=pages.available(layout.wide)
                     pages.enforce(pageEnabled)
                     syncNativeTab()
-                    renderer.draw(canvas,safe,layout.wide,it,day,options,wallpaper,pages.page,dpi,pageEnabled,nativeTabs)
+                    renderer.draw(canvas,safe,layout.wide,it,day,options,wallpaper,pages.page,dpi,pageEnabled,nativeTabs,layout.topBand?.intersect(ProbeRect(0,0,canvas.width,canvas.height))?.takeIf{it.usable})
                     painted=true
                 }
             }
