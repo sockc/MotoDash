@@ -7,6 +7,8 @@ permissions:
   contents: read
 jobs:
   build:
+    outputs:
+      signed: ${{ steps.signed.outputs.signed }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -55,6 +57,7 @@ jobs:
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk" > dist/signature.txt
           actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' dist/signature.txt | tr '[:upper:]' '[:lower:]')
           [[ "$actual" == "$EXPECTED" ]]
+          [[ "$actual" == "28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33" ]]
           cp "$apk" dist/MotoDash-v0.1.0.apk
           (cd dist && sha256sum MotoDash-v0.1.0.apk > SHA256SUMS)
           echo "signed=true" >> "$GITHUB_OUTPUT"
@@ -64,3 +67,31 @@ jobs:
           name: MotoDash-v0.1.0-fixed-signed
           path: dist/
           if-no-files-found: error
+  publish-v0-1-0:
+    needs: build
+    if: needs.build.outputs.signed == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: motodash-release-v0.1.0
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: MotoDash-v0.1.0-fixed-signed
+          path: dist/
+      - name: Verify and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum --check SHA256SUMS)
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33' dist/signature.txt
+          if gh release view v0.1.0 --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "Release already exists; will not overwrite."
+            exit 0
+          fi
+          gh release create v0.1.0 dist/MotoDash-v0.1.0.apk dist/SHA256SUMS dist/signature.txt --repo "$GH_REPO" --target "$GITHUB_SHA" --title "MotoDash V0.1.0" --notes "固定签名首版：ANT 新版 BLE 只读监控、GPS 测速、实时电池仪表。编译及单元测试通过，尚需真机验证；小牛原车车速和 Android Auto 暂未接入。"
