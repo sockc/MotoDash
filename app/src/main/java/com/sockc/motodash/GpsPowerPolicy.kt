@@ -1,0 +1,49 @@
+package com.sockc.motodash
+
+enum class GpsMode(val label:String){
+    SMART("智能省电"), AA_ONLY("仅车机"), CONTINUOUS("持续定位"), BATTERY_ONLY("仅电池");
+    companion object{fun parse(value:String?)=entries.firstOrNull{it.name==value}?:SMART}
+}
+data class GpsDemand(val enabled:Boolean,val reason:String)
+
+/** Monotonic time, no location requests or ride-data writes. Battery load is only a wake hint, not speed. */
+class GpsPowerPolicy {
+    companion object {
+        const val IDLE_MS=180000L
+        const val AWAY_MS=60000L
+        const val CHARGE_MS=30000L
+        const val RECONNECT_SLEEP_MS=60000L
+    }
+    private var lastBms:Long?=null
+    private var lastDemand:Long?=null
+    private var chargeSince:Long?=null
+    private var lastAt:Long?=null
+    fun reset(){lastBms=null;lastDemand=null;chargeSince=null;lastAt=null}
+    fun step(at:Long,mode:GpsMode,phone:Boolean,aa:Boolean,manual:Boolean,batteryPower:Double?,batteryCurrent:Double?,speed:Double?):GpsDemand{
+        if(lastAt?.let{at<it}==true)reset()
+        lastAt=at
+        val power=batteryPower?.takeIf{it.isFinite()}
+        val bms=power!=null
+        if(bms){
+            if(lastBms?.let{at-it>=AWAY_MS}!=false)lastDemand=at
+            lastBms=at
+            if(power!!>=100.0)lastDemand=at
+        }
+        // Keep a moving, previously powered ride awake during coast/regeneration, not arbitrary GPS motion.
+        val moving=speed?.let{it.isFinite()&&it>=2.0}==true
+        if(power!=null&&moving&&(power>=20.0||power< -100.0)&&lastDemand?.let{at-it<IDLE_MS}==true)lastDemand=at
+        val charging=power!=null&&power< -100.0&&batteryCurrent?.let{it.isFinite()&&it< -1.0}==true&&!moving
+        if(charging){if(chargeSince==null)chargeSince=at}else chargeSince=null
+        val confirmedCharge=chargeSince?.let{at-it>=CHARGE_MS}==true
+        if(mode==GpsMode.BATTERY_ONLY)return GpsDemand(false,"仅电池 · 定位关闭")
+        if(mode==GpsMode.CONTINUOUS)return GpsDemand(true,"持续定位")
+        if(mode==GpsMode.AA_ONLY)return if(aa)GpsDemand(true,"车机定位")else GpsDemand(false,"等待 Android Auto · 定位休眠")
+        if(manual)return GpsDemand(true,"手动行程定位")
+        if(confirmedCharge)return GpsDemand(false,"充电中 · 定位休眠")
+        if(phone||aa)return GpsDemand(true,if(aa)"车机定位" else "手机前台定位")
+        if(lastBms?.let{at-it<AWAY_MS}!=true)return GpsDemand(false,"离车/未连接 · 定位休眠")
+        return if(lastDemand?.let{at-it<IDLE_MS}==true)GpsDemand(true,"骑行/短暂停车定位")else GpsDemand(false,"停车待机 · 定位休眠")
+    }
+    fun shouldSlowReconnect(at:Long,mode:GpsMode,phone:Boolean,aa:Boolean,manual:Boolean,missingSince:Long?):Boolean=
+        mode!=GpsMode.CONTINUOUS&&!phone&&!aa&&!manual&&missingSince?.let{at-it>=AWAY_MS}==true
+}

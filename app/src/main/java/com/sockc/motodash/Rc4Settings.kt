@@ -24,8 +24,22 @@ import java.util.Locale
     val p=remember(c){c.getSharedPreferences("motodash",Context.MODE_PRIVATE)}
     var speed by remember{mutableStateOf(SpeedMode.parse(p.getString("speed_mode",null)))}
     var mode by remember{mutableStateOf(RecordMode.parse(p.getString("record_mode",null)))}
+    var gps by remember{mutableStateOf(GpsMode.parse(p.getString("gps_mode",null)))}
     val d by MonitorService.data.collectAsState()
     val manual by MonitorService.manualRide.collectAsState()
+    Text("定位与省电",fontWeight=FontWeight.Bold)
+    GpsMode.entries.chunked(2).forEach{modes->
+        Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+            modes.forEach{m->FilterChip(selected=gps==m,onClick={gps=m;p.edit().putString("gps_mode",m.name).apply()},label={Text(m.label)})}
+        }
+    }
+    Text(when(gps){
+        GpsMode.SMART->"手机前台 / 车机 / 有负载时定位；后台低负载停车约3分钟、无BMS约1分钟、确认充电时休眠。"
+        GpsMode.AA_ONLY->"仅 Android Auto 连接时定位；无车机时不记录 GPS 骑行里程。"
+        GpsMode.CONTINUOUS->"监控期间持续请求定位，耗电较高。"
+        GpsMode.BATTERY_ONLY->"停止定位，不计算 GPS 骑行里程；BMS 监控和充电记录保留。"
+    },fontSize=12.sp)
+    Text("当前："+d.gpsStatus+"。保留后台蓝牙唤醒；系统强制停止后须重新打开。",fontSize=12.sp)
     Text("车速来源",fontWeight=FontWeight.Bold)
     Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
         listOf(SpeedMode.AUTO to "自动",SpeedMode.GPS to "手机定位",SpeedMode.VEHICLE to "车辆").forEach{(m,label)->

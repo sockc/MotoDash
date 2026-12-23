@@ -62,28 +62,28 @@ jobs:
           actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' dist/signature.txt | tr '[:upper:]' '[:lower:]')
           [[ "$actual" == "$EXPECTED" ]]
           [[ "$actual" == "28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33" ]]
-          cp "$apk" dist/MotoDash-v0.13.0-rc4.2.apk
-          (cd dist && sha256sum MotoDash-v0.13.0-rc4.2.apk > SHA256SUMS)
+          cp "$apk" dist/MotoDash-v0.13.0-rc5.1.apk
+          (cd dist && sha256sum MotoDash-v0.13.0-rc5.1.apk > SHA256SUMS)
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: steps.signed.outputs.signed == 'true'
         with:
-          name: MotoDash-v0.13.0-rc4.2-fixed-signed
+          name: MotoDash-v0.13.0-rc5.1-fixed-signed
           path: dist/
           if-no-files-found: error
-  publish-v0-13-0-rc4-2:
+  publish-v0-13-0-rc5-1:
     needs: build
     if: needs.build.outputs.signed == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     concurrency:
-      group: motodash-release-v0.13.0-rc4.2
+      group: motodash-release-v0.13.0-rc5.1
       cancel-in-progress: false
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: MotoDash-v0.13.0-rc4.2-fixed-signed
+          name: MotoDash-v0.13.0-rc5.1-fixed-signed
           path: dist/
       - name: Verify and publish release
         env:
@@ -94,8 +94,8 @@ jobs:
           set -euo pipefail
           (cd dist && sha256sum --check SHA256SUMS)
           grep -Fx 'Signer #1 certificate SHA-256 digest: 28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33' dist/signature.txt
-          if gh release view v0.13.0-rc4.2 --repo "$GH_REPO" >/dev/null 2>&1; then
+          if gh release view v0.13.0-rc5.1 --repo "$GH_REPO" >/dev/null 2>&1; then
             echo "Release already exists; will not overwrite."
             exit 0
           fi
-          gh release create v0.13.0-rc4.2 dist/MotoDash-v0.13.0-rc4.2.apk dist/SHA256SUMS dist/signature.txt --repo "$GH_REPO" --target "$GITHUB_SHA" --prerelease --title "MotoDash V0.13.0 RC4.2" --notes "小牛 BLE 接收专项：恢复手动订阅，可显式同时订阅两个私有通知通道，记录 CCCD 和新旧回调、GPS 与 BMS 时间对照。候选未验证，绝不进入正式速度/里程/续航。保持固定签名。车辆实测待验收。"
+          gh release create v0.13.0-rc5.1 dist/MotoDash-v0.13.0-rc5.1.apk dist/SHA256SUMS dist/signature.txt --repo "$GH_REPO" --target "$GITHUB_SHA" --prerelease --title "MotoDash V0.13.0 RC5.1" --notes "智能定位省电：手机/车机/有负载唤醒，后台停车、离车及确认充电暂停定位，四种定位模式，后台低频重连。保留 BMS、Android Auto 和历史计算，不改变固定签名；实车耗电与唤醒待验收。"

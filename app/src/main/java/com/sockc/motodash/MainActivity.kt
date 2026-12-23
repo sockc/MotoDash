@@ -142,6 +142,8 @@ class MainActivity:ComponentActivity(){
             }
         }
     }
+    override fun onStart(){super.onStart();MonitorService.phoneVisible.value=true}
+    override fun onStop(){MonitorService.phoneVisible.value=false;super.onStop()}
 }
 private fun fmt(v:Double?,digits:Int=1)=v?.let{String.format(Locale.US,"%."+digits+"f",it)}?:"—"
 private fun batteryMode(b:Battery?)=when {
@@ -341,7 +343,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     SurfaceProbePanel()
     Rc4SurfaceSettings()
     ReleasePanel(openRelease)
-    Text("MotoDash V0.13.0 RC2",fontSize=12.sp,color=muted)
+    Text("MotoDash V0.13.0 RC5.1",fontSize=12.sp,color=muted)
 }
 @Composable private fun ConnectionPanel(d:Dashboard,onScan:()->Unit,onConnect:(String,AntChannel)->Unit,onStop:()->Unit,onReset:()->Unit,now:Long){
     Text("蚂蚁 BMS · 只读连接",fontWeight=FontWeight.Bold)
