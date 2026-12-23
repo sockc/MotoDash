@@ -186,18 +186,16 @@ class SurfaceDashboardRenderer{
             if(wide){
                 val rw=w-leftWidth
                 val detailW=(rw-3*margin)/2
-                val detailTop=maxOf(y+margin,criticalBounds.top.toFloat())
-                val rowH=(body.bottom-detailTop-margin-3*margin)/4
+                val rows=SurfaceMetricGrid.rows(y+margin,body.bottom-margin,margin,4,criticalBounds.top)
+                val rowH=rows.height
                 val data=options.wide.map{it.label to it.value(v)}
                 data.forEachIndexed{i,pair->
                     val l=x+leftWidth+margin+(i%2)*(detailW+margin)
-                    val top=detailTop+(i/2)*(rowH+margin)
-                    panel(l,if(i<2)y+margin else top,l+detailW,top+rowH)
+                    val top=rows.rowTop(i/2)
+                    panel(l,top,l+detailW,top+rowH)
                     val cx=l+detailW/2
-                    val panelTop=if(i<2)y+margin else top
-                    val labelY=if(i<2&&panelTop<top)maxOf(panelTop+(top+rowH-panelTop)*.31f,panelTop+12f) else top+rowH*.33f
-                    text(pair.first,cx,labelY,min(h*.052f,detailW*.16f),detailW*.92f,p.muted)
-                    text(pair.second,cx,top+rowH*.78f,min(h*.075f,detailW*.24f),detailW*.92f,p.ink,true)
+                    text(pair.first,cx,top+rowH*.34f,min(rowH*.28f,detailW*.16f),detailW*.92f,p.muted)
+                    text(pair.second,cx,top+rowH*.78f,min(rowH*.39f,detailW*.24f),detailW*.92f,p.ink,true)
                 }
             }
         }finally{c.restore()}
@@ -210,38 +208,35 @@ class SurfaceDashboardRenderer{
         val g=min(w*.012f,h*.018f)
         fun metric(label:String,value:String,l:Float,t:Float,ww:Float,hh:Float,accent:Boolean=false){
             panel(l,t,l+ww,t+hh,p.panel)
-            val contentTop=maxOf(t,safeTop.toFloat())
-            val contentH=(t+hh-contentTop).coerceAtLeast(1f)
-            val labelH=if(t<contentTop)hh else contentH
-            text(label,l+ww/2,t+labelH*.32f,min(contentH*.32f,ww*.15f),ww*.94f,p.muted,false)
-            text(value,l+ww/2,contentTop+contentH*.80f,min(contentH*.44f,ww*.25f),ww*.94f,if(accent)p.green else p.ink,true)
+            text(label,l+ww/2,t+hh*.34f,min(hh*.29f,ww*.15f),ww*.94f,p.muted,false)
+            text(value,l+ww/2,t+hh*.78f,min(hh*.39f,ww*.25f),ww*.94f,if(accent)p.green else p.ink,true)
         }
         fun unit(n:Double?,digits:Int,u:String)=if(n==null||!n.isFinite())"—" else fmt(n,digits)+u
         fun grid(items:List<Pair<String,String>>,cols:Int,top:Float,bottom:Float,accent:Int=-1){
             val rows=(items.size+cols-1)/cols
-            val contentTop=maxOf(top,safeTop.toFloat())
-            val ww=(w-(cols+1)*g)/cols;val hh=(bottom-contentTop-(rows-1)*g)/rows
+            val slots=SurfaceMetricGrid.rows(top,bottom,g,rows,safeTop)
+            val ww=(w-(cols+1)*g)/cols
             items.forEachIndexed{i,(label,value)->
-                val row=i/cols;val t=contentTop+row*(hh+g)
-                val panelTop=if(row==0)top else t
-                metric(label,value,x+g+(i%cols)*(ww+g),panelTop,ww,t+hh-panelTop,i==accent)
+                metric(label,value,x+g+(i%cols)*(ww+g),slots.rowTop(i/cols),ww,slots.height,i==accent)
             }
         }
         val footer=when(page){
             SurfacePage.RANGE->{
-                val summaryBottom=maxOf(y+h*.26f,safeTop+(r.bottom-safeTop)*.23f)
-                grid(listOf("综合续航" to SurfaceMetric.RANGE.value(v),"动态续航" to SurfaceMetric.DYNAMIC.value(v),"近10km电耗" to SurfaceMetric.RECENT.value(v)),3,y+g,summaryBottom,1)
-                val top=summaryBottom+g;val bottom=y+h*.90f
-                val labelW=w*.14f;val valueW=w*.22f
+                val summaryBottom=maxOf(y+h*.23f,safeTop+(r.bottom-safeTop)*.12f)
+                val summaryTop=maxOf(y+g,summaryBottom-h*.21f)
+                grid(listOf("综合续航" to SurfaceMetric.RANGE.value(v),"动态续航" to SurfaceMetric.DYNAMIC.value(v),"近10km电耗" to SurfaceMetric.RECENT.value(v)),3,summaryTop,summaryBottom,1)
+                val top=summaryBottom+g;val bottom=y+h*.91f
+                val labelW=w*.18f;val valueW=w*.23f
                 val rowH=(bottom-top)/7
                 val max=v.speedRanges.mapNotNull{it.second?.takeIf{n->n.isFinite()&&n>0}}.maxOrNull()?:1.0
                 (20..80 step 10).forEachIndexed{i,speed->
                     val value=v.speedRanges.firstOrNull{it.first==speed}?.second?.takeIf{it.isFinite()&&it>=0}
                     val t=top+i*rowH;val l=x+labelW;val right=x+w-valueW
-                    text("$speed km/h",x+labelW/2,t+rowH*.67f,rowH*.50f,labelW*.90f,p.muted,false)
-                    panel(l,t+rowH*.20f,right,t+rowH*.80f,p.line)
-                    if(value!=null&&value>0)panel(l,t+rowH*.20f,l+(right-l)*(value/max).coerceIn(0.0,1.0).toFloat(),t+rowH*.80f,p.green)
-                    text(unit(value,0," km"),right+valueW/2,t+rowH*.67f,rowH*.54f,valueW*.9f,p.ink,true)
+                    panel(x+g,t+g*.22f,x+w-g,t+rowH-g*.22f,p.panel)
+                    text("$speed km/h",x+labelW/2,t+rowH*.70f,rowH*.65f,labelW*.90f,p.ink,true)
+                    panel(l,t+rowH*.32f,right,t+rowH*.68f,p.line)
+                    if(value!=null&&value>0)panel(l,t+rowH*.32f,l+(right-l)*(value/max).coerceIn(0.0,1.0).toFloat(),t+rowH*.68f,p.green)
+                    text(unit(value,0," km"),right+valueW/2,t+rowH*.70f,rowH*.68f,valueW*.9f,p.ink,true)
                 }
                 "历史车速样本预测 · — 表示样本不足"
             }

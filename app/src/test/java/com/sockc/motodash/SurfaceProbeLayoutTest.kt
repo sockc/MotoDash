@@ -50,7 +50,7 @@ class SurfaceProbeLayoutTest{
         assertEquals("calibrated-wide",plan(wide).mode)
         assertNull(plan(wide).tripBand)
         assertEquals(split,plan(split).body)
-        assertEquals(ProbeRect(363,31,620,87),plan(split).tripBand)
+        assertEquals(ProbeRect(363,21,620,77),plan(split).tripBand)
         assertEquals("calibrated-compact",plan(split).mode)
         assertEquals(wide,plan(wide,false).body)
         assertNull(plan(split,false).tripBand)
@@ -58,6 +58,17 @@ class SurfaceProbeLayoutTest{
         assertEquals(wide,plan(wide,true,7,false).body)
         val changed=ProbeRect(11,163,629,399)
         assertEquals(changed,plan(changed).body)
+    }
+    @Test fun expandedGridUsesEqualRowsAndReliableValueBaselines(){
+        for(count in 1..4){
+            val rows=SurfaceMetricGrid.rows(111f,394f,5f,count,162)
+            assertTrue(rows.height>0)
+            assertTrue(rows.top+rows.height*.78f>=161.99f)
+            assertEquals(394f,rows.rowTop(count-1)+rows.height,.01f)
+            for(i in 1 until count)assertEquals(rows.height+rows.gap,rows.rowTop(i)-rows.rowTop(i-1),.01f)
+        }
+        val safe=SurfaceMetricGrid.rows(165f,394f,5f,4,162)
+        assertEquals(165f,safe.top,.01f)
     }
     @Test fun hostVisibleBandWorksWithoutCalibration(){
         val stable=ProbeRect(11,162,629,399);val visible=ProbeRect(11,106,629,399)

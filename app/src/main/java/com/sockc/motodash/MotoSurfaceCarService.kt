@@ -43,11 +43,11 @@ class MotoSurfaceCarService:CarAppService(){
     }
 }
 data class SurfaceProbeDiagnostic(
-    val stage:String="未打开 V0.14.3",val width:Int=0,val height:Int=0,val dpi:Int=0,
+    val stage:String="未打开 V0.14.4",val width:Int=0,val height:Int=0,val dpi:Int=0,
     val visible:String="—",val stable:String="—",val area:String="—",val layout:String="—",
     val frames:Long=0,val errors:Int=0,val page:String="仪表",val switches:Int=0,val scrolls:Int=0,val flings:Int=0,val taps:Int=0,val enabled:Boolean=false,val hostApi:Int=0,val navigation:String="—",val topBand:String="—",val rendered:String="—",val extension:String="safe",val displayTripBand:String="—"
 ){
-    fun report()="MotoDash Android Auto Surface V0.14.3\nstage=$stage surface=${width}x$height dpi=$dpi\nvisible=$visible stable=$stable\narea=$area layout=$layout frames=$frames errors=$errors\npage=$page switches=$switches scrolls=$scrolls flings=$flings taps=$taps enabled=$enabled\nhostApi=$hostApi navigation=$navigation\ntopBand=$topBand\nrendered=$rendered extension=$extension tripBand=$displayTripBand"
+    fun report()="MotoDash Android Auto Surface V0.14.4\nstage=$stage surface=${width}x$height dpi=$dpi\nvisible=$visible stable=$stable\narea=$area layout=$layout frames=$frames errors=$errors\npage=$page switches=$switches scrolls=$scrolls flings=$flings taps=$taps enabled=$enabled\nhostApi=$hostApi navigation=$navigation\ntopBand=$topBand\nrendered=$rendered extension=$extension tripBand=$displayTripBand"
 }
 data class SurfaceSavedReports(val wide:String?=null,val compact:String?=null){
     fun withReport(layout:String,report:String)=when(layout){"wide"->copy(wide=report);"compact"->copy(compact=report);else->this}
@@ -201,11 +201,11 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
             override fun onStop(owner:LifecycleOwner){
                 AutoWake.carClosed(wakeToken)
                 runCatching{carContext.getCarService(AppManager::class.java).setSurfaceCallback(null)}
-                handler.post{running=false;handler.removeCallbacks(draw);clearSurface();SurfaceProbeDiagnostics.flush(carContext);publish("已离开 V0.14.3")}
+                handler.post{running=false;handler.removeCallbacks(draw);clearSurface();SurfaceProbeDiagnostics.flush(carContext);publish("已离开 V0.14.4")}
             }
             override fun onDestroy(owner:LifecycleOwner){
                 AutoWake.carClosed(wakeToken)
-                handler.post{running=false;handler.removeCallbacks(draw);clearSurface();SurfaceProbeDiagnostics.flush(carContext);publish("V0.14.3 已关闭");worker.quitSafely()}
+                handler.post{running=false;handler.removeCallbacks(draw);clearSurface();SurfaceProbeDiagnostics.flush(carContext);publish("V0.14.4 已关闭");worker.quitSafely()}
             }
         })
     }
@@ -224,8 +224,9 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
         override fun onTabSelected(tabContentId:String){
             handler.post{
                 val next=SurfacePage.entries.firstOrNull{it.name==tabContentId}?:return@post
-                val didChange=pages.click(next,SystemClock.elapsedRealtime(),canSwitch())
-                if(didChange)changed(true) else if(next!=pages.page)syncNativeTab(force=true)
+                val allowed=canSwitch()
+                val didChange=pages.click(next,SystemClock.elapsedRealtime(),allowed)
+                if(didChange)changed(true) else if(allowed&&next!=pages.page)syncNativeTab(force=true)
             }
         }
     }
@@ -279,8 +280,10 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
                     animating=it.animating
                     touchArea=safe
                     pageEnabled=pages.available(layout.wide)
-                    pages.enforce(pageEnabled)
-                    syncNativeTab()
+                    // Native tabs retain the selected full-screen page while compact
+                    // draws DASH. Avoid a template update on every split/expand transition.
+                    if(!nativeTabs)pages.enforce(pageEnabled)
+                    if(pageEnabled)syncNativeTab()
                     val plan=expansion(layout)
                     val canvasBounds=ProbeRect(0,0,canvas.width,canvas.height)
                     val body=plan.body.intersect(canvasBounds).takeIf{it.usable}?:safe

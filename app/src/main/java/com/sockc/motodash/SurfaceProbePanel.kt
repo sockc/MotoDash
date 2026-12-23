@@ -82,10 +82,10 @@ private object AaMode{
         Switch(expandTop,{expandTop=it;prefs.edit().putBoolean("aa_expand_top_calibrated",it).apply()})
     }
     Text("全屏放大原有四页；分屏行程数据优先在顶部，保留独立诊断。",fontSize=12.sp)
-    Text("原生车机诊断 · V0.14.3",fontWeight=FontWeight.Bold)
+    Text("原生车机诊断 · V0.14.4",fontWeight=FontWeight.Bold)
     Text(diag.report(),fontSize=12.sp)
     Text(saved.report(),fontSize=12.sp)
     OutlinedButton(onClick={
-        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("MotoDash Surface V0.14.3",diag.report()+"\n\n"+saved.report()))
+        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("MotoDash Surface V0.14.4",diag.report()+"\n\n"+saved.report()))
     },modifier=Modifier.fillMaxWidth()){Text("复制全部车机诊断")}
 }

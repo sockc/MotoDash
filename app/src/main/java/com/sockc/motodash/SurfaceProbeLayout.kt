@@ -54,7 +54,24 @@ object SurfaceExpansion{
             return SurfaceExpansionPlan(ProbeRect(11,106,629,399),null,"calibrated-wide")
         if(exact&&!layout.wide&&safe==ProbeRect(291,87,620,388))
             // Leave 72 px at the left of the card for the host menu button.
-            return SurfaceExpansionPlan(safe,ProbeRect(363,31,620,87),"calibrated-compact")
+            return SurfaceExpansionPlan(safe,ProbeRect(363,21,620,77),"calibrated-compact")
         return SurfaceExpansionPlan(safe,null,"safe")
+    }
+}
+
+// Equal rows across the expanded body. Keep first-row value baselines in
+// the reliable core even if the host temporarily overlays the upper band.
+data class SurfaceMetricRows(val top:Float,val height:Float,val gap:Float){
+    fun rowTop(index:Int)=top+index*(height+gap)
+}
+object SurfaceMetricGrid{
+    fun rows(top:Float,bottom:Float,gap:Float,count:Int,safeTop:Int):SurfaceMetricRows{
+        require(count>0)
+        val available=(bottom-top-gap*(count-1)).coerceAtLeast(1f)
+        // t + .78*(bottom-t-gaps)/count >= safeTop
+        val ratio=.78f/count
+        val first=maxOf(top,(safeTop-ratio*(bottom-gap*(count-1)))/(1-ratio))
+            .coerceAtMost((bottom-gap*(count-1)-count).coerceAtLeast(top))
+        return SurfaceMetricRows(first,((bottom-first-gap*(count-1))/count).coerceAtLeast(available/count*0.01f),gap)
     }
 }
