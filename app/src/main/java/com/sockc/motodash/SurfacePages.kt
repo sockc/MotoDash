@@ -28,7 +28,8 @@ class SurfacePageController{
     private var lastScroll:Long?=null
     private var consumed=false
     private var lastSwitch:Long?=null
-    fun available(wide:Boolean,speed:Double?)=wide&&speed!=null&&speed.isFinite()&&speed in 0.0..1.0
+    // Read-only page navigation follows the host area, never vehicle speed or GPS availability.
+    fun available(wide:Boolean)=wide
     fun reset(){page=SurfacePage.DASH;clearGesture();lastSwitch=null}
     private fun clearGesture(){dx=0f;dy=0f;lastScroll=null;consumed=false}
     fun enforce(allowed:Boolean){if(!allowed)reset()}

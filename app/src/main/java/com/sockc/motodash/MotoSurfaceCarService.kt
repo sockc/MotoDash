@@ -37,11 +37,11 @@ class MotoSurfaceCarService:CarAppService(){
     }
 }
 data class SurfaceProbeDiagnostic(
-    val stage:String="未打开 RC5.3",val width:Int=0,val height:Int=0,val dpi:Int=0,
+    val stage:String="未打开 RC5.3.1",val width:Int=0,val height:Int=0,val dpi:Int=0,
     val visible:String="—",val stable:String="—",val area:String="—",val layout:String="—",
     val frames:Long=0,val errors:Int=0,val page:String="仪表",val switches:Int=0,val scrolls:Int=0,val flings:Int=0,val taps:Int=0,val enabled:Boolean=false
 ){
-    fun report()="MotoDash Android Auto Surface RC5.3\nstage=$stage surface=${width}x$height dpi=$dpi\nvisible=$visible stable=$stable\narea=$area layout=$layout frames=$frames errors=$errors\npage=$page switches=$switches scrolls=$scrolls flings=$flings taps=$taps enabled=$enabled"
+    fun report()="MotoDash Android Auto Surface RC5.3.1\nstage=$stage surface=${width}x$height dpi=$dpi\nvisible=$visible stable=$stable\narea=$area layout=$layout frames=$frames errors=$errors\npage=$page switches=$switches scrolls=$scrolls flings=$flings taps=$taps enabled=$enabled"
 }
 object SurfaceProbeDiagnostics{
     val state=MutableStateFlow(SurfaceProbeDiagnostic())
@@ -63,8 +63,7 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
     private var touchArea:ProbeRect?=null
     private fun canSwitch():Boolean{
         val layout=SurfaceProbeLayout.calculate(width,height,dpi,visible,stable)
-        val current=telemetry.frame(SystemClock.elapsedRealtime())?.snapshot?.speed
-        return running&&surface?.isValid==true&&layout!=null&&touchArea==layout.bounds&&pages.available(layout.wide,current)
+        return running&&surface?.isValid==true&&layout!=null&&touchArea==layout.bounds&&pages.available(layout.wide)
     }
     private fun changed(changed:Boolean){if(changed){publish("页面切换");render()}}
     private var hostDark=true
@@ -142,10 +141,10 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
             }
             override fun onStop(owner:LifecycleOwner){
                 runCatching{carContext.getCarService(AppManager::class.java).setSurfaceCallback(null)}
-                handler.post{running=false;handler.removeCallbacks(draw);clearSurface();publish("已离开 RC5.3")}
+                handler.post{running=false;handler.removeCallbacks(draw);clearSurface();publish("已离开 RC5.3.1")}
             }
             override fun onDestroy(owner:LifecycleOwner){
-                handler.post{running=false;handler.removeCallbacks(draw);clearSurface();publish("RC5.3 已关闭");worker.quitSafely()}
+                handler.post{running=false;handler.removeCallbacks(draw);clearSurface();publish("RC5.3.1 已关闭");worker.quitSafely()}
             }
         })
     }
@@ -188,7 +187,7 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
                 telemetry.frame(now)?.let{
                     animating=it.animating
                     touchArea=safe
-                    pageEnabled=pages.available(layout.wide,it.snapshot.speed)
+                    pageEnabled=pages.available(layout.wide)
                     pages.enforce(pageEnabled)
                     renderer.draw(canvas,safe,layout.wide,it,day,options,wallpaper,pages.page,dpi,pageEnabled)
                     painted=true

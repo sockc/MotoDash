@@ -139,7 +139,7 @@ class SurfaceDashboardRenderer{
                     text(pair.first,cx,top+rowH*.33f,min(h*.045f,detailW*.15f),detailW*.92f,p.muted)
                     text(pair.second,cx,top+rowH*.78f,min(h*.075f,detailW*.24f),detailW*.92f,p.ink,true)
                 }
-                text(if(pagesEnabled)"左右滑动 · 切换页面" else "停车后可切换页面",x+leftWidth+rw/2,y+h*.975f,min(h*.043f,rw*.052f),rw*.9f,p.muted)
+                text(if(pagesEnabled)"左右滑动 · 切换页面" else "全屏可切换页面",x+leftWidth+rw/2,y+h*.975f,min(h*.043f,rw*.052f),rw*.9f,p.muted)
             }
         }finally{c.restore()}
     }
@@ -194,6 +194,12 @@ class SurfaceDashboardRenderer{
             }
             else->""
         }
-        text(footer,x+w/2,y+h*.965f,min(h*.052f,w*.032f),w*.96f,p.muted,false)
+        val (message,color)=when(v.state){
+            "protection"->"BMS 保护 · 请停车核对" to p.amber
+            "warning"->"电池提醒 · 请停车核对" to p.amber
+            "waiting","stopped"->"等待有效 BMS 数据 · 过期读数留空" to p.muted
+            else->footer to p.muted
+        }
+        text(message,x+w/2,y+h*.965f,min(h*.052f,w*.032f),w*.96f,color,v.state=="protection"||v.state=="warning")
     }
 }

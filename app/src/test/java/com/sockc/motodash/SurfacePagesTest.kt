@@ -24,16 +24,16 @@ class SurfacePagesTest{
         assertTrue(p.fling(700f,0f,1800,300f,true))
         assertEquals(SurfacePage.BATTERY,p.page)
     }
-    @Test fun parkedOnlyAndCompactReset(){
+    @Test fun fullScreenIndependentOfSpeedAndCompactReset(){
         val p=SurfacePageController()
-        assertFalse(p.available(false,0.0))
-        assertFalse(p.available(true,null))
-        assertFalse(p.available(true,1.1))
-        assertTrue(p.available(true,0.0))
+        assertFalse(p.available(false))
+        assertTrue(p.available(true))
         assertFalse(p.scroll(0f,100f,100,50f,true))
         assertFalse(p.click(SurfacePage.TRIP,120,false))
         assertTrue(p.click(SurfacePage.TRIP,130,true))
-        p.enforce(false);assertEquals(SurfacePage.DASH,p.page)
+        // Multiple frames without speed input never change selected page.
+        repeat(5){p.enforce(p.available(true));assertEquals(SurfacePage.TRIP,p.page)}
+        p.enforce(p.available(false));assertEquals(SurfacePage.DASH,p.page)
         assertFalse(p.step(1,1000,false))
         assertTrue(p.step(1,1100,true))
         assertEquals(SurfacePage.RANGE,p.page)
