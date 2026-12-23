@@ -15,6 +15,7 @@ android {
     buildTypes { release { if (!keyPath.isNullOrBlank()) signingConfig = signingConfigs.getByName("fixedRelease"); isMinifyEnabled = false } }
 }
 dependencies {
+    implementation("androidx.car.app:app:1.4.0")
     implementation("androidx.car.app:app-projected:1.4.0")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation(platform("androidx.compose:compose-bom:2025.04.01"))
