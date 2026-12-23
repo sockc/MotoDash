@@ -1,5 +1,6 @@
 package com.sockc.motodash
 
+import kotlinx.coroutines.flow.update
 import android.Manifest
 import android.content.Intent
 import android.content.ClipData
@@ -322,10 +323,13 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
         }
     }
     OutlinedButton({update(s.copy(order=DashMetric.entries.toList(),hidden=emptySet()))},modifier=Modifier.fillMaxWidth()){Text("恢复默认仪表布局")}
+    HorizontalDivider()
+    Text("Android Auto · 实验性 BMS 状态页",fontWeight=FontWeight.Bold)
+    Text("停车后先在手机连接蚂蚁，车机仅显示 BMS 电量、容量、功率、电压、压差和估算续航；不自动连接、不控制车辆。手机 GPS 速度及全屏仪表不变。需受信任安装渠道与 Android Auto 主机验证；GitHub APK 不保证在车机菜单出现。",fontSize=12.sp,color=muted)
     ReleasePanel(openRelease)
-    Text("MotoDash V0.8.0",fontSize=12.sp,color=muted)
+    Text("MotoDash V0.9.0",fontSize=12.sp,color=muted)
 }
-@Composable private fun ConnectionPanel(d:Dashboard,onScan:()->Unit,onConnect:(String)->Unit,onStop:()->Unit,onReset:()->Unit){
+@Composable private fun ConnectionPanel(d:Dashboard,onScan:()->Unit,onConnect:(String)->Unit,onStop:()->Unit,onReset:()->Unit,now:Long){
     Text("蚂蚁 BMS · 只读连接",fontWeight=FontWeight.Bold)
     Button(onClick=onScan,modifier=Modifier.fillMaxWidth()){Text("扫描附近设备")}
     d.chosen?.let{addr->OutlinedButton(onClick={onConnect(addr)},modifier=Modifier.fillMaxWidth()){Text("连接上次设备")}}
@@ -333,7 +337,33 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     if(d.active){OutlinedButton(onClick=onStop,modifier=Modifier.fillMaxWidth()){Text("停止监控")};OutlinedButton(onClick=onReset,modifier=Modifier.fillMaxWidth()){Text("清空本次仪表统计（保留历史）")}}
     Text("GPS："+d.gpsStatus)
     Text("速度来源：GPS（小牛车速尚未验证）")
+    AntDiagnosticPanel(d,now)
     Text("仅发送实时及日志读请求，不修改 BMS 参数或控制车辆。首次连接请退出蚂蚁官方 App。",color=muted,fontSize=12.sp)
+}
+@Composable private fun AntDiagnosticPanel(d:Dashboard,now:Long){
+    val q=d.diagnostics
+    val context=LocalContext.current
+    var expanded by rememberSaveable{mutableStateOf(false)}
+    TextButton({expanded=!expanded}){Text(if(expanded)"收起 BMS 连接诊断" else "展开 BMS 连接诊断")}
+    if(expanded){
+        val age=(now-d.batteryAt).takeIf{d.batteryAt>0&&it>=0}
+        val gpsFresh=d.active&&LiveHistory.fresh(now,q.gpsSampleAt)
+        Text("连接尝试 ${q.attempts} · 失败 ${q.failures} · 读请求 ${q.requests}",fontSize=12.sp)
+        Text("接收通知 ${q.notifications} · 有效实时帧 ${q.valid} · 实时载荷解析拒绝 ${q.rejected}",fontSize=12.sp)
+        Text("实时帧年龄 "+(age?.let{fmt(it/1000.0)+" 秒"}?:"—")+"；超过 3 秒不显示实时值",fontSize=12.sp)
+        Text("GPS 定位精度 "+fmt(q.gpsAccuracy?.toDouble()?.takeIf{gpsFresh})+" m · 速度精度 ±"+fmt(q.gpsSpeedAccuracy?.toDouble()?.takeIf{gpsFresh})+" km/h",fontSize=12.sp)
+        if(q.lastFailure.isNotBlank())Text("最近失败："+q.lastFailure,fontSize=12.sp,color=muted)
+        Row(verticalAlignment=Alignment.CenterVertically){Text("本机原始收发捕获",Modifier.weight(1f));Switch(q.capture,{enabled->MonitorService.data.update{it.copy(diagnostics=it.diagnostics.copy(capture=enabled&&it.active))}},enabled=d.active)}
+        Text("停车时开启；仅保留最近 64 条，每条最多 256 字节。可能包含敏感信息，不上传。停止监控时关闭捕获。",fontSize=11.sp,color=muted)
+        Text("已捕获 ${q.trace.size} 条",fontSize=12.sp)
+        OutlinedButton({
+            val clip=ClipData.newPlainText("MotoDash ANT 诊断",q.report())
+            if(Build.VERSION.SDK_INT>=33)clip.description.extras=PersistableBundle().apply{putBoolean(ClipDescription.EXTRA_IS_SENSITIVE,true)}
+            context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+            Toast.makeText(context,"已复制，请检查隐私信息",Toast.LENGTH_SHORT).show()
+        },modifier=Modifier.fillMaxWidth()){Text("复制 BMS 诊断报告")}
+        TextButton({MonitorService.data.update{it.copy(diagnostics=it.diagnostics.copy(trace=emptyList()))}}){Text("清空捕获")}
+    }
 }
 @Composable private fun VehiclePanel(v:VehicleState,action:(String,String?)->Unit){
     val context=LocalContext.current
@@ -437,7 +467,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
                         }
                         if(historyTab)SessionPanel(sessions,combined,d.session,pack) else Trends(d,displayNow,wide)
                     }
-                    3->{ConnectionPanel(d,onScan,onConnect,onStop,onReset);HorizontalDivider();VehiclePanel(vehicle,onVehicle)}
+                    3->{ConnectionPanel(d,onScan,onConnect,onStop,onReset,displayNow);HorizontalDivider();VehiclePanel(vehicle,onVehicle)}
                     4->SettingsPanel(settings,update,prefs,updatePrefs,pack,!d.active&&!vehicle.active,onDemo,openRelease)
                 }
             }

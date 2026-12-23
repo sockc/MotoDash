@@ -2,7 +2,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id(
 android {
     namespace = "com.sockc.motodash"
     compileSdk = 35
-    defaultConfig { applicationId = "com.sockc.motodash"; minSdk = 26; targetSdk = 35; versionCode = 9; versionName = "0.8.0" }
+    defaultConfig { applicationId = "com.sockc.motodash"; minSdk = 26; targetSdk = 35; versionCode = 10; versionName = "0.9.0" }
     buildFeatures { compose = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
@@ -15,6 +15,7 @@ android {
     buildTypes { release { if (!keyPath.isNullOrBlank()) signingConfig = signingConfigs.getByName("fixedRelease"); isMinifyEnabled = false } }
 }
 dependencies {
+    implementation("androidx.car.app:app-projected:1.4.0")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation(platform("androidx.compose:compose-bom:2025.04.01"))
     implementation("androidx.compose.material3:material3")

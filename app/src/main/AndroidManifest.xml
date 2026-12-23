@@ -15,6 +15,14 @@
     <application android:label="MotoDash" android:icon="@drawable/ic_dash" android:theme="@style/AppTheme" android:allowBackup="false" android:supportsRtl="true">
         <activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
         <activity android:name=".DemoActivity" android:exported="false" />
+        <meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc" />
+        <meta-data android:name="androidx.car.app.minCarApiLevel" android:value="1" />
+        <service android:name=".MotoCarAppService" android:exported="true" android:label="MotoDash BMS">
+            <intent-filter>
+                <action android:name="androidx.car.app.CarAppService" />
+                <category android:name="androidx.car.app.category.IOT" />
+            </intent-filter>
+        </service>
         <service android:name=".MonitorService" android:exported="false" android:foregroundServiceType="connectedDevice|location" />
         <service android:name=".VehicleProbeService" android:exported="false" android:foregroundServiceType="connectedDevice" />
     </application>

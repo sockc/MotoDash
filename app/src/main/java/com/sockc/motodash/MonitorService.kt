@@ -16,7 +16,7 @@ import java.util.UUID
 import kotlin.math.abs
 
 data class Device(val name:String,val address:String,val rssi:Int)
-data class Dashboard(val status:String="未连接",val devices:List<Device> = emptyList(),val battery:Battery?=null,val batteryAt:Long=0,val speed:Double?=null,val gpsAt:Long=0,val km:Double=0.0,val wh:Double=0.0,val pairedKm:Double=0.0,val active:Boolean=false,val chosen:String?=null,val gpsStatus:String="未启动",val history:List<LivePoint> = emptyList(),val logs:AntLogPage=AntLogPage(),val session:SessionRecord?=null,val pack:String?=null,val reminders:Set<Reminder> = emptySet(),val overlay:Boolean=false,val overlayStatus:String="")
+data class Dashboard(val status:String="未连接",val devices:List<Device> = emptyList(),val battery:Battery?=null,val batteryAt:Long=0,val speed:Double?=null,val gpsAt:Long=0,val km:Double=0.0,val wh:Double=0.0,val pairedKm:Double=0.0,val active:Boolean=false,val chosen:String?=null,val gpsStatus:String="未启动",val history:List<LivePoint> = emptyList(),val logs:AntLogPage=AntLogPage(),val session:SessionRecord?=null,val pack:String?=null,val reminders:Set<Reminder> = emptySet(),val overlay:Boolean=false,val overlayStatus:String="",val diagnostics:AntDiagnostics=AntDiagnostics())
 @SuppressLint("MissingPermission")
 class MonitorService:Service(){
     companion object {
@@ -33,6 +33,7 @@ class MonitorService:Service(){
     private var characteristic:BluetoothGattCharacteristic?=null
     private var address:String?=null
     private var scanning=false; private var scanSession:ScanCallback?=null; private var ready=false; private var pending=false; private var retry=0
+    private var generation=0L;private var pendingAt=0L
     private var lastBattery:Battery?=null; private var lastBatteryAt=0L
     private var lastLocation:Location?=null; private var lastLocationAt=0L
     private var gpsRunning=false; private var foreground=false
@@ -74,6 +75,7 @@ class MonitorService:Service(){
         runCatching{nm.notify(100+r.ordinal,notification)}
     }
     private fun status(s:String)=data.update { it.copy(status=s) }
+    private fun diag(transform:(AntDiagnostics)->AntDiagnostics)=data.update{it.copy(diagnostics=transform(it.diagnostics))}
     private fun permission(p:String)=checkSelfPermission(p)==PackageManager.PERMISSION_GRANTED
     override fun onBind(intent:Intent?)=null
     override fun onCreate(){ super.onCreate(); SessionStore.load(this); data.update { it.copy(chosen=prefs.getString("address",null)) }; getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("monitor","实时仪表",NotificationManager.IMPORTANCE_LOW));getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("battery_reminders","电池自定义提醒",NotificationManager.IMPORTANCE_DEFAULT)) }
@@ -136,25 +138,27 @@ class MonitorService:Service(){
     private fun stopScan(){val cb=scanSession;scanSession=null;if(scanning&&cb!=null)runCatching{adapter.bluetoothLeScanner?.stopScan(cb)};scanning=false}
     private fun stopLogs(message:String){logIndex=null;logSentAt=0;data.update{it.copy(logs=it.logs.stop(message))}}
     private fun finishSession(){tracker.finish()?.let{SessionStore.save(this,it)};packKey=null;reminders.reset();data.update{it.copy(session=null,reminders=emptySet())}}
-    private fun closeLink(){finishSession();stopLogs("连接断开，保留已读取记录");ready=false;pending=false;lastWriteWasLog=false;characteristic=null;assembler.clear();lastBattery=null;lastBatteryAt=0;val old=gatt;gatt=null;runCatching{old?.disconnect();old?.close()};data.update{it.copy(battery=null,batteryAt=0)}}
+    private fun closeLink(){generation++;pendingAt=0L;finishSession();stopLogs("连接断开，保留已读取记录");ready=false;pending=false;lastWriteWasLog=false;characteristic=null;assembler.clear();lastBattery=null;lastBatteryAt=0;val old=gatt;gatt=null;runCatching{old?.disconnect();old?.close()};data.update{it.copy(battery=null,batteryAt=0)}}
     private fun connect(){
         stopScan();closeLink();val addr=address?:return
         packKey=SessionStore.pack(addr)
         data.update{it.copy(pack=packKey)}
         status("连接中…")
+        diag{it.copy(attempts=it.attempts+1)}
         try{gatt=adapter.getRemoteDevice(addr).connectGatt(this,false,callback,BluetoothDevice.TRANSPORT_LE)}catch(e:Exception){fail("连接失败");return}
-        val attempt=gatt;handler.postDelayed({if(gatt===attempt&&!ready)fail("连接超时")},15000)
+        val attempt=gatt;if(attempt==null){fail("连接未建立");return};handler.postDelayed({if(gatt===attempt&&!ready)fail("连接超时")},15000)
     }
     private fun fail(s:String){
-        closeLink();status(s);val target=address?:return
+        closeLink();status(s);diag{it.copy(failures=it.failures+1,lastFailure=s)};val target=address?:return
+        val token=generation
         val delay=(2000L shl retry.coerceAtMost(4)).coerceAtMost(30000L);retry++
-        handler.postDelayed({if(address==target&&gatt==null&&foreground)connect()},delay)
+        handler.postDelayed({if(generation==token&&address==target&&gatt==null&&foreground)connect()},delay)
     }
     private val callback=object:BluetoothGattCallback(){
         override fun onConnectionStateChange(g:BluetoothGatt,status:Int,newState:Int){handler.post{
             if(gatt!==g)return@post
             if(status!=BluetoothGatt.GATT_SUCCESS||newState==BluetoothProfile.STATE_DISCONNECTED){fail("蓝牙断开 · 重连中");return@post}
-            if(newState==BluetoothProfile.STATE_CONNECTED&&!g.discoverServices())fail("服务发现失败")
+            if(newState==BluetoothProfile.STATE_CONNECTED&&!runCatching{g.discoverServices()}.getOrDefault(false))fail("服务发现失败")
         }}
         override fun onServicesDiscovered(g:BluetoothGatt,status:Int){handler.post{
             if(gatt!==g)return@post
@@ -162,8 +166,8 @@ class MonitorService:Service(){
             val d=c?.getDescriptor(CCC)
             if(status!=BluetoothGatt.GATT_SUCCESS||c==null||d==null||c.properties and BluetoothGattCharacteristic.PROPERTY_WRITE==0||c.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY==0){fail("不兼容的 ANT BLE 服务");return@post}
             characteristic=c
-            if(!g.setCharacteristicNotification(c,true)){fail("通知订阅失败");return@post}
-            val ok=if(Build.VERSION.SDK_INT>=33)g.writeDescriptor(d,BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)==BluetoothStatusCodes.SUCCESS else {d.value=BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE;g.writeDescriptor(d)}
+            if(!runCatching{g.setCharacteristicNotification(c,true)}.getOrDefault(false)){fail("通知订阅失败");return@post}
+            val ok=runCatching{if(Build.VERSION.SDK_INT>=33)g.writeDescriptor(d,BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)==BluetoothStatusCodes.SUCCESS else {d.value=BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE;g.writeDescriptor(d)}}.getOrDefault(false)
             if(!ok)fail("通知订阅失败")
         }}
         override fun onDescriptorWrite(g:BluetoothGatt,d:BluetoothGattDescriptor,status:Int){handler.post{
@@ -171,7 +175,7 @@ class MonitorService:Service(){
             if(status!=BluetoothGatt.GATT_SUCCESS){fail("通知订阅失败");return@post}
             ready=true;this@MonitorService.status("等待实时数据"); handler.postDelayed({if(gatt===g&&lastBatteryAt==0L)fail("未收到有效数据 · 检查官方 App 是否占用")},10000); poll(g)
         }}
-        override fun onCharacteristicWrite(g:BluetoothGatt,c:BluetoothGattCharacteristic,status:Int){handler.post{if(gatt===g){pending=false;if(status!=BluetoothGatt.GATT_SUCCESS)fail("读取请求失败")}}}
+        override fun onCharacteristicWrite(g:BluetoothGatt,c:BluetoothGattCharacteristic,status:Int){handler.post{if(gatt===g){pending=false;pendingAt=0L;if(status!=BluetoothGatt.GATT_SUCCESS)fail("读取请求失败")}}}
         override fun onCharacteristicChanged(g:BluetoothGatt,c:BluetoothGattCharacteristic,value:ByteArray){receive(g,c,value.copyOf())}
         @Deprecated("legacy Android callback")
         override fun onCharacteristicChanged(g:BluetoothGatt,c:BluetoothGattCharacteristic){if(Build.VERSION.SDK_INT<33)receive(g,c,c.value?.copyOf()?:return)}
@@ -180,6 +184,7 @@ class MonitorService:Service(){
         if(gatt!==g||!ready)return
         val c=characteristic?:return
         val t=now()
+        if(pending&&t-pendingAt>=2500L){fail("BLE 写回调超时 · 重连中");return}
         if(lastBatteryAt>0&&t-lastBatteryAt>5000){fail("数据超时 · 重连中");return}
         if(logIndex!=null&&t-logSentAt>=3500L)stopLogs("日志读取无响应或格式不兼容；不代表无历史记录")
         if(!pending){
@@ -189,14 +194,16 @@ class MonitorService:Service(){
             val req=if(useLog)AntLogProtocol.request(page.next) else AntProtocol.request()
             if(useLog){logIndex=page.next;logSentAt=t}
             lastWriteWasLog=useLog
-            pending=true
-            val ok=if(Build.VERSION.SDK_INT>=33)g.writeCharacteristic(c,req,BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)==BluetoothStatusCodes.SUCCESS else {c.writeType=BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT;c.value=req;g.writeCharacteristic(c)}
+            pending=true;pendingAt=t
+            diag{it.packet(t,"TX",req).copy(requests=it.requests+1)}
+            val ok=runCatching{if(Build.VERSION.SDK_INT>=33)g.writeCharacteristic(c,req,BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)==BluetoothStatusCodes.SUCCESS else {c.writeType=BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT;c.value=req;g.writeCharacteristic(c)}}.getOrDefault(false)
             if(!ok){fail("读取请求失败");return}
         }
         handler.postDelayed({poll(g)},750)
     }
     private fun receive(g:BluetoothGatt,c:BluetoothGattCharacteristic,value:ByteArray){handler.post{
         if(gatt!==g||c.uuid!=CHAR)return@post
+        diag{it.packet(now(),"RX",value).copy(notifications=it.notifications+1)}
         for(frame in assembler.feedFrames(value)){
             if(AntProtocol.u(frame,2)==0x13){
                 val log=AntLogProtocol.decode(frame)
@@ -206,7 +213,8 @@ class MonitorService:Service(){
                 }
                 continue
             }
-            val b=AntProtocol.decode(frame)?:continue
+            val b=AntProtocol.decode(frame)?:run{diag{it.copy(rejected=it.rejected+1)};null}?:continue
+            diag{it.copy(valid=it.valid+1)}
             val t=now();val old=lastBattery;val dt=t-lastBatteryAt
             val valid=old!=null&&dt in 1..3000&&t-lastLocationAt<3000
             val energy=if(valid) (old!!.power.coerceAtLeast(0)+b.power.coerceAtLeast(0))/2.0*dt/3600000.0 else 0.0
@@ -222,6 +230,7 @@ class MonitorService:Service(){
         val distance=if(accurate&&old!=null&&dt in 1..5000&&speed!=null&&speed>=2.0){val meters=old.distanceTo(l).toDouble();if(meters<=dt/1000.0*60&&meters>=2)meters/1000 else 0.0}else 0.0
         val paired=lastBatteryAt>0&&now()-lastBatteryAt<3000
         lastLocation=if(accurate)l else null;lastLocationAt=if(accurate)t else 0L
+        diag{it.copy(gpsAccuracy=l.accuracy.takeIf{l.hasAccuracy()},gpsSpeedAccuracy=l.speedAccuracyMetersPerSecond.takeIf{Build.VERSION.SDK_INT>=26&&l.hasSpeedAccuracy()}?.times(3.6f),gpsSampleAt=t)}
         data.update{it.copy(speed=speed,gpsAt=if(speed!=null)t else 0L,gpsStatus=if(speed!=null)"GPS" else "GPS 定位中",km=it.km+distance,pairedKm=it.pairedKm+if(paired)distance else 0.0)}
     }
     private fun startGps(){
@@ -229,5 +238,5 @@ class MonitorService:Service(){
         try{loc.requestLocationUpdates(LocationManager.GPS_PROVIDER,1000L,0f,listener,Looper.getMainLooper());gpsRunning=true;data.update{it.copy(gpsStatus="GPS 定位中")}}catch(e:Exception){data.update{it.copy(gpsStatus="GPS 不可用")}}
     }
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);if(data.value.overlay)overlay.clamp()}
-    override fun onDestroy(){if(data.value.overlay)overlay.hide();foreground=false;address=null;stopScan();closeLink();handler.removeCallbacksAndMessages(null);if(gpsRunning)runCatching{loc.removeUpdates(listener)};data.update{it.copy(active=false,status="已停止",speed=null,gpsAt=0,gpsStatus="已停止")};super.onDestroy()}
+    override fun onDestroy(){if(data.value.overlay)overlay.hide();foreground=false;address=null;stopScan();closeLink();handler.removeCallbacksAndMessages(null);if(gpsRunning)runCatching{loc.removeUpdates(listener)};data.update{it.copy(active=false,status="已停止",speed=null,gpsAt=0,gpsStatus="已停止",diagnostics=it.diagnostics.copy(capture=false))};super.onDestroy()}
 }

@@ -1,4 +1,4 @@
-# MotoDash 智能仪表 · V0.8.0
+# MotoDash 智能仪表 · V0.9.0
 
 Android 原生 Kotlin / Compose。固定包名 `com.sockc.motodash`。面向小牛 FX 风速 + ANT@BLE24CBUB / 20S 电池的只读监控候选版本。
 
@@ -55,6 +55,13 @@ Android 原生 Kotlin / Compose。固定包名 `com.sockc.motodash`。面向小�
 - 设置手动检查官方 GitHub Release，仅发 HTTPS 查询、验证正式版本号，发现新版本打开对应下载页；不自动安装，不上传设备信息。新增 INTERNET 和 SYSTEM_ALERT_WINDOW；悬浮权限由用户手动允许。
 - Android Auto 未接入，原历史数据库不改变。单元测试不代表悬浮窗、全屏适配、真实充电及系统权限已在 OnePlus 真机验收。
 
+## V0.9.0 Android Auto 实验性接入
+- 使用官方 AndroidX Car App Library 1.4.0，按 IoT 连接设备状态页实现 ANT BMS 的只读投影。固定签名、包名不变；仅接受已知签名的车机主机。不伪装导航、媒体类别；没有自动启动连接、参数写入、车辆控制或手机界面镜像。
+- 手机需先停车连接 BMS 并保持前台监控服务；车机四行显示连接状态、电量及容量、功率及电压、压差及历史电耗估算续航。约每 2 秒检查变化并请求模板刷新，实际频率由主机决定；过期或停止后显示缺失值。GPS 速度及完整仪表仅在手机，模拟数据不进入车机。
+- 这是针对连接设备状态的实验候选，不代表 Android Auto 认可车辆仪表类别或 Google Play 审核通过。按照 [官方测试说明](https://developer.android.com/training/cars/testing)，使用 Desktop Head Unit 验证；真实车机需经 Google Play Internal Testing 等受信任分发，未知来源开关不适用于 Car App Library 应用。GitHub 固定签名 APK 可先用于手机更新；不保证直接出现在车机。Google Play 签名必须另外确保与原安装签名兼容。
+- BMS 连接诊断显示尝试、失败、请求、通知、有效实时帧、实时载荷解析拒绝、最后失败及 GPS 精度（过期留空）。手动开启本机收发捕获，最多 64 条、每条 256 字节，停止监控自动关闭；可复制或清空，不自动上传，不统计所有 CRC/分片拒绝原因。蓝牙写回调 2.5 秒超时重连，连接代次防止旧重连覆盖新连接，部分系统拒绝操作安全回退。计数仅当前进程。
+- 真实 ANT 固件、车机、后台权限和驾驶限制仍需实际停车测试，原历史数据库及 BMS 读协议不变。
+
 ## 固定签名（首次配置）
 在自己可信电脑安装 Java、openssl、GitHub CLI，登录有仓库权限的 GitHub 账户后执行：
 
@@ -64,7 +71,7 @@ cd MotoDash
 bash scripts/setup-signing.sh
 ```
 
-脚本创建或复用一份私有 PKCS12，保存在 `~/.motodash-signing/`；需离线备份全部文件。不要上传私钥到公开仓库或 Actions artifacts。之后在 [Actions](https://github.com/sockc/MotoDash/actions/workflows/android.yml) 手动 Run workflow。成功后下载 `MotoDash-v0.8.0-fixed-signed` 产物。CI 核验签名指纹，只有配置固定密钥才会输出正式可安装 APK，不分发临时 debug 签名。
+脚本创建或复用一份私有 PKCS12，保存在 `~/.motodash-signing/`；需离线备份全部文件。不要上传私钥到公开仓库或 Actions artifacts。之后在 [Actions](https://github.com/sockc/MotoDash/actions/workflows/android.yml) 手动 Run workflow。成功后下载 `MotoDash-v0.9.0-fixed-signed` 产物。CI 核验签名指纹，只有配置固定密钥才会输出正式可安装 APK，不分发临时 debug 签名。
 
 后续升级必须使用原签名与包名，并提高 versionCode。不要重复生成密钥。现有项目固定签名已配置，后续不应重新生成。
 
