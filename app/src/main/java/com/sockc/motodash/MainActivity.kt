@@ -71,28 +71,29 @@ private val ink:Color @Composable get()=LocalPalette.current.ink
 class MainActivity:ComponentActivity(){
     private var pendingAction:String?=null
     private var pendingAddress:String?=null
+    private var pendingChannel:AntChannel?=null
     private val prefs get()=getSharedPreferences("motodash",MODE_PRIVATE)
     private fun requiredBluetooth()=if(Build.VERSION.SDK_INT>=31)
         listOf(Manifest.permission.BLUETOOTH_SCAN,Manifest.permission.BLUETOOTH_CONNECT)
         else listOf(Manifest.permission.ACCESS_FINE_LOCATION)
     private fun bluetoothGranted()=requiredBluetooth().all{checkSelfPermission(it)==PackageManager.PERMISSION_GRANTED}
     private val permissions=registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()){
-        val a=pendingAction; val addr=pendingAddress;pendingAction=null;pendingAddress=null
-        if(a!=null&&bluetoothGranted())send(a,addr)
+        val a=pendingAction; val addr=pendingAddress;val channel=pendingChannel;pendingAction=null;pendingAddress=null;pendingChannel=null
+        if(a!=null&&bluetoothGranted())send(a,addr,channel)
     }
-    private fun start(action:String,address:String?=null){
+    private fun start(action:String,address:String?=null,channel:AntChannel?=null){
         val required=mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION)
         if(Build.VERSION.SDK_INT>=31)required+=requiredBluetooth()
         if(Build.VERSION.SDK_INT>=33)required+=Manifest.permission.POST_NOTIFICATIONS
         if(required.any{checkSelfPermission(it)!=PackageManager.PERMISSION_GRANTED}){
-            pendingAction=action;pendingAddress=address;permissions.launch(required.toTypedArray())
-        }else send(action,address)
+            pendingAction=action;pendingAddress=address;pendingChannel=channel;permissions.launch(required.toTypedArray())
+        }else send(action,address,channel)
     }
-    private fun send(action:String,address:String?=null){
+    private fun send(action:String,address:String?=null,channel:AntChannel?=null){
         if(LocalBackup.state.value.busy){Toast.makeText(this,"备份恢复中，请稍候",Toast.LENGTH_SHORT).show();return}
         val vehicle=action.startsWith("vehicle.")
         val target=if(vehicle)VehicleProbeService::class.java else MonitorService::class.java
-        val i=Intent(this,target).setAction(action).putExtra("address",address).putExtra("characteristic",address)
+        val i=Intent(this,target).setAction(action).putExtra("address",address).putExtra("characteristic",address).putExtra("ant_channel",channel?.name)
         val needsForeground=if(vehicle)action==VehicleProbeService.SCAN||action==VehicleProbeService.CONNECT
             else action !in listOf(MonitorService.STOP,MonitorService.RESET,MonitorService.LOG_READ,MonitorService.LOG_STOP,MonitorService.OVERLAY_ON,MonitorService.OVERLAY_OFF)
         if(needsForeground)startForegroundService(i) else startService(i)
@@ -118,7 +119,7 @@ class MainActivity:ComponentActivity(){
         val initial=loadSettings()
         saveSettings(initial)
         val savedAddress=prefs.getString("address",null)
-        MonitorService.data.value=MonitorService.data.value.copy(chosen=savedAddress)
+        MonitorService.data.update{d->if(d.active)d else d.copy(chosen=savedAddress,antChannel=AntChannel.parse(savedAddress?.let{prefs.getString("ant_channel_"+SessionStore.pack(it),null)}))}
         if(!LocalBackup.state.value.busy&&savedInstanceState==null&&initial.autoConnect&&savedAddress!=null&&!MonitorService.data.value.active&&bluetoothGranted()){
             send(MonitorService.CONNECT,savedAddress)
         }
@@ -133,7 +134,7 @@ class MainActivity:ComponentActivity(){
                 DashboardScreen(d,vehicle,sessions,settings,{settings=it;saveSettings(it)},ridePrefs,{ridePrefs=it;it.save(this,profile)},
                     {startActivity(Intent(this,DemoActivity::class.java).putExtra("profile",profile))},
                     {toggleOverlay(d.overlay)},
-                    {start(MonitorService.SCAN)},{start(MonitorService.CONNECT,it)},
+                    {start(MonitorService.SCAN)},{addr,channel->start(MonitorService.CONNECT,addr,channel)},
                     {send(MonitorService.STOP)},{send(MonitorService.RESET)},
                     {index,count->send(MonitorService.LOG_READ,index.toString()+":"+count)},{send(MonitorService.LOG_STOP)},
                     {action,arg->if(action==VehicleProbeService.SCAN||action==VehicleProbeService.CONNECT)start(action,arg) else send(action,arg)},
@@ -327,13 +328,23 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     Text("Android Auto · 实验性 BMS 状态页",fontWeight=FontWeight.Bold)
     Text("停车后先在手机连接蚂蚁，车机仅显示 BMS 电量、容量、功率、电压、压差和估算续航；不自动连接、不控制车辆。手机 GPS 速度及全屏仪表不变。需受信任安装渠道与 Android Auto 主机验证；GitHub APK 不保证在车机菜单出现。",fontSize=12.sp,color=muted)
     ReleasePanel(openRelease)
-    Text("MotoDash V0.10.2",fontSize=12.sp,color=muted)
+    Text("MotoDash V0.10.3",fontSize=12.sp,color=muted)
 }
-@Composable private fun ConnectionPanel(d:Dashboard,onScan:()->Unit,onConnect:(String)->Unit,onStop:()->Unit,onReset:()->Unit,now:Long){
+@Composable private fun ConnectionPanel(d:Dashboard,onScan:()->Unit,onConnect:(String,AntChannel)->Unit,onStop:()->Unit,onReset:()->Unit,now:Long){
     Text("蚂蚁 BMS · 只读连接",fontWeight=FontWeight.Bold)
+    var selected by rememberSaveable{mutableStateOf(d.antChannel.name)}
+    LaunchedEffect(d.chosen,d.antChannel){selected=d.antChannel.name}
+    val channel=AntChannel.parse(selected)
+    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        FilterChip(selected=channel==AntChannel.STANDARD,onClick={selected=AntChannel.STANDARD.name},label={Text("默认 FFE1")})
+        FilterChip(selected=channel==AntChannel.A,onClick={selected=AntChannel.A.name},label={Text("备用 A")})
+    }
+    if(channel==AntChannel.A)Text("FFF3 发送 / FFF4 接收。仅在停车、未使用蚂蚁蓝牙屏时选择 A；使用期间蓝牙屏可能无法与保护板通信。不可用于固件升级。",fontSize=12.sp,color=amber)
+    Text("不使用备用 B（避免影响蚂蚁充电器通信）；手动选择的通道按电池记忆，下次自动连接沿用。",fontSize=11.sp,color=muted)
+    if(d.active)Text("当前监控通道："+d.antChannel.title,fontSize=12.sp,color=muted)
     Button(onClick=onScan,modifier=Modifier.fillMaxWidth()){Text("扫描附近设备")}
-    d.chosen?.let{addr->OutlinedButton(onClick={onConnect(addr)},modifier=Modifier.fillMaxWidth()){Text("连接上次设备")}}
-    d.devices.forEach{device->OutlinedButton(onClick={onConnect(device.address)},modifier=Modifier.fillMaxWidth()){Text(device.name+"   "+device.rssi+" dBm")}}
+    d.chosen?.let{addr->OutlinedButton(onClick={onConnect(addr,channel)},modifier=Modifier.fillMaxWidth()){Text("连接上次设备 · "+channel.title)}}
+    d.devices.forEach{device->OutlinedButton(onClick={onConnect(device.address,channel)},modifier=Modifier.fillMaxWidth()){Text(device.name+"   "+device.rssi+" dBm")}}
     if(d.active){OutlinedButton(onClick=onStop,modifier=Modifier.fillMaxWidth()){Text("停止监控")};OutlinedButton(onClick=onReset,modifier=Modifier.fillMaxWidth()){Text("清空本次仪表统计（保留历史）")}}
     Text("GPS："+d.gpsStatus)
     Text("速度来源：GPS（小牛车速尚未验证）")
@@ -415,7 +426,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     }
 }
 
-@Composable private fun DashboardScreen(d:Dashboard,vehicle:VehicleState,sessions:SessionHistory,settings:DashboardSettings,update:(DashboardSettings)->Unit,prefs:RidePreferences,updatePrefs:(RidePreferences)->Unit,onDemo:()->Unit,onOverlay:()->Unit,onScan:()->Unit,onConnect:(String)->Unit,onStop:()->Unit,onReset:()->Unit,onReadLogs:(Int,Int)->Unit,onStopLogs:()->Unit,onVehicle:(String,String?)->Unit,openRelease:()->Unit){
+@Composable private fun DashboardScreen(d:Dashboard,vehicle:VehicleState,sessions:SessionHistory,settings:DashboardSettings,update:(DashboardSettings)->Unit,prefs:RidePreferences,updatePrefs:(RidePreferences)->Unit,onDemo:()->Unit,onOverlay:()->Unit,onScan:()->Unit,onConnect:(String,AntChannel)->Unit,onStop:()->Unit,onReset:()->Unit,onReadLogs:(Int,Int)->Unit,onStopLogs:()->Unit,onVehicle:(String,String?)->Unit,openRelease:()->Unit){
     var now by remember{mutableLongStateOf(SystemClock.elapsedRealtime())}
     LaunchedEffect(Unit){while(true){now=SystemClock.elapsedRealtime();delay(500)}}
     var tab by rememberSaveable{mutableIntStateOf(0)}

@@ -16,7 +16,7 @@ import java.util.UUID
 import kotlin.math.abs
 
 data class Device(val name:String,val address:String,val rssi:Int)
-data class Dashboard(val status:String="未连接",val devices:List<Device> = emptyList(),val battery:Battery?=null,val batteryAt:Long=0,val speed:Double?=null,val gpsAt:Long=0,val km:Double=0.0,val wh:Double=0.0,val pairedKm:Double=0.0,val active:Boolean=false,val chosen:String?=null,val gpsStatus:String="未启动",val history:List<LivePoint> = emptyList(),val logs:AntLogPage=AntLogPage(),val session:SessionRecord?=null,val pack:String?=null,val reminders:Set<Reminder> = emptySet(),val overlay:Boolean=false,val overlayStatus:String="",val diagnostics:AntDiagnostics=AntDiagnostics())
+data class Dashboard(val status:String="未连接",val devices:List<Device> = emptyList(),val battery:Battery?=null,val batteryAt:Long=0,val speed:Double?=null,val gpsAt:Long=0,val km:Double=0.0,val wh:Double=0.0,val pairedKm:Double=0.0,val active:Boolean=false,val chosen:String?=null,val gpsStatus:String="未启动",val history:List<LivePoint> = emptyList(),val logs:AntLogPage=AntLogPage(),val session:SessionRecord?=null,val pack:String?=null,val reminders:Set<Reminder> = emptySet(),val overlay:Boolean=false,val overlayStatus:String="",val diagnostics:AntDiagnostics=AntDiagnostics(),val antChannel:AntChannel=AntChannel.STANDARD)
 @SuppressLint("MissingPermission")
 class MonitorService:Service(){
     companion object {
@@ -37,6 +37,7 @@ class MonitorService:Service(){
     private var generation=0L;private var pendingAt=0L
     private var waitingMtu=false;private var profileIndex=0;private var profile:AntLinkProfile?=null
     private var route:AntRoute?=null;private var preferredRoute:String?=null;private var routeCount=1
+    private var antChannel=AntChannel.STANDARD
     private var infoPending=false;private var linkRx=0L;private var linkWrites=0L
     private var lastBattery:Battery?=null; private var lastBatteryAt=0L
     private var lastLocation:Location?=null; private var lastLocationAt=0L
@@ -119,7 +120,13 @@ class MonitorService:Service(){
         if(!startMonitor())return START_NOT_STICKY
         when(intent?.action){
             SCAN -> scan()
-            CONNECT -> intent.getStringExtra("address")?.let{address=it;retry=0;profileIndex=0;preferredRoute=prefs.getString("ant_route_"+SessionStore.pack(it),null);data.update{d->d.copy(logs=AntLogPage())};prefs.edit().putString("address",it).apply();data.update{d->d.copy(chosen=it)};connect()}
+            CONNECT -> intent.getStringExtra("address")?.let{address=it;retry=0;profileIndex=0
+                val pack=SessionStore.pack(it)
+                antChannel=AntChannel.parse(intent.getStringExtra("ant_channel")?:prefs.getString("ant_channel_"+pack,null))
+                preferredRoute=prefs.getString("ant_route_"+pack+"_"+antChannel.name,null)
+                data.update{d->d.copy(logs=AntLogPage(),chosen=it,antChannel=antChannel)}
+                prefs.edit().putString("address",it).putString("ant_channel_"+pack,antChannel.name).apply()
+                connect()}
         }
         return START_NOT_STICKY
     }
@@ -149,7 +156,7 @@ class MonitorService:Service(){
         stopScan();closeLink();val addr=address?:return
         packKey=SessionStore.pack(addr)
         data.update{it.copy(pack=packKey)}
-        status("连接中…")
+        status("连接中… · "+antChannel.title)
         diag{it.copy(attempts=it.attempts+1,stage="CONNECT",mtu=null,properties="",profile="",linkNotifications=0,linkWriteCallbacks=0,subscription="",services="")}
         try{gatt=adapter.getRemoteDevice(addr).connectGatt(this,false,callback,BluetoothDevice.TRANSPORT_LE)}catch(e:Exception){fail("连接失败");return}
         val attempt=gatt;if(attempt==null){fail("连接未建立");return};handler.postDelayed({if(gatt===attempt&&!ready)fail("连接超时")},15000)
@@ -191,14 +198,14 @@ class MonitorService:Service(){
             val service=g.getService(SERVICE)
             val ids=listOf(0xffe1,0xfff1,0xfff2,0xfff3,0xfff4,0xfff5,0xfff6)
             val features=ids.mapNotNull{id->service?.getCharacteristic(characteristicId(id))?.let{q->AntGattFeature(id,q.properties,q.getDescriptor(CCC)!=null)}}
-            val routes=AntChannelPlan.routes(features,preferredRoute)
+            val routes=AntChannelPlan.routes(features,antChannel,preferredRoute)
             routeCount=routes.size.coerceAtLeast(1)
             val selected=routes.getOrNull(profileIndex%routeCount)
             val tx=selected?.let{service?.getCharacteristic(characteristicId(it.tx))}
             val rx=selected?.let{service?.getCharacteristic(characteristicId(it.rx))}
             val d=rx?.getDescriptor(CCC)
             diag{it.copy(services=features.joinToString(","){q->q.id.toString(16)+":0x"+q.properties.toString(16)+(if(q.hasCcc)"+CCC" else "")},candidateCount=routes.size)}
-            if(status!=BluetoothGatt.GATT_SUCCESS||selected==null||tx==null||rx==null||d==null){fail("不兼容的 ANT BLE 通道");return@post}
+            if(status!=BluetoothGatt.GATT_SUCCESS||selected==null||tx==null||rx==null||d==null){fail("所选通道不受支持 · 请停车核对官方 App");return@post}
             val notify=rx.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY!=0
             route=selected;profile=selected.profile;characteristic=tx;notifyCharacteristic=rx
             diag{it.copy(stage="SUBSCRIBE",profile=selected.label,properties="TX:0x"+tx.properties.toString(16)+" RX:0x"+rx.properties.toString(16),subscription=if(notify)"NOTIFY" else "INDICATE",events=(it.events+"尝试 ${selected.label}").takeLast(40))}
@@ -214,7 +221,7 @@ class MonitorService:Service(){
             ready=true;infoPending=route?.tx==0xffe1
             diag{it.copy(stage="READ")}
             this@MonitorService.status("等待 BMS 响应 · "+route?.label.orEmpty())
-            handler.postDelayed({if(gatt===g&&lastBatteryAt==0L&&linkRx==0L)fail("当前通道无 BLE 通知 · 切换候选通道",true)},6500)
+            handler.postDelayed({if(gatt===g&&lastBatteryAt==0L&&linkRx==0L)fail("当前通道无 BLE 通知 · 尝试其他读取模式",true)},6500)
             handler.postDelayed({if(gatt===g&&lastBatteryAt==0L)fail(if(linkRx==0L)"无 BLE 通知 · 尝试其他读取模式" else "收到通知但无有效实时帧 · 尝试其他读取模式",true)},12000)
             handler.postDelayed({poll(g)},350)
         }}
@@ -270,7 +277,7 @@ class MonitorService:Service(){
                 val key=packKey
                 if(selected!=null&&key!=null){
                     preferredRoute=selected.key;profileIndex=0
-                    prefs.edit().putString("ant_route_"+key,selected.key).apply()
+                    prefs.edit().putString("ant_route_"+key+"_"+antChannel.name,selected.key).apply()
                     diag{it.copy(events=(it.events+"有效实时帧: "+selected.label).takeLast(40))}
                 }
             }
