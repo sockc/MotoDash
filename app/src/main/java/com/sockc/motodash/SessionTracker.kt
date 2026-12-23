@@ -68,7 +68,7 @@ class SessionTracker(private val ids:()->String={UUID.randomUUID().toString()}){
                 val discharge=(p.power.coerceAtLeast(0.0)+s.power.coerceAtLeast(0.0))/2*hours
                 val charge=((-p.power).coerceAtLeast(0.0)+(-s.power).coerceAtLeast(0.0))/2*hours
                 val ah=((-p.current).coerceAtLeast(0.0)+(-s.current).coerceAtLeast(0.0))/2*hours
-                val km=if(kind==SessionKind.RIDE&&p.speed!=null&&s.speed!=null)(p.speed+s.speed)/2*hours else 0.0
+                val km=if(kind==SessionKind.RIDE&&p.speed!=null&&s.speed!=null&&(p.speed>=2.0||s.speed>=2.0))(p.speed+s.speed)/2*hours else 0.0
                 val updated=r.copy(end=s.wall,seconds=r.seconds+dt,km=r.km+km,dischargeWh=r.dischargeWh+discharge,chargeWh=r.chargeWh+charge,chargeAh=r.chargeAh+ah,endSoc=s.soc,maxDelta=maxOf(r.maxDelta,s.delta),maxTemp=maxOf(r.maxTemp,s.temperature),maxSpeed=maxOf(r.maxSpeed,if(kind==SessionKind.RIDE)s.speed?:0.0 else 0.0),gpsMissing=r.gpsMissing||s.speed==null)
                 record=updated
                 if(updated.qualified&&(lastCheckpoint==0.0||updated.seconds-lastCheckpoint>=15.0)){

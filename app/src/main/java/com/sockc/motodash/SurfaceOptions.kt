@@ -1,0 +1,45 @@
+package com.sockc.motodash
+
+import android.content.Context
+import java.util.Locale
+
+enum class SurfaceMetric(val label:String){
+    SOC("电量"),RANGE("综合续航"),DYNAMIC("动态续航"),DELTA("压差"),VOLTAGE("总电压"),CURRENT("电流"),
+    REMAIN("剩余容量"),CAPACITY("额定容量"),TEMP("电池温度"),MOS("MOS 温度"),DISTANCE("本次里程"),
+    HISTORY("历史电耗"),RECENT("近10km电耗"),ENERGY("剩余估算能量"),PEAK("峰值功率"),AVERAGE("本次平均电耗"),MIN("最低电芯"),MAX("最高电芯"),
+    R30("30km/h续航"),R40("40km/h续航"),R50("50km/h续航"),R60("60km/h续航"),R70("70km/h续航"),R80("80km/h续航");
+    fun value(v:WebDashboardSnapshot):String{
+        fun fmt(n:Double?,digits:Int,unit:String)=n?.takeIf{it.isFinite()}?.let{String.format(Locale.ROOT,"%."+digits+"f",it)+unit}?:"—"
+        return when(this){
+            SOC->v.soc?.let{"$it%"}?:"—";RANGE->fmt(v.range,0," km");DYNAMIC->fmt(v.dynamicRange,0," km")
+            DELTA->v.delta?.let{"$it mV"}?:"—";VOLTAGE->fmt(v.voltage,2," V");CURRENT->fmt(v.current,1," A")
+            REMAIN->fmt(v.remaining,1," Ah");CAPACITY->fmt(v.capacity,1," Ah");TEMP->fmt(v.temp?.toDouble(),0," °C");MOS->fmt(v.mos?.toDouble(),0," °C")
+            DISTANCE->fmt(v.distance,2," km");HISTORY->fmt(v.consumption,0," Wh/km");RECENT->fmt(v.recentConsumption,0," Wh/km")
+            ENERGY->fmt(v.energyKwh,2," kWh");PEAK->fmt(v.peakPower,2," kW");AVERAGE->fmt(v.averageConsumption,0," Wh/km")
+            MIN->v.minCell?:"—";MAX->v.maxCell?:"—"
+            else->fmt(v.speedRanges.firstOrNull{it.first==name.drop(1).toIntOrNull()}?.second,0," km")
+        }
+    }
+}
+data class SurfaceOptions(val compact:List<SurfaceMetric> = compactDefault,val wide:List<SurfaceMetric> = wideDefault,
+    val brightness:Int=20,val opacity:Int=90,val speedLimit:Int=120,val powerLimit:Int=10){
+    companion object{
+        val compactDefault=listOf(SurfaceMetric.SOC,SurfaceMetric.RANGE,SurfaceMetric.DELTA)
+        val wideDefault=listOf(SurfaceMetric.VOLTAGE,SurfaceMetric.CURRENT,SurfaceMetric.REMAIN,SurfaceMetric.CAPACITY,SurfaceMetric.TEMP,SurfaceMetric.MOS,SurfaceMetric.DISTANCE,SurfaceMetric.DYNAMIC)
+        fun read(c:Context):SurfaceOptions{
+            val p=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
+            fun list(key:String,defaults:List<SurfaceMetric>):List<SurfaceMetric>{
+                val parsed=p.getString(key,null)?.split(",")?.mapNotNull{n->SurfaceMetric.entries.firstOrNull{it.name==n}}
+                return parsed?.takeIf{it.size==defaults.size&&it.distinct().size==it.size}?:defaults
+            }
+            return SurfaceOptions(list("aa_compact_metrics",compactDefault),list("aa_wide_metrics",wideDefault),
+                p.getInt("aa_wall_brightness",20).coerceIn(0,40),p.getInt("aa_wall_opacity",90).coerceIn(75,100),
+                p.getInt("aa_speed_scale",120).takeIf{it in listOf(80,100,120,160)}?:120,p.getInt("aa_power_scale",10).takeIf{it in listOf(5,10,15,20)}?:10)
+        }
+    }
+    fun save(c:Context){
+        c.getSharedPreferences("motodash",Context.MODE_PRIVATE).edit().putString("aa_compact_metrics",compact.joinToString(","){it.name})
+            .putString("aa_wide_metrics",wide.joinToString(","){it.name}).putInt("aa_wall_brightness",brightness).putInt("aa_wall_opacity",opacity)
+            .putInt("aa_speed_scale",speedLimit).putInt("aa_power_scale",powerLimit).apply()
+    }
+}

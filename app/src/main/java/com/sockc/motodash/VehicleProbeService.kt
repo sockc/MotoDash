@@ -185,7 +185,7 @@ class VehicleProbeService:Service(){
     private fun receive(g:BluetoothGatt,c:BluetoothGattCharacteristic,value:ByteArray){handler.post{
         if(gatt!==g||subscribed?.let{key(it)}!=key(c))return@post
         val t=now();val dash=MonitorService.data.value
-        val gps=dash.speed?.takeIf{LiveHistory.fresh(t,dash.gpsAt)}
+        val gps=dash.speed?.takeIf{dash.speedSource==SpeedSource.GPS&&LiveHistory.fresh(t,dash.gpsAt)}
         state.update{s->
             val frame=VehicleDiagnostics.frame(t-s.startedAt,c.uuid.toString(),value,gps)
             s.copy(frames=VehicleDiagnostics.append(s.frames,frame),received=s.received+1)

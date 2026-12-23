@@ -1,0 +1,50 @@
+package com.sockc.motodash
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlinx.coroutines.flow.MutableStateFlow
+
+/** Independent app-private derived model, keyed by battery and verified speed source. */
+object RangeLearningStore{
+    data class State(val pack:String?=null,val source:SpeedSource=SpeedSource.GPS,val profile:RangeProfile=RangeProfile())
+    val state=MutableStateFlow(State())
+    private var previous:EnergySample?=null
+    private var dirty=false
+    private var lastWrite=0L
+    private fun key(pack:String,source:SpeedSource)="range4_"+pack+"_"+source.name
+    private fun prefs(c:Context)=c.getSharedPreferences("range_learning",Context.MODE_PRIVATE)
+    private fun read(c:Context,pack:String,source:SpeedSource):RangeProfile=runCatching{
+        val json=JSONObject(prefs(c).getString(key(pack,source),"{}")?:"{}")
+        val bins=mutableMapOf<Int,SpeedBin>()
+        val b=json.optJSONArray("bins")?:JSONArray()
+        for(i in 0 until b.length()){val a=b.getJSONArray(i);val s=a.getInt(0);val km=a.getDouble(1);val wh=a.getDouble(2);val wall=a.getLong(3)
+            if(s in 10..120&&s%10==0&&km.isFinite()&&km>=0&&wh.isFinite()&&wall>0)bins[s]=SpeedBin(km,wh,wall)}
+        val recent=mutableListOf<EnergySlice>();val r=json.optJSONArray("recent")?:JSONArray()
+        for(i in 0 until minOf(r.length(),1000)){val a=r.getJSONArray(i);val km=a.getDouble(0);val wh=a.getDouble(1)
+            if(km.isFinite()&&km>0&&km<=0.25&&wh.isFinite())recent+=EnergySlice(km,wh)}
+        RangeProfile(bins,recent.takeIf{it.sumOf{r->r.km}<=10.00001}?:emptyList())
+    }.getOrDefault(RangeProfile())
+    fun flush(c:Context){
+        val s=state.value;val pack=s.pack?:return
+        if(!dirty)return
+        val b=JSONArray();s.profile.bins.forEach{(n,v)->b.put(JSONArray().put(n).put(v.km).put(v.wh).put(v.wall))}
+        val r=JSONArray();s.profile.recent.forEach{r.put(JSONArray().put(it.km).put(it.wh))}
+        prefs(c).edit().putString(key(pack,s.source),JSONObject().put("bins",b).put("recent",r).toString()).apply()
+        dirty=false
+    }
+    fun select(c:Context,pack:String?,source:SpeedSource){
+        if(state.value.pack==pack&&state.value.source==source)return
+        flush(c);previous=null;state.value=State(pack,source,if(pack!=null)read(c,pack,source)else RangeProfile())
+    }
+    fun step(c:Context,sample:EnergySample?,wall:Long){
+        if(sample==null){previous=null;flush(c);return}
+        select(c,sample.pack,sample.source)
+        val segment=RangeSegments.between(previous,sample);previous=sample
+        if(segment!=null){
+            state.value=state.value.copy(profile=state.value.profile.add(segment.first,segment.second,wall))
+            dirty=true
+            if(sample.at-lastWrite>=15000L){flush(c);lastWrite=sample.at}
+        }
+    }
+}

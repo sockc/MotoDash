@@ -198,7 +198,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
 }
 @Composable private fun GaugePair(m:Metrics,compact:Boolean){
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-        Gauge(if(m.demo)"模拟速度" else "实时速度 · GPS",fmt(m.speed,0),"km/h",m.speed?.div(120.0)?.toFloat(),ink,Modifier.weight(1f),compact)
+        Gauge(if(m.demo)"模拟速度" else "实时速度 · "+(m.d.speedSource?.label?:"等待定位"),fmt(m.speed,0),"km/h",m.speed?.div(120.0)?.toFloat(),ink,Modifier.weight(1f),compact)
         Gauge("电池功率 · "+batteryMode(m.b),fmt(m.b?.power?.div(1000.0),2),"kW",m.b?.let{abs(it.power)/10000f},mint,Modifier.weight(1f),compact)
     }
 }
@@ -333,11 +333,13 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
         FilterChip(selected=aaGrid,onClick={aaGrid=true;aaPrefs.edit().putBoolean("aa_grid",true).apply()},label={Text("六宫格")})
         FilterChip(selected=!aaGrid,onClick={aaGrid=false;aaPrefs.edit().putBoolean("aa_grid",false).apply()},label={Text("经典列表")})
     }
-    Text("停车后修改，断开并重连 Android Auto 后生效。时速来自手机 GPS，不是小牛原车速度；数据过期留空。车机字体、分屏和音乐由 Android Auto 主机管理；可在手机 Android Auto 设置中开启应用快捷控制。本页仍是实验性接入，不保证所有主机兼容。",fontSize=12.sp,color=muted)
+    Text("停车后修改，断开并重连 Android Auto 后生效。时速来自有效手机定位，小牛原车速度尚未验证；数据过期留空。车机字体、分屏和音乐由 Android Auto 主机管理；可在手机 Android Auto 设置中开启应用快捷控制。本页仍是实验性接入，不保证所有主机兼容。",fontSize=12.sp,color=muted)
     HorizontalDivider()
     WebDashboardPanel()
     HorizontalDivider()
+    Rc4RideSettings()
     SurfaceProbePanel()
+    Rc4SurfaceSettings()
     ReleasePanel(openRelease)
     Text("MotoDash V0.13.0 RC2",fontSize=12.sp,color=muted)
 }
@@ -358,7 +360,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     d.devices.forEach{device->OutlinedButton(onClick={onConnect(device.address,channel)},modifier=Modifier.fillMaxWidth()){Text(device.name+"   "+device.rssi+" dBm")}}
     if(d.active){OutlinedButton(onClick=onStop,modifier=Modifier.fillMaxWidth()){Text("停止监控")};OutlinedButton(onClick=onReset,modifier=Modifier.fillMaxWidth()){Text("清空本次仪表统计（保留历史）")}}
     Text("GPS："+d.gpsStatus)
-    Text("速度来源：GPS（小牛车速尚未验证）")
+    Text("速度来源："+(d.speedSource?.label?:"等待有效速度")+"（小牛车速尚未验证）")
     AntDiagnosticPanel(d,now)
     Text("仅发送实时及日志读请求，不修改 BMS 参数或控制车辆。首次连接请退出蚂蚁官方 App。",color=muted,fontSize=12.sp)
 }
@@ -491,7 +493,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
                             0->{BatteryPanel(b,wide);ChargingPanel(b,speed)}
                             1->AntLogPanel(d.logs,b!=null,pack,onReadLogs,onStopLogs)
                             2->BatteryHealthPanel(b,pack)
-                            3->CapacityPanel(b,pack,sessions,d.session,prefs)
+                            3->{Rc4RangePanel(d,prefs);CapacityPanel(b,pack,sessions,d.session,prefs)}
                             else->AlarmHistoryPanel(pack)
                         }
                     }
@@ -990,7 +992,7 @@ class DemoActivity:ComponentActivity(){
             }
             if(landscape){
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
-                    FullNumber(if(m.demo)"模拟速度" else "速度 · GPS",fmt(m.speed,0),"km/h",ink,Modifier.weight(1f),true)
+                    FullNumber(if(m.demo)"模拟速度" else "速度 · "+(m.d.speedSource?.label?:"等待定位"),fmt(m.speed,0),"km/h",ink,Modifier.weight(1f),true)
                     FullNumber("电池功率",fmt(m.b?.power?.div(1000.0),2),"kW",mint,Modifier.weight(1f),true)
                     Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)){
                         BatteryStrip(m.b)
@@ -998,7 +1000,7 @@ class DemoActivity:ComponentActivity(){
                     }
                 }
             }else{
-                FullNumber(if(m.demo)"模拟速度" else "速度 · GPS",fmt(m.speed,0),"km/h",ink,Modifier.fillMaxWidth(),false)
+                FullNumber(if(m.demo)"模拟速度" else "速度 · "+(m.d.speedSource?.label?:"等待定位"),fmt(m.speed,0),"km/h",ink,Modifier.fillMaxWidth(),false)
                 FullNumber("电池功率",fmt(m.b?.power?.div(1000.0),2),"kW",mint,Modifier.fillMaxWidth(),false)
                 BatteryStrip(m.b)
                 Metric("预计续航",fmt(m.range,0)+" km",Modifier.fillMaxWidth())

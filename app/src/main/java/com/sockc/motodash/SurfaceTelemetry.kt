@@ -28,6 +28,7 @@ class SurfaceTelemetry{
             remaining=raw.remaining.takeIf{battery},capacity=raw.capacity.takeIf{battery},
             temp=raw.temp.takeIf{battery},mos=raw.mos.takeIf{battery},consumption=raw.consumption.takeIf{battery},
             cells=if(battery&&gps)raw.cells else emptyList(),
+            speedSource=raw.speedSource.takeIf{gps},recentConsumption=raw.recentConsumption.takeIf{battery},dynamicRange=raw.dynamicRange.takeIf{battery},energyKwh=raw.energyKwh.takeIf{battery},peakPower=raw.peakPower.takeIf{battery},averageConsumption=raw.averageConsumption.takeIf{battery},minCell=raw.minCell.takeIf{battery},maxCell=raw.maxCell.takeIf{battery},speedRanges=if(battery)raw.speedRanges else emptyList(),
             state=if(!battery&&raw.state!="stopped")"waiting" else raw.state)
         val dt=(now-lastFrameAt).coerceIn(0,100).toDouble()
         val gain=1-exp(-dt/105.0)

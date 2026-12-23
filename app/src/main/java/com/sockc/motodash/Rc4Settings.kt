@@ -1,0 +1,137 @@
+package com.sockc.motodash
+
+import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
+
+@Composable fun Rc4RideSettings(){
+    val c=LocalContext.current
+    val p=remember(c){c.getSharedPreferences("motodash",Context.MODE_PRIVATE)}
+    var speed by remember{mutableStateOf(SpeedMode.parse(p.getString("speed_mode",null)))}
+    var mode by remember{mutableStateOf(RecordMode.parse(p.getString("record_mode",null)))}
+    val d by MonitorService.data.collectAsState()
+    val manual by MonitorService.manualRide.collectAsState()
+    Text("车速来源",fontWeight=FontWeight.Bold)
+    Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+        listOf(SpeedMode.AUTO to "自动",SpeedMode.GPS to "手机定位",SpeedMode.VEHICLE to "车辆").forEach{(m,label)->
+            FilterChip(selected=speed==m,onClick={speed=m;p.edit().putString("speed_mode",m.name).apply()},label={Text(label)})
+        }
+    }
+    Text("车辆车速解码尚未验证；选择车辆模式会显示缺失，自动模式使用有效手机定位。",fontSize=12.sp)
+    Text("骑行记录",fontWeight=FontWeight.Bold)
+    Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+        listOf(RecordMode.SMART to "智能",RecordMode.AA_ONLY to "仅车机",RecordMode.MANUAL to "手动").forEach{(m,label)->
+            FilterChip(selected=mode==m,onClick={mode=m;MonitorService.manualRide.value=false;p.edit().putString("record_mode",m.name).apply()},label={Text(label)})
+        }
+    }
+    Text("车机 "+(if(d.aaConnected)"已连接" else "未确认连接")+" · "+(if(d.recording)"骑行记录中" else "等待骑行")+" · "+d.gpsStatus,fontSize=12.sp)
+    if(mode==RecordMode.MANUAL)OutlinedButton(enabled=d.active,onClick={MonitorService.manualRide.value=!manual}){Text(if(manual)"结束手动记录" else "开始手动记录")}
+    Text("需有效 BMS 和速度，连续约3秒有负载的移动才开始骑行记录；充电和电池健康独立。停车设置。",fontSize=12.sp)
+}
+@Composable fun Rc4SurfaceSettings(){
+    val c=LocalContext.current
+    val scope=rememberCoroutineScope()
+    var options by remember{mutableStateOf(SurfaceOptions.read(c))}
+    fun update(next:SurfaceOptions){options=next;next.save(c)}
+    var day by remember{mutableStateOf(false)}
+    var revision by remember{mutableLongStateOf(0L)}
+    var busy by remember{mutableStateOf(false)}
+    var message by remember{mutableStateOf("")}
+    var preview by remember{mutableStateOf<android.graphics.Bitmap?>(null)}
+    LaunchedEffect(day,revision){preview=withContext(Dispatchers.IO){SurfaceWallpaper.load(c,day)}}
+    val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null){
+            val targetDay=day;busy=true
+            scope.launch{
+                val result=withContext(Dispatchers.IO){runCatching{SurfaceWallpaper.importImage(c,uri,targetDay)}}
+                message=if(result.isSuccess)"壁纸已保存" else "图片读取失败，原壁纸保留"
+                busy=false;revision++
+            }
+        }
+    }
+    Text("车机自定义壁纸",fontWeight=FontWeight.Bold)
+    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        FilterChip(selected=!day,enabled=!busy,onClick={day=false},label={Text("夜间")})
+        FilterChip(selected=day,enabled=!busy,onClick={day=true},label={Text("白天")})
+        OutlinedButton(enabled=!busy,onClick={pick.launch(arrayOf("image/*"))}){Text("选择图片")}
+    }
+    preview?.let{Image(it.asImageBitmap(),contentDescription="壁纸原图预览",modifier=Modifier.fillMaxWidth().height(100.dp),contentScale=ContentScale.Crop)}
+    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        OutlinedButton(enabled=!busy,onClick={SurfaceWallpaper.remove(c,day);revision++;message="已恢复默认"}){Text("恢复默认壁纸")}
+        if(message.isNotEmpty())Text(message,fontSize=12.sp)
+    }
+    Text("壁纸亮度 "+options.brightness+"%（安全背景混合）",fontSize=12.sp)
+    Slider(value=options.brightness.toFloat(),onValueChange={update(options.copy(brightness=it.toInt()))},valueRange=0f..40f)
+    Text("卡片不透明度 "+options.opacity+"%",fontSize=12.sp)
+    Slider(value=options.opacity.toFloat(),onValueChange={update(options.copy(opacity=it.toInt()))},valueRange=75f..100f)
+    Text("分屏与全屏字段",fontWeight=FontWeight.Bold)
+    var wide by remember{mutableStateOf(false)}
+    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        FilterChip(selected=!wide,onClick={wide=false},label={Text("主仪表 3 项")})
+        FilterChip(selected=wide,onClick={wide=true},label={Text("全屏右侧 8 项")})
+    }
+    val list=if(wide)options.wide else options.compact
+    list.forEachIndexed{i,v->
+        var open by remember(wide,i){mutableStateOf(false)}
+        Box{
+            OutlinedButton(onClick={open=true},modifier=Modifier.fillMaxWidth()){Text((i+1).toString()+"  "+v.label)}
+            DropdownMenu(expanded=open,onDismissRequest={open=false}){
+                SurfaceMetric.entries.forEach{item->
+                    DropdownMenuItem(text={Text(item.label)},onClick={
+                        val next=list.toMutableList();val existing=next.indexOf(item)
+                        if(existing>=0)next[existing]=v
+                        next[i]=item
+                        update(if(wide)options.copy(wide=next)else options.copy(compact=next));open=false
+                    })
+                }
+            }
+        }
+    }
+    Text("时速表量程",fontSize=12.sp)
+    Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+        listOf(80,100,120,160).forEach{n->FilterChip(selected=options.speedLimit==n,onClick={update(options.copy(speedLimit=n))},label={Text(n.toString())})}
+    }
+    Text("功率表量程 kW",fontSize=12.sp)
+    Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+        listOf(5,10,15,20).forEach{n->FilterChip(selected=options.powerLimit==n,onClick={update(options.copy(powerLimit=n))},label={Text(n.toString())})}
+    }
+    OutlinedButton(onClick={update(SurfaceOptions())}){Text("恢复默认仪表字段与量程")}
+}
+@Composable fun Rc4RangePanel(d:Dashboard,prefs:RidePreferences){
+    val model by RangeLearningStore.state.collectAsState()
+    val history by SessionStore.state.collectAsState()
+    val now=android.os.SystemClock.elapsedRealtime()
+    val b=d.battery?.takeIf{d.active&&LiveHistory.fresh(now,d.batteryAt)}
+    val profile=model.profile.takeIf{model.pack!=null&&model.pack==d.pack}
+    fun fmt(n:Double?,digits:Int=0)=n?.let{String.format(Locale.ROOT,"%."+digits+"f",it)}?:"—"
+    fun range(consumption:Double?)=SessionStats.range(b?.remaining,consumption,prefs.nominalV,prefs.reserve)
+    val combined=SessionStats.recentConsumption(SessionStats.combined(history.rows,d.session),d.pack)
+    Text("智能续航预测",fontWeight=FontWeight.Bold)
+    Text("综合 "+fmt(range(combined))+" km · 动态 "+fmt(range(profile?.recentConsumption))+" km")
+    Text("近10km移动电耗 "+fmt(profile?.recentConsumption,1)+" Wh/km · 有效里程 "+fmt(profile?.recentKm,1)+" km",fontSize=12.sp)
+    Text("定速模型 · "+model.source.label+" · 5km有效加权样本起算",fontSize=12.sp)
+    for(n in 20..80 step 10){
+        val bin=profile?.bin(n,System.currentTimeMillis())
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+            Text("$n km/h",modifier=Modifier.weight(1f))
+            Text(if(bin?.consumption==null)"学习中 "+fmt(bin?.km?:0.0,1)+" km" else fmt(bin.consumption,1)+" Wh/km",modifier=Modifier.weight(1.5f))
+            Text(fmt(range(bin?.consumption))+" km",modifier=Modifier.weight(1f))
+        }
+    }
+    Text("剩余能量按剩余 Ah × 标称电压估算，续航按预留比例扣减；不保证实际行驶距离。",fontSize=12.sp)
+}

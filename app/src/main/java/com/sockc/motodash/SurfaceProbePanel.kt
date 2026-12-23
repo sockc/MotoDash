@@ -69,9 +69,9 @@ private object AaMode{
             FilterChip(selected=theme==key,onClick={theme=key;prefs.edit().putString("aa_surface_theme",key).apply()},label={Text(label)})
         }
     }
-    Text("原生车机诊断 · RC3",fontWeight=FontWeight.Bold)
+    Text("原生车机诊断 · RC4",fontWeight=FontWeight.Bold)
     Text(diag.report(),fontSize=12.sp)
     OutlinedButton(onClick={
-        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("MotoDash Surface RC3",diag.report()))
+        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("MotoDash Surface RC4",diag.report()))
     },modifier=Modifier.fillMaxWidth()){Text("复制原生仪表诊断")}
 }

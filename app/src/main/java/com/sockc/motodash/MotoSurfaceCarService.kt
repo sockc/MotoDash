@@ -37,11 +37,11 @@ class MotoSurfaceCarService:CarAppService(){
     }
 }
 data class SurfaceProbeDiagnostic(
-    val stage:String="未打开 RC3",val width:Int=0,val height:Int=0,val dpi:Int=0,
+    val stage:String="未打开 RC4",val width:Int=0,val height:Int=0,val dpi:Int=0,
     val visible:String="—",val stable:String="—",val area:String="—",val layout:String="—",
     val frames:Long=0,val errors:Int=0
 ){
-    fun report()="MotoDash Android Auto Surface RC3\nstage=$stage surface=${width}x$height dpi=$dpi\nvisible=$visible stable=$stable\narea=$area layout=$layout frames=$frames errors=$errors"
+    fun report()="MotoDash Android Auto Surface RC4\nstage=$stage surface=${width}x$height dpi=$dpi\nvisible=$visible stable=$stable\narea=$area layout=$layout frames=$frames errors=$errors"
 }
 object SurfaceProbeDiagnostics{
     val state=MutableStateFlow(SurfaceProbeDiagnostic())
@@ -59,6 +59,10 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
     private val renderer=SurfaceDashboardRenderer()
     private var hostDark=true
     private var themeMode="auto"
+    private var options=SurfaceOptions()
+    private var wallpaper:android.graphics.Bitmap?=null
+    private var wallpaperRevision=Long.MIN_VALUE
+    private var wallpaperDay:Boolean?=null
     private var lastPublish=0L
     private var animating=false
     fun refreshHostTheme(){
@@ -80,7 +84,7 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
     }
     private fun clearSurface(){
         runCatching{surface?.release()}
-        surface=null;telemetry.reset();animating=false
+        surface=null;telemetry.reset();animating=false;wallpaper?.recycle();wallpaper=null;wallpaperRevision=Long.MIN_VALUE;wallpaperDay=null
     }
     private fun rect(r:Rect)=ProbeRect(r.left,r.top,r.right,r.bottom)
     private val callback=object:SurfaceCallback{
@@ -116,10 +120,10 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
             }
             override fun onStop(owner:LifecycleOwner){
                 runCatching{carContext.getCarService(AppManager::class.java).setSurfaceCallback(null)}
-                handler.post{running=false;handler.removeCallbacks(draw);clearSurface();publish("已离开 RC3")}
+                handler.post{running=false;handler.removeCallbacks(draw);clearSurface();publish("已离开 RC4")}
             }
             override fun onDestroy(owner:LifecycleOwner){
-                handler.post{running=false;handler.removeCallbacks(draw);clearSurface();publish("RC3 已关闭");worker.quitSafely()}
+                handler.post{running=false;handler.removeCallbacks(draw);clearSurface();publish("RC4 已关闭");worker.quitSafely()}
             }
         })
     }
@@ -141,10 +145,16 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
                 if(telemetry.needsSample(now)){
                     val d=MonitorService.data.value
                     telemetry.update(WebDashboardSnapshot.sample(d,now,SessionStore.state.value.rows,RidePreferences.read(carContext,d.pack)),now)
+                    options=SurfaceOptions.read(carContext)
                     themeMode=carContext.getSharedPreferences("motodash",android.content.Context.MODE_PRIVATE).getString("aa_surface_theme","auto")?:"auto"
                 }
                 val day=when(themeMode){"day"->true;"night"->false;else->!hostDark}
-                telemetry.frame(now)?.let{animating=it.animating;renderer.draw(canvas,safe,layout.wide,it,day);painted=true}
+                val revision=SurfaceWallpaper.revision(carContext,day)
+                if(wallpaperRevision!=revision||wallpaperDay!=day){
+                    wallpaper?.recycle();wallpaper=SurfaceWallpaper.load(carContext,day)
+                    wallpaperRevision=revision;wallpaperDay=day
+                }
+                telemetry.frame(now)?.let{animating=it.animating;renderer.draw(canvas,safe,layout.wide,it,day,options,wallpaper);painted=true}
             }
         }catch(e:Exception){errors++;publish("绘制失败")}
         finally{
