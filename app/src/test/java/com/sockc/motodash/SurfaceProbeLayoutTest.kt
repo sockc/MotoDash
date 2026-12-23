@@ -42,6 +42,39 @@ class SurfaceProbeLayoutTest{
         assertEquals(22,SurfaceProbeLayout.statusHeight(357,140))
         assertTrue(SurfaceProbeLayout.statusHeight(80,140)<=8)
     }
+    @Test fun exactCalibratedFullAndSplit(){
+        val wide=ProbeRect(11,162,629,399);val split=ProbeRect(291,87,620,388)
+        fun plan(r:ProbeRect,on:Boolean=true,api:Int=7,native:Boolean=true)=SurfaceExpansion.plan(
+            SurfaceProbeLayout.calculate(640,410,140,r,r)!!,640,410,140,r,r,api,native,on)
+        assertEquals(ProbeRect(11,106,629,399),plan(wide).body)
+        assertEquals("calibrated-wide",plan(wide).mode)
+        assertNull(plan(wide).tripBand)
+        assertEquals(split,plan(split).body)
+        assertEquals(ProbeRect(363,31,620,87),plan(split).tripBand)
+        assertEquals("calibrated-compact",plan(split).mode)
+        assertEquals(wide,plan(wide,false).body)
+        assertNull(plan(split,false).tripBand)
+        assertEquals(wide,plan(wide,true,8).body)
+        assertEquals(wide,plan(wide,true,7,false).body)
+        val changed=ProbeRect(11,163,629,399)
+        assertEquals(changed,plan(changed).body)
+    }
+    @Test fun hostVisibleBandWorksWithoutCalibration(){
+        val stable=ProbeRect(11,162,629,399);val visible=ProbeRect(11,106,629,399)
+        val l=SurfaceProbeLayout.calculate(640,410,140,visible,stable)!!
+        val p=SurfaceExpansion.plan(l,640,410,140,visible,stable,7,true,false)
+        assertEquals(visible,p.body)
+        assertEquals("host-visible",p.mode)
+        assertNull(p.tripBand)
+    }
+    @Test fun diagnosticSnapshotsIndependent(){
+        val a=SurfaceSavedReports().withReport("wide","full A").withReport("compact","split A")
+        val b=a.withReport("wide","full B").withReport("—","invalid")
+        assertEquals("full B",b.wide)
+        assertEquals("split A",b.compact)
+        assertTrue(b.report().contains("full B"))
+        assertTrue(b.report().contains("split A"))
+    }
     @Test fun dpiAndUnexpectedBounds(){
         assertFalse(SurfaceProbeLayout.calculate(1000,480,320,ProbeRect(0,0,1000,480),null)!!.wide)
         assertEquals(ProbeRect(0,0,800,480),SurfaceProbeLayout.calculate(800,480,160,ProbeRect(-20,-20,900,520),null)!!.bounds)

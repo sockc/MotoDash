@@ -64,28 +64,28 @@ jobs:
           actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' dist/signature.txt | tr '[:upper:]' '[:lower:]')
           [[ "$actual" == "$EXPECTED" ]]
           [[ "$actual" == "28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33" ]]
-          cp "$apk" dist/MotoDash-v0.14.2.apk
-          (cd dist && sha256sum MotoDash-v0.14.2.apk > SHA256SUMS)
+          cp "$apk" dist/MotoDash-v0.14.3.apk
+          (cd dist && sha256sum MotoDash-v0.14.3.apk > SHA256SUMS)
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: steps.signed.outputs.signed == 'true'
         with:
-          name: MotoDash-v0.14.2-fixed-signed
+          name: MotoDash-v0.14.3-fixed-signed
           path: dist/
           if-no-files-found: error
-  publish-v0-14-2:
+  publish-v0-14-3:
     needs: build
     if: needs.build.outputs.signed == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     concurrency:
-      group: motodash-release-v0.14.2
+      group: motodash-release-v0.14.3
       cancel-in-progress: false
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: MotoDash-v0.14.2-fixed-signed
+          name: MotoDash-v0.14.3-fixed-signed
           path: dist/
       - name: Verify and publish release
         env:
@@ -96,8 +96,8 @@ jobs:
           set -euo pipefail
           (cd dist && sha256sum --check SHA256SUMS)
           grep -Fx 'Signer #1 certificate SHA-256 digest: 28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33' dist/signature.txt
-          if gh release view v0.14.2 --repo "$GH_REPO" >/dev/null 2>&1; then
+          if gh release view v0.14.3 --repo "$GH_REPO" >/dev/null 2>&1; then
             echo "Release already exists; will not overwrite."
             exit 0
           fi
-          gh release create v0.14.2 dist/MotoDash-v0.14.2.apk dist/SHA256SUMS dist/signature.txt --repo "$GH_REPO" --target "$GITHUB_SHA" --prerelease --title "MotoDash V0.14.2" --notes "全画布壁纸与背景，精简系统连接图标，顶部真实状态条；仅在宿主明确可见的额外顶部区域绘制非关键行程数据；紧凑分屏增加本次里程、净耗 Ah、km/Ah，自适应尺寸。原生标签、分屏和自动唤醒保持。固定签名，实车布局待验收。"
+          gh release create v0.14.3 dist/MotoDash-v0.14.3.apk dist/SHA256SUMS dist/signature.txt --repo "$GH_REPO" --target "$GITHUB_SHA" --prerelease --title "MotoDash V0.14.3" --notes "匹配实测车机 640×410/140dpi/API7 的可关闭顶部扩展；全屏保留原四页、移除状态横条及附加行程行，分屏行程数据置顶；分别保存全屏及分屏诊断。固定签名，实车遮挡和排版待验收。"

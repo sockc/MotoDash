@@ -36,3 +36,25 @@ object SurfaceProbeLayout{
         return ProbeLayout(area,area.width/density>=600&&area.height/density>=220,upper)
     }
 }
+
+// This is a parked/bench-calibrated visual-only expansion, not a host guarantee.
+// It is intentionally limited to the exact reported native-tabs geometry.
+data class SurfaceExpansionPlan(val body:ProbeRect,val tripBand:ProbeRect?,val mode:String)
+object SurfaceExpansion{
+    fun plan(layout:ProbeLayout,width:Int,height:Int,dpi:Int,visible:ProbeRect?,stable:ProbeRect?,
+             hostApi:Int,nativeTabs:Boolean,enabled:Boolean):SurfaceExpansionPlan{
+        val safe=layout.bounds
+        val confirmed=layout.topBand?.takeIf{it.left==safe.left&&it.right==safe.right&&it.bottom==safe.top}
+        if(layout.wide&&confirmed!=null)
+            return SurfaceExpansionPlan(ProbeRect(safe.left,maxOf(confirmed.top,safe.top-(64*(if(dpi>0)dpi/160f else 1f)).toInt()),safe.right,safe.bottom),null,"host-visible")
+        if(!layout.wide&&layout.topBand!=null)
+            return SurfaceExpansionPlan(safe,layout.topBand,"host-visible")
+        val exact=enabled&&nativeTabs&&hostApi==7&&width==640&&height==410&&dpi==140&&visible==safe&&stable==safe
+        if(exact&&layout.wide&&safe==ProbeRect(11,162,629,399))
+            return SurfaceExpansionPlan(ProbeRect(11,106,629,399),null,"calibrated-wide")
+        if(exact&&!layout.wide&&safe==ProbeRect(291,87,620,388))
+            // Leave 72 px at the left of the card for the host menu button.
+            return SurfaceExpansionPlan(safe,ProbeRect(363,31,620,87),"calibrated-compact")
+        return SurfaceExpansionPlan(safe,null,"safe")
+    }
+}

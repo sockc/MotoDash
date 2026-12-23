@@ -51,8 +51,11 @@ private object AaMode{
     var mode by remember(context){mutableStateOf(AaMode.state(context))}
     var theme by remember(context){mutableStateOf(prefs.getString("aa_surface_theme","auto")?:"auto")}
     var nativeTabs by remember(context){mutableStateOf(prefs.getBoolean("aa_native_tabs",true))}
+    var expandTop by remember(context){mutableStateOf(prefs.getBoolean("aa_expand_top_calibrated",true))}
     var error by remember{mutableStateOf(false)}
     val diag by SurfaceProbeDiagnostics.state.collectAsState()
+    val saved by SurfaceProbeDiagnostics.saved.collectAsState()
+    LaunchedEffect(context){SurfaceProbeDiagnostics.load(context)}
     fun switch(native:Boolean){
         error=runCatching{AaMode.set(context,native)}.isFailure
         mode=AaMode.state(context)
@@ -74,10 +77,15 @@ private object AaMode{
         Column(Modifier.weight(1f)){Text("车机原生顶部标签");Text("Car API 7+ 实验功能；关闭恢复兼容布局，断开重连后生效",fontSize=12.sp)}
         Switch(nativeTabs,{nativeTabs=it;prefs.edit().putBoolean("aa_native_tabs",it).apply()})
     }
-    Text("全屏：点顶部标签或左右滑动。分屏显示主仪表及空间允许的本次行程数据；顶部额外可见区域由车机决定。",fontSize=12.sp)
-    Text("原生车机诊断 · V0.14.2",fontWeight=FontWeight.Bold)
+    Row(Modifier.fillMaxWidth(),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+        Column(Modifier.weight(1f)){Text("顶部扩展（实测车机）");Text("仅匹配 640×410 / 140dpi / API 7 的已测布局；可能被系统遮挡，停车核对，不合适可关闭。",fontSize=12.sp)}
+        Switch(expandTop,{expandTop=it;prefs.edit().putBoolean("aa_expand_top_calibrated",it).apply()})
+    }
+    Text("全屏放大原有四页；分屏行程数据优先在顶部，保留独立诊断。",fontSize=12.sp)
+    Text("原生车机诊断 · V0.14.3",fontWeight=FontWeight.Bold)
     Text(diag.report(),fontSize=12.sp)
+    Text(saved.report(),fontSize=12.sp)
     OutlinedButton(onClick={
-        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("MotoDash Surface V0.14.2",diag.report()))
-    },modifier=Modifier.fillMaxWidth()){Text("复制原生仪表诊断")}
+        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("MotoDash Surface V0.14.3",diag.report()+"\n\n"+saved.report()))
+    },modifier=Modifier.fillMaxWidth()){Text("复制全部车机诊断")}
 }
