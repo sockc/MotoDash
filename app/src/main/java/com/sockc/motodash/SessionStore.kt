@@ -20,6 +20,7 @@ object SessionStore{
         val h=synchronized(this){helper?:Db(context.applicationContext).also{helper=it}}
         return h.writableDatabase
     }
+    fun <T> backupAccess(context:Context,block:(SQLiteDatabase)->T):T = worker.submit(java.util.concurrent.Callable{block(db(context.applicationContext))}).get()
     fun pack(address:String):String=MessageDigest.getInstance("SHA-256").digest(address.uppercase(Locale.ROOT).toByteArray()).joinToString(""){String.format(Locale.ROOT,"%02x",it.toInt() and 255)}
     private class Db(context:Context):SQLiteOpenHelper(context,"motodash_sessions.db",null,1){
         override fun onCreate(db:SQLiteDatabase){

@@ -24,6 +24,8 @@ object BmsArchiveStore{
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){error("Missing archive migration")}
     }
+    fun <T> backupAccess(context:Context,block:(SQLiteDatabase)->T):T = worker.submit(java.util.concurrent.Callable{block(db(context.applicationContext).writableDatabase)}).get()
+    fun refreshAfterRestore(){state.value=state.value.copy(revision=state.value.revision+1)}
     fun saveLog(context:Context,pack:String,log:AntLog,at:Long){
         val app=context.applicationContext
         worker.execute{

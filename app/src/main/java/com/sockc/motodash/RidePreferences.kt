@@ -1,0 +1,71 @@
+package com.sockc.motodash
+
+import android.content.Context
+import kotlin.math.abs
+import kotlin.math.sin
+import kotlin.math.roundToInt
+
+data class RidePreferences(
+    val nominalV:Double=72.0,val ratedAh:Double=135.0,val reserve:Int=10,val day:Boolean=false,
+    val alerts:Boolean=false,val deltaMv:Int=100,val temperatureC:Int=60,val lowSoc:Int=20
+){
+    fun normalized()=copy(nominalV=nominalV.takeIf{it.isFinite()&&it in 12.0..150.0}?:72.0,ratedAh=ratedAh.takeIf{it.isFinite()&&it in 1.0..1000.0}?:135.0,reserve=reserve.coerceIn(0,40),deltaMv=deltaMv.coerceIn(5,1000),temperatureC=temperatureC.coerceIn(20,100),lowSoc=lowSoc.coerceIn(1,50))
+    companion object{
+        fun read(context:Context):RidePreferences{
+            val p=context.getSharedPreferences("motodash",Context.MODE_PRIVATE)
+            return RidePreferences(p.getFloat("nominal_v",72f).toDouble(),p.getFloat("rated_ah",135f).toDouble(),p.getInt("reserve",10),p.getBoolean("day_theme",false),p.getBoolean("alerts",false),p.getInt("alert_delta",100),p.getInt("alert_temp",60),p.getInt("alert_soc",20)).normalized()
+        }
+    }
+    fun save(context:Context){
+        val v=normalized()
+        context.getSharedPreferences("motodash",Context.MODE_PRIVATE).edit().putFloat("nominal_v",v.nominalV.toFloat()).putFloat("rated_ah",v.ratedAh.toFloat()).putInt("reserve",v.reserve).putBoolean("day_theme",v.day).putBoolean("alerts",v.alerts).putInt("alert_delta",v.deltaMv).putInt("alert_temp",v.temperatureC).putInt("alert_soc",v.lowSoc).apply()
+    }
+}
+enum class Reminder(val label:String){DELTA("电芯压差提醒"),TEMP("温度提醒"),SOC("低电量提醒")}
+data class ReminderResult(val active:Set<Reminder>,val raised:Set<Reminder>)
+/** Advisory notifications only. No BMS write, charge/discharge action, or safety guarantees. */
+class ReminderEngine{
+    private val since=mutableMapOf<Reminder,Long>()
+    private val lastRaised=mutableMapOf<Reminder,Long>()
+    private var active=emptySet<Reminder>()
+    private var lastAt:Long?=null
+    private var previousPreferences:RidePreferences?=null
+    fun step(at:Long,b:Battery?,prefs:RidePreferences):ReminderResult{
+        val p=prefs.normalized()
+        if(previousPreferences!=p||lastAt?.let{at-it !in 0..2500}==true){since.clear();active=emptySet()}
+        previousPreferences=p;lastAt=at
+        if(b==null||!p.alerts){since.clear();active=emptySet();return ReminderResult(emptySet(),emptySet())}
+        val temp=(b.temperatures+listOf(b.mos,b.balanceTemp)).maxOrNull()
+        val conditions=buildSet{
+            if(b.delta>=p.deltaMv)add(Reminder.DELTA)
+            if(temp!=null&&temp>=p.temperatureC)add(Reminder.TEMP)
+            if(b.soc<=p.lowSoc)add(Reminder.SOC)
+        }
+        since.keys.retainAll(conditions)
+        conditions.forEach{since.putIfAbsent(it,at)}
+        val ready=conditions.filter{at-(since[it]?:at)>=5000}.toSet()
+        val raised=(ready-active).filter{lastRaised[it]?.let{last->at-last>=60000}!=false}.toSet()
+        raised.forEach{lastRaised[it]=at}
+        active=ready
+        return ReminderResult(active,raised)
+    }
+    fun reset(){since.clear();active=emptySet();lastAt=null}
+}
+enum class DemoScene(val label:String){CRUISE("巡航"),CHARGE("充电"),LOW("低电量"),IMBALANCE("压差／温度")}
+data class DemoSample(val battery:Battery,val speed:Double,val consumption:Double)
+object DemoEngine{
+    /** Pure synthetic data. Never fed to the BLE service, GPS or persistence layer. */
+    fun sample(scene:DemoScene,seconds:Int,settings:RidePreferences):DemoSample{
+        val p=settings.normalized();val wave=sin(seconds/4.0)
+        val soc=when(scene){DemoScene.CRUISE->76;DemoScene.CHARGE->65;DemoScene.LOW->12;DemoScene.IMBALANCE->55}
+        val speed=when(scene){DemoScene.CRUISE->(48+wave*12);DemoScene.CHARGE->0.0;DemoScene.LOW->25.0;DemoScene.IMBALANCE->35.0}
+        val voltage=p.nominalV+when(scene){DemoScene.CRUISE->5.0;DemoScene.CHARGE->8.0;DemoScene.LOW-> -5.0;DemoScene.IMBALANCE->0.0}
+        val current=when(scene){DemoScene.CRUISE->36.0+10*wave;DemoScene.CHARGE-> -20.0;DemoScene.LOW->13.0;DemoScene.IMBALANCE->40.0}
+        val n=(p.nominalV/3.6).roundToInt().coerceIn(4,32)
+        val base=(voltage/n*1000).roundToInt().coerceIn(600,4900)
+        val cells=List(n){i->(base+(i%5)-2-if(scene==DemoScene.IMBALANCE&&i==12.coerceAtMost(n-1))p.deltaMv+10 else 0).coerceIn(500,5000)}
+        val temp=if(scene==DemoScene.IMBALANCE)p.temperatureC+5 else 28
+        val b=Battery(voltage,current,soc,p.ratedAh,p.ratedAh*soc/100,(voltage*current).roundToInt(),cells,listOf(temp-2,temp-1,temp,temp),temp,temp-1,0,0,4,1,1,BmsCounters(98,253.5,320.0,345.0,36000,42000,1200))
+        return DemoSample(b,speed,42.0)
+    }
+}

@@ -16,7 +16,7 @@ import java.util.UUID
 import kotlin.math.abs
 
 data class Device(val name:String,val address:String,val rssi:Int)
-data class Dashboard(val status:String="未连接",val devices:List<Device> = emptyList(),val battery:Battery?=null,val batteryAt:Long=0,val speed:Double?=null,val gpsAt:Long=0,val km:Double=0.0,val wh:Double=0.0,val pairedKm:Double=0.0,val active:Boolean=false,val chosen:String?=null,val gpsStatus:String="未启动",val history:List<LivePoint> = emptyList(),val logs:AntLogPage=AntLogPage(),val session:SessionRecord?=null,val pack:String?=null)
+data class Dashboard(val status:String="未连接",val devices:List<Device> = emptyList(),val battery:Battery?=null,val batteryAt:Long=0,val speed:Double?=null,val gpsAt:Long=0,val km:Double=0.0,val wh:Double=0.0,val pairedKm:Double=0.0,val active:Boolean=false,val chosen:String?=null,val gpsStatus:String="未启动",val history:List<LivePoint> = emptyList(),val logs:AntLogPage=AntLogPage(),val session:SessionRecord?=null,val pack:String?=null,val reminders:Set<Reminder> = emptySet())
 @SuppressLint("MissingPermission")
 class MonitorService:Service(){
     companion object {
@@ -37,6 +37,7 @@ class MonitorService:Service(){
     private var lastLocation:Location?=null; private var lastLocationAt=0L
     private var gpsRunning=false; private var foreground=false
     private val tracker=SessionTracker()
+    private val reminders=ReminderEngine()
     private var packKey:String?=null
     private var healthPack:String?=null;private var healthAt=0L
     private val sampleHistory=object:Runnable {
@@ -53,7 +54,9 @@ class MonitorService:Service(){
                     healthPack=k;healthAt=t;BmsArchiveStore.saveCells(this@MonitorService,k,snapshot)
                 }
             }
-            data.update{v->v.copy(history=LiveHistory.append(v.history,LiveHistory.sample(v,t)),session=tracker.active,pack=k)}
+            val warning=reminders.step(t,b,RidePreferences.read(this@MonitorService))
+            warning.raised.forEach{notifyReminder(it)}
+            data.update{v->v.copy(history=LiveHistory.append(v.history,LiveHistory.sample(v,t)),session=tracker.active,pack=k,reminders=warning.active)}
             handler.postDelayed(this,1000L)
         }
     }
@@ -61,10 +64,17 @@ class MonitorService:Service(){
     private var logIndex:Int?=null;private var logSentAt=0L;private var lastWriteWasLog=false
     private val prefs get()=getSharedPreferences("motodash",MODE_PRIVATE)
     private fun now()=SystemClock.elapsedRealtime()
+    private fun notifyReminder(r:Reminder){
+        if(Build.VERSION.SDK_INT>=33&&!permission(Manifest.permission.POST_NOTIFICATIONS))return
+        val nm=getSystemService(NotificationManager::class.java)
+        val open=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val notification=Notification.Builder(this,"battery_reminders").setSmallIcon(R.drawable.ic_dash).setContentTitle(r.label).setContentText("已超过自定义提醒阈值，请停车后核对 BMS；非保护指令").setContentIntent(open).setAutoCancel(true).build()
+        runCatching{nm.notify(100+r.ordinal,notification)}
+    }
     private fun status(s:String)=data.update { it.copy(status=s) }
     private fun permission(p:String)=checkSelfPermission(p)==PackageManager.PERMISSION_GRANTED
     override fun onBind(intent:Intent?)=null
-    override fun onCreate(){ super.onCreate(); SessionStore.load(this); data.update { it.copy(chosen=prefs.getString("address",null)) }; getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("monitor","实时仪表",NotificationManager.IMPORTANCE_LOW)) }
+    override fun onCreate(){ super.onCreate(); SessionStore.load(this); data.update { it.copy(chosen=prefs.getString("address",null)) }; getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("monitor","实时仪表",NotificationManager.IMPORTANCE_LOW));getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("battery_reminders","电池自定义提醒",NotificationManager.IMPORTANCE_DEFAULT)) }
     private fun startMonitor():Boolean {
         if(foreground)return true
         val bt=if(Build.VERSION.SDK_INT>=31) permission(Manifest.permission.BLUETOOTH_CONNECT)&&permission(Manifest.permission.BLUETOOTH_SCAN) else permission(Manifest.permission.ACCESS_FINE_LOCATION)
@@ -121,7 +131,7 @@ class MonitorService:Service(){
     }
     private fun stopScan(){val cb=scanSession;scanSession=null;if(scanning&&cb!=null)runCatching{adapter.bluetoothLeScanner?.stopScan(cb)};scanning=false}
     private fun stopLogs(message:String){logIndex=null;logSentAt=0;data.update{it.copy(logs=it.logs.stop(message))}}
-    private fun finishSession(){tracker.finish()?.let{SessionStore.save(this,it)};packKey=null;data.update{it.copy(session=null)}}
+    private fun finishSession(){tracker.finish()?.let{SessionStore.save(this,it)};packKey=null;reminders.reset();data.update{it.copy(session=null,reminders=emptySet())}}
     private fun closeLink(){finishSession();stopLogs("连接断开，保留已读取记录");ready=false;pending=false;lastWriteWasLog=false;characteristic=null;assembler.clear();lastBattery=null;lastBatteryAt=0;val old=gatt;gatt=null;runCatching{old?.disconnect();old?.close()};data.update{it.copy(battery=null,batteryAt=0)}}
     private fun connect(){
         stopScan();closeLink();val addr=address?:return

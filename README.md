@@ -1,4 +1,4 @@
-# MotoDash 智能仪表 · V0.6.0
+# MotoDash 智能仪表 · V0.7.0
 
 Android 原生 Kotlin / Compose。固定包名 `com.sockc.motodash`。面向小牛 FX 风速 + ANT@BLE24CBUB / 20S 电池的只读监控候选版本。
 
@@ -40,6 +40,13 @@ Android 原生 Kotlin / Compose。固定包名 `com.sockc.motodash`。面向小�
 - Android Auto 官方支持分类不包括独立车辆遥测仪表；暂不伪装应用类别，不申明 CarAppService。参考 https://developer.android.com/training/cars 和 https://developer.android.com/training/cars/apps/library/set-up-project 。手机横屏仪表继续可用，车机实际兼容性另行研究。
 - BMS 日志的历史时间仍为累计运行秒数，不伪造日期；归档另存手机读取时刻。归档数据库不自动清理，卸载 App 会删除本机数据。
 
+## V0.7.0 离线模拟与个性化
+- 设置页进入独立模拟 Activity，需先停止两种监控；巡航、充电、低电量、压差/高温场景使用纯内存生成数据，不接入真实 service state、不发模拟通知、不写历史。
+- 日间/夜间主题、横屏紧凑布局；本机配置标称电压（默认 72V）、额定容量（默认 135Ah）、续航预留（默认 10%）。配置共用于本机所连设备，不修改 BMS，真实续航仍使用 BMS 剩余 Ah，而非额定容量倒算。
+- 自定义压差、温度、低电量提醒默认关闭；新鲜 BMS 数据连续达到阈值 5 秒触发，重复触发间隔至少 60 秒。Android 系统通知权限需授权，提醒不等于板内保护、不控制车辆。模拟模式在本页显示模拟提醒。
+- 停止监控后可通过 Android 文件选择器导出四张完整历史表（sessions、points、logs、cells）JSON，最大 32 MiB，每表最多 250000 行。导入先做格式/字段校验，两库各自事务追加，已有会话及其检查点保留不覆盖，重复日志/电芯快照跳过。两库非跨库原子，若部分失败可安全重试。不含配对、设置和密钥。不自动上传、不清除本机记录。
+- 模拟和算法测试通过不等于实际 Android 系统、BLE、通知、文件恢复已真机验证。原有真实历史数据库 schema 不变。
+
 ## 固定签名（首次配置）
 在自己可信电脑安装 Java、openssl、GitHub CLI，登录有仓库权限的 GitHub 账户后执行：
 
@@ -49,7 +56,7 @@ cd MotoDash
 bash scripts/setup-signing.sh
 ```
 
-脚本创建或复用一份私有 PKCS12，保存在 `~/.motodash-signing/`；需离线备份全部文件。不要上传私钥到公开仓库或 Actions artifacts。之后在 [Actions](https://github.com/sockc/MotoDash/actions/workflows/android.yml) 手动 Run workflow。成功后下载 `MotoDash-v0.6.0-fixed-signed` 产物。CI 核验签名指纹，只有配置固定密钥才会输出正式可安装 APK，不分发临时 debug 签名。
+脚本创建或复用一份私有 PKCS12，保存在 `~/.motodash-signing/`；需离线备份全部文件。不要上传私钥到公开仓库或 Actions artifacts。之后在 [Actions](https://github.com/sockc/MotoDash/actions/workflows/android.yml) 手动 Run workflow。成功后下载 `MotoDash-v0.7.0-fixed-signed` 产物。CI 核验签名指纹，只有配置固定密钥才会输出正式可安装 APK，不分发临时 debug 签名。
 
 后续升级必须使用原签名与包名，并提高 versionCode。不要重复生成密钥。现有项目固定签名已配置，后续不应重新生成。
 

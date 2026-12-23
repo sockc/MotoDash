@@ -100,8 +100,8 @@ object SessionStats{
         val km=chosen.sumOf{it.km};val wh=chosen.sumOf{it.netWh}
         return if(km>=3.0&&wh>0)(wh/km).takeIf{it.isFinite()&&it in 5.0..300.0} else null
     }
-    fun range(remaining:Double?,consumption:Double?):Double? =
-        if(remaining!=null&&remaining.isFinite()&&remaining>=0&&consumption!=null&&consumption>0)remaining*72.0*0.9/consumption else null
+    fun range(remaining:Double?,consumption:Double?,nominalV:Double=72.0,reserve:Int=10):Double? =
+        if(remaining!=null&&remaining.isFinite()&&remaining>=0&&consumption!=null&&consumption.isFinite()&&consumption>0&&nominalV.isFinite()&&nominalV in 12.0..150.0&&reserve in 0..40)remaining*nominalV*(1-reserve/100.0)/consumption else null
     fun csv(rows:List<SessionRecord>):String=buildString{
         appendLine("id,pack,kind,start_iso,end_iso,observed_seconds,distance_km,discharge_Wh,returned_or_charge_Wh,charge_Ah,SOC_start,SOC_end,max_delta_mV,max_temp_C,max_speed_kmh,gps_missing")
         rows.forEach{r->
