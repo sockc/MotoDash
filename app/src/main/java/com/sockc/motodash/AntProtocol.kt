@@ -32,22 +32,24 @@ object AntProtocol {
 class AntAssembler {
     private var buffer=byteArrayOf()
     fun clear() { buffer=byteArrayOf() }
-    fun feed(chunk: ByteArray): List<Battery> {
+    fun feed(chunk: ByteArray): List<Battery> = feedFrames(chunk).mapNotNull(AntProtocol::decode)
+    fun feedFrames(chunk: ByteArray): List<ByteArray> {
         buffer += chunk; if(buffer.size>4096) buffer=buffer.takeLast(1024).toByteArray()
-        val out=mutableListOf<Battery>()
+        val out=mutableListOf<ByteArray>()
         fun u(i:Int)=AntProtocol.u(buffer,i)
         fun drop(n:Int){buffer=buffer.copyOfRange(n,buffer.size)}
         while(buffer.size>=2){
             if(u(0)!=0x7e || u(1)!=0xa1){drop(1);continue}; if(buffer.size<6)break
-            val end=6+u(5); if(u(2)!=0x11){drop(1);continue}; if(buffer.size<end+4)break
+            val end=6+u(5); if(u(2)!=0x11 && u(2)!=0x13){drop(1);continue}; if(buffer.size<end+4)break
             if(!AntProtocol.validCrc(buffer,1,end)){drop(1);continue}
             val size=if(u(end+2)==0xaa && u(end+3)==0x55) end+4 else {
+                if(u(2)==0x13){drop(1);continue}
                 if(buffer.size<end+6)break
                 if(u(end+2)!=0xff){drop(1);continue}; val extraEnd=end+6+u(end+5)
                 if(buffer.size<extraEnd+4)break
                 if(!AntProtocol.validCrc(buffer,end+2,extraEnd)||u(extraEnd+2)!=0xaa||u(extraEnd+3)!=0x55){drop(1);continue}; extraEnd+4
             }
-            AntProtocol.decode(buffer.copyOfRange(0,size))?.let(out::add); drop(size)
+            out.add(buffer.copyOfRange(0,size)); drop(size)
         }; return out
     }
 }

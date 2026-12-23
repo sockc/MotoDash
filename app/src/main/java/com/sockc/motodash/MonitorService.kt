@@ -16,12 +16,12 @@ import java.util.UUID
 import kotlin.math.abs
 
 data class Device(val name:String,val address:String,val rssi:Int)
-data class Dashboard(val status:String="未连接",val devices:List<Device> = emptyList(),val battery:Battery?=null,val batteryAt:Long=0,val speed:Double?=null,val gpsAt:Long=0,val km:Double=0.0,val wh:Double=0.0,val pairedKm:Double=0.0,val active:Boolean=false,val chosen:String?=null,val gpsStatus:String="未启动",val history:List<LivePoint> = emptyList())
+data class Dashboard(val status:String="未连接",val devices:List<Device> = emptyList(),val battery:Battery?=null,val batteryAt:Long=0,val speed:Double?=null,val gpsAt:Long=0,val km:Double=0.0,val wh:Double=0.0,val pairedKm:Double=0.0,val active:Boolean=false,val chosen:String?=null,val gpsStatus:String="未启动",val history:List<LivePoint> = emptyList(),val logs:AntLogPage=AntLogPage())
 @SuppressLint("MissingPermission")
 class MonitorService:Service(){
     companion object {
         val data=MutableStateFlow(Dashboard())
-        const val SCAN="scan"; const val CONNECT="connect"; const val STOP="stop"; const val RESET="reset"
+        const val SCAN="scan"; const val CONNECT="connect"; const val STOP="stop"; const val RESET="reset"; const val LOG_READ="log_read"; const val LOG_STOP="log_stop"
         private val SERVICE=UUID.fromString("0000ffe0-0000-1000-8000-00805f9b34fb")
         private val CHAR=UUID.fromString("0000ffe1-0000-1000-8000-00805f9b34fb")
         private val CCC=UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
@@ -45,6 +45,7 @@ class MonitorService:Service(){
         }
     }
     private val assembler=AntAssembler()
+    private var logIndex:Int?=null;private var logSentAt=0L;private var lastWriteWasLog=false
     private val prefs get()=getSharedPreferences("motodash",MODE_PRIVATE)
     private fun now()=SystemClock.elapsedRealtime()
     private fun status(s:String)=data.update { it.copy(status=s) }
@@ -67,17 +68,25 @@ class MonitorService:Service(){
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
         when(intent?.action){
             STOP -> {stopSelf();return START_NOT_STICKY}
+            LOG_READ -> {
+                if(ready&&lastBatteryAt>0&&now()-lastBatteryAt in 0..3000&&!data.value.logs.running){
+                    logIndex=null;logSentAt=0
+                    data.update{it.copy(logs=it.logs.begin(intent.getStringExtra("address")?.toIntOrNull()?:1))}
+                }
+                return START_NOT_STICKY
+            }
+            LOG_STOP -> {stopLogs("已停止读取");return START_NOT_STICKY}
             RESET -> {lastLocation=null;lastBattery=null;lastBatteryAt=0;data.update{it.copy(km=0.0,wh=0.0,pairedKm=0.0,history=emptyList())};return START_NOT_STICKY}
         }
         if(!startMonitor())return START_NOT_STICKY
         when(intent?.action){
             SCAN -> scan()
-            CONNECT -> intent.getStringExtra("address")?.let{address=it;retry=0;prefs.edit().putString("address",it).apply();data.update{d->d.copy(chosen=it)};connect()}
+            CONNECT -> intent.getStringExtra("address")?.let{address=it;retry=0;data.update{d->d.copy(logs=AntLogPage())};prefs.edit().putString("address",it).apply();data.update{d->d.copy(chosen=it)};connect()}
         }
         return START_NOT_STICKY
     }
     private fun scan(){
-        address=null;closeLink();stopScan();data.update{it.copy(devices=emptyList(),battery=null,batteryAt=0,status="扫描中…")}
+        address=null;closeLink();stopScan();data.update{it.copy(devices=emptyList(),battery=null,batteryAt=0,status="扫描中…",logs=AntLogPage())}
         val scanner=runCatching{adapter.bluetoothLeScanner}.getOrNull()
         if(scanner==null){status("请开启蓝牙");return}
         val cb=object:ScanCallback(){
@@ -95,7 +104,8 @@ class MonitorService:Service(){
         handler.postDelayed({if(scanSession===cb){stopScan();status(if(data.value.devices.isEmpty())"未发现蚂蚁设备" else "请选择保护板")}},10000)
     }
     private fun stopScan(){val cb=scanSession;scanSession=null;if(scanning&&cb!=null)runCatching{adapter.bluetoothLeScanner?.stopScan(cb)};scanning=false}
-    private fun closeLink(){ready=false;pending=false;characteristic=null;assembler.clear();lastBattery=null;lastBatteryAt=0;val old=gatt;gatt=null;runCatching{old?.disconnect();old?.close()};data.update{it.copy(battery=null,batteryAt=0)}}
+    private fun stopLogs(message:String){logIndex=null;logSentAt=0;data.update{it.copy(logs=it.logs.stop(message))}}
+    private fun closeLink(){stopLogs("连接断开，保留已读取记录");ready=false;pending=false;lastWriteWasLog=false;characteristic=null;assembler.clear();lastBattery=null;lastBatteryAt=0;val old=gatt;gatt=null;runCatching{old?.disconnect();old?.close()};data.update{it.copy(battery=null,batteryAt=0)}}
     private fun connect(){
         stopScan();closeLink();val addr=address?:return
         status("连接中…")
@@ -138,8 +148,14 @@ class MonitorService:Service(){
         val c=characteristic?:return
         val t=now()
         if(lastBatteryAt>0&&t-lastBatteryAt>5000){fail("数据超时 · 重连中");return}
+        if(logIndex!=null&&t-logSentAt>=3500L)stopLogs("日志读取无响应或格式不兼容；不代表无历史记录")
         if(!pending){
-            val req=AntProtocol.request()
+            val page=data.value.logs
+            // Alternate history queries with live reads; one outstanding history index.
+            val useLog=page.running&&logIndex==null&&!lastWriteWasLog&&lastBatteryAt>0&&t-lastBatteryAt in 0..2000
+            val req=if(useLog)AntLogProtocol.request(page.next) else AntProtocol.request()
+            if(useLog){logIndex=page.next;logSentAt=t}
+            lastWriteWasLog=useLog
             pending=true
             val ok=if(Build.VERSION.SDK_INT>=33)g.writeCharacteristic(c,req,BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)==BluetoothStatusCodes.SUCCESS else {c.writeType=BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT;c.value=req;g.writeCharacteristic(c)}
             if(!ok){fail("读取请求失败");return}
@@ -148,7 +164,15 @@ class MonitorService:Service(){
     }
     private fun receive(g:BluetoothGatt,c:BluetoothGattCharacteristic,value:ByteArray){handler.post{
         if(gatt!==g||c.uuid!=CHAR)return@post
-        for(b in assembler.feed(value)){
+        for(frame in assembler.feedFrames(value)){
+            if(AntProtocol.u(frame,2)==0x13){
+                val log=AntLogProtocol.decode(frame)
+                if(log!=null&&log.index==logIndex&&data.value.logs.running){
+                    data.update{it.copy(logs=it.logs.accept(log))};logIndex=null;logSentAt=0
+                }
+                continue
+            }
+            val b=AntProtocol.decode(frame)?:continue
             val t=now();val old=lastBattery;val dt=t-lastBatteryAt
             val valid=old!=null&&dt in 1..3000&&t-lastLocationAt<3000
             val energy=if(valid) (old!!.power.coerceAtLeast(0)+b.power.coerceAtLeast(0))/2.0*dt/3600000.0 else 0.0
