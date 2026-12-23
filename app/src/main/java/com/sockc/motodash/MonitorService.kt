@@ -16,7 +16,7 @@ import java.util.UUID
 import kotlin.math.abs
 
 data class Device(val name:String,val address:String,val rssi:Int)
-data class Dashboard(val status:String="未连接",val devices:List<Device> = emptyList(),val battery:Battery?=null,val batteryAt:Long=0,val speed:Double?=null,val gpsAt:Long=0,val km:Double=0.0,val wh:Double=0.0,val pairedKm:Double=0.0,val active:Boolean=false,val chosen:String?=null,val gpsStatus:String="未启动")
+data class Dashboard(val status:String="未连接",val devices:List<Device> = emptyList(),val battery:Battery?=null,val batteryAt:Long=0,val speed:Double?=null,val gpsAt:Long=0,val km:Double=0.0,val wh:Double=0.0,val pairedKm:Double=0.0,val active:Boolean=false,val chosen:String?=null,val gpsStatus:String="未启动",val history:List<LivePoint> = emptyList())
 @SuppressLint("MissingPermission")
 class MonitorService:Service(){
     companion object {
@@ -36,6 +36,14 @@ class MonitorService:Service(){
     private var lastBattery:Battery?=null; private var lastBatteryAt=0L
     private var lastLocation:Location?=null; private var lastLocationAt=0L
     private var gpsRunning=false; private var foreground=false
+    private val sampleHistory=object:Runnable {
+        override fun run(){
+            if(!foreground)return
+            val t=now()
+            data.update{d->d.copy(history=LiveHistory.append(d.history,LiveHistory.sample(d,t)))}
+            handler.postDelayed(this,1000L)
+        }
+    }
     private val assembler=AntAssembler()
     private val prefs get()=getSharedPreferences("motodash",MODE_PRIVATE)
     private fun now()=SystemClock.elapsedRealtime()
@@ -54,12 +62,12 @@ class MonitorService:Service(){
         try {
             if(Build.VERSION.SDK_INT>=29)startForeground(1,notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or (if(gps)ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0)) else startForeground(1,notification)
         } catch(e:Exception){status("无法启动后台监控");stopSelf();return false}
-        foreground=true;data.update{it.copy(active=true)};startGps();return true
+        foreground=true;data.update{it.copy(active=true,history=emptyList())};startGps();handler.post(sampleHistory);return true
     }
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
         when(intent?.action){
             STOP -> {stopSelf();return START_NOT_STICKY}
-            RESET -> {lastLocation=null;lastBattery=null;lastBatteryAt=0;data.update{it.copy(km=0.0,wh=0.0,pairedKm=0.0)};return START_NOT_STICKY}
+            RESET -> {lastLocation=null;lastBattery=null;lastBatteryAt=0;data.update{it.copy(km=0.0,wh=0.0,pairedKm=0.0,history=emptyList())};return START_NOT_STICKY}
         }
         if(!startMonitor())return START_NOT_STICKY
         when(intent?.action){
