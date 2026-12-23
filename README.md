@@ -1,4 +1,4 @@
-# MotoDash 智能仪表 · V0.2.0
+# MotoDash 智能仪表 · V0.2.1
 
 Android 原生 Kotlin / Compose。固定包名 `com.sockc.motodash`。面向小牛 FX 风速 + ANT@BLE24CBUB / 20S 电池的只读监控候选版本。
 
@@ -8,7 +8,7 @@ Android 原生 Kotlin / Compose。固定包名 `com.sockc.motodash`。面向小�
 - 前台服务、扫描选择、记住设备、手动停止。尚未接入小牛车速、长期历史、Room 或旧版 ANT。未进行真车兼容性验证。
 - 不发送控制、提权或修改保护板参数命令；首次测试在车辆停稳时进行，关闭官方 ANT App 后再连接。不要把手机仪表作为唯一安全仪表。
 
-## V0.2.0
+## V0.2.1
 - 横竖屏独立布局，速度、功率双仪表，电量固定展示，其他指标可隐藏和调序（本地保存）。
 - 监控服务每秒采样，最近 2 分钟速度、功率、电压曲线；缺失与过期值不连线。无长期历史存储。
 - 启动时自动连接已保存的设备（已有蓝牙权限、未运行服务），屏幕常亮设置。电池充/放电状态提示，提供 GitHub 最新版本入口。
@@ -23,7 +23,7 @@ cd MotoDash
 bash scripts/setup-signing.sh
 ```
 
-脚本创建或复用一份私有 PKCS12，保存在 `~/.motodash-signing/`；需离线备份全部文件。不要上传私钥到公开仓库或 Actions artifacts。之后在 [Actions](https://github.com/sockc/MotoDash/actions/workflows/android.yml) 手动 Run workflow。成功后下载 `MotoDash-v0.2.0-fixed-signed` 产物。CI 核验签名指纹，只有配置固定密钥才会输出正式可安装 APK，不分发临时 debug 签名。
+脚本创建或复用一份私有 PKCS12，保存在 `~/.motodash-signing/`；需离线备份全部文件。不要上传私钥到公开仓库或 Actions artifacts。之后在 [Actions](https://github.com/sockc/MotoDash/actions/workflows/android.yml) 手动 Run workflow。成功后下载 `MotoDash-v0.2.1-fixed-signed` 产物。CI 核验签名指纹，只有配置固定密钥才会输出正式可安装 APK，不分发临时 debug 签名。
 
 后续升级必须使用原签名与包名，并提高 versionCode。不要重复生成密钥。现有项目固定签名已配置，后续不应重新生成。
 

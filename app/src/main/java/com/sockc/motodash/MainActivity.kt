@@ -117,7 +117,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard){
     Card(modifier=modifier,colors=CardDefaults.cardColors(containerColor=panel)){
         Column(Modifier.padding(horizontal=10.dp,vertical=9.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
             Text(name,fontSize=12.sp,color=muted,maxLines=1,overflow=TextOverflow.Ellipsis)
-            Text(value,fontSize=19.sp,fontWeight=FontWeight.SemiBold,color=color,maxLines=1,softWrap=false,overflow=TextOverflow.Ellipsis)
+            Text(value,fontSize=if(value.length>9)15.sp else 19.sp,fontWeight=FontWeight.SemiBold,color=color,maxLines=2,overflow=TextOverflow.Ellipsis)
         }
     }
 }
@@ -181,7 +181,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard){
                 if(!m.d.active)Button(onClick=onConnect,modifier=Modifier.fillMaxWidth()){Text("连接保护板")}
             }
             Column(Modifier.weight(1.08f),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                MetricGrid(m,settings,3)
+                MetricGrid(m,settings,2)
             }
         }
     }else{
@@ -198,7 +198,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard){
         Metric("压差",b?.let{it.delta.toString()+" mV"}?:"—",Modifier.weight(1f),mint)
     }
     if(b==null){Text("无实时数据，请连接保护板。",color=muted);return}
-    val cols=if(wide)8 else 4
+    val cols=if(wide)5 else 4
     b.cells.chunked(cols).forEachIndexed{row,cells->
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
             cells.forEachIndexed{col,mv->Metric("#"+(row*cols+col+1),fmt(mv/1000.0,3)+" V",Modifier.weight(1f),if(mv==b.cells.minOrNull())amber else if(mv==b.cells.maxOrNull())mint else Color.White)}
@@ -272,7 +272,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard){
     }
     OutlinedButton({update(s.copy(order=DashMetric.entries.toList(),hidden=emptySet()))},modifier=Modifier.fillMaxWidth()){Text("恢复默认仪表布局")}
     OutlinedButton(openRelease,modifier=Modifier.fillMaxWidth()){Text("查看 GitHub 最新版本")}
-    Text("MotoDash V0.2.0",fontSize=12.sp,color=muted)
+    Text("MotoDash V0.2.1",fontSize=12.sp,color=muted)
 }
 @Composable private fun ConnectionPanel(d:Dashboard,onScan:()->Unit,onConnect:(String)->Unit,onStop:()->Unit,onReset:()->Unit){
     Text("蚂蚁 BMS · 只读连接",fontWeight=FontWeight.Bold)
@@ -288,8 +288,9 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard){
     var now by remember{mutableLongStateOf(SystemClock.elapsedRealtime())}
     LaunchedEffect(Unit){while(true){now=SystemClock.elapsedRealtime();delay(500)}}
     var tab by rememberSaveable{mutableIntStateOf(0)}
-    val b=d.battery?.takeIf{LiveHistory.fresh(now,d.batteryAt)}
-    val speed=d.speed?.takeIf{LiveHistory.fresh(now,d.gpsAt)}
+    val displayNow=maxOf(now,SystemClock.elapsedRealtime())
+    val b=d.battery?.takeIf{LiveHistory.fresh(displayNow,d.batteryAt)}
+    val speed=d.speed?.takeIf{LiveHistory.fresh(displayNow,d.gpsAt)}
     val m=Metrics(b,speed,d)
     val conf=LocalConfiguration.current
     val wide=conf.screenWidthDp>=600&&conf.screenWidthDp>conf.screenHeightDp
@@ -308,7 +309,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard){
                 when(tab){
                     0->DashboardPanel(m,settings,wide,{tab=3;onScan()})
                     1->BatteryPanel(b,wide)
-                    2->Trends(d,now,wide)
+                    2->Trends(d,displayNow,wide)
                     3->ConnectionPanel(d,onScan,onConnect,onStop,onReset)
                     4->SettingsPanel(settings,update,openRelease)
                 }
