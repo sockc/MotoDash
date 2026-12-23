@@ -2,7 +2,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id(
 android {
     namespace = "com.sockc.motodash"
     compileSdk = 35
-    defaultConfig { applicationId = "com.sockc.motodash"; minSdk = 26; targetSdk = 35; versionCode = 11; versionName = "0.10.0" }
+    defaultConfig { applicationId = "com.sockc.motodash"; minSdk = 26; targetSdk = 35; versionCode = 12; versionName = "0.10.1" }
     buildFeatures { compose = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }

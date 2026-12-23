@@ -5,7 +5,14 @@ data class Battery(val voltage: Double, val current: Double, val soc: Int, val c
     val delta get() = (cells.maxOrNull() ?: 0) - (cells.minOrNull() ?: 0)
 }
 object AntProtocol {
-    fun request() = byteArrayOf(0x7e, 0xa1.toByte(), 1, 0, 0, 0xbe.toByte(), 0x18, 0x55, 0xaa.toByte(), 0x55)
+    // Only documented read functions. No arbitrary register writes or authentication.
+    fun request(full:Boolean=false)=readRequest(1,0,if(full)0xf5 else 0xbe)
+    fun deviceInfoRequest()=readRequest(2,0x026c,0x20)
+    private fun readRequest(function:Int,register:Int,length:Int):ByteArray {
+        val a=byteArrayOf(0x7e,0xa1.toByte(),function.toByte(),register.toByte(),(register shr 8).toByte(),length.toByte(),0,0,0xaa.toByte(),0x55)
+        val crc=crc(a,1,6);a[6]=crc.toByte();a[7]=(crc shr 8).toByte()
+        return a
+    }
     fun crc(a: ByteArray, from: Int, until: Int): Int {
         var crc = 0xffff
         for (i in from until until) { crc = crc xor (a[i].toInt() and 255); repeat(8) { crc = if (crc and 1 != 0) (crc ushr 1) xor 0xa001 else crc ushr 1 } }

@@ -1,4 +1,4 @@
-# MotoDash 智能仪表 · V0.10.0
+# MotoDash 智能仪表 · V0.10.1
 
 Android 原生 Kotlin / Compose。固定包名 `com.sockc.motodash`。面向小牛 FX 风速 + ANT@BLE24CBUB / 20S 电池的只读监控候选版本。
 
@@ -69,6 +69,12 @@ Android 原生 Kotlin / Compose。固定包名 `com.sockc.motodash`。面向小�
 - 自定义报警触发时按真实电池地址哈希分别保存手机触发时间、类型、实测值及当时阈值，即使未授权通知也记录。仅当前设备保留所有电池合计最近 500 条，异步 SharedPreferences 持久化，异常退出可能丢失尚未写盘记录；旧备份不含报警历史。不把模拟或 BMS 内部事件当作自定义报警。
 - 原协议、历史 SQLite schema、固定签名及 Android Auto 实验性接入不变；实际硬件和 Android Auto 主机未验收。
 
+## V0.10.1 ANT BLE 无回包专项
+- 用户诊断表明旧版能进入订阅后读请求阶段，但 109 次读请求未收到通知；不能据此认定官方 App 占用。根据公开 ANT BLE 实现优先使用特征声明的 WRITE_NO_RESPONSE，兼容 WRITE_DEFAULT；按支持属性轮换 BE/F5 两种实时只读长度（F5 为官方文档推荐），每个连接先发送公开的设备信息读请求，不等待其应答才继续实时读。
+- 连接时尝试 MTU 协商，失败/无回调时继续服务发现，多轮无数据后也尝试不主动请求 MTU；支持 FFE1 标准通知或指示与两种 Android 回调形式。无有效帧时切换模式重连，不改变解析与历史存储，不发送认证、密码、控制或参数写指令。
+- 诊断报告新增连接阶段、MTU、FFE0 特征属性、订阅类型、读模式、写回调数量/状态、当前连接通知条数和最近 16 个尝试事件。未知数据不展示；原始捕获仍需主动开启且仅在本机。
+- 参考 [ANT 通信协议](https://support-wiki.antbms.com/docs/app-help-documentation/bluetooth-protocol/connection-protocol/english/index.html) 与 [ESPHome ANT BLE](https://github.com/syssi/esphome-ant-bms/blob/main/components/ant_bms_ble/ant_bms_ble.cpp)。单元测试仅验读请求及模式选择，实际用户设备仍需停车验证。
+ 
 ## 固定签名（首次配置）
 在自己可信电脑安装 Java、openssl、GitHub CLI，登录有仓库权限的 GitHub 账户后执行：
 
@@ -78,7 +84,7 @@ cd MotoDash
 bash scripts/setup-signing.sh
 ```
 
-脚本创建或复用一份私有 PKCS12，保存在 `~/.motodash-signing/`；需离线备份全部文件。不要上传私钥到公开仓库或 Actions artifacts。之后在 [Actions](https://github.com/sockc/MotoDash/actions/workflows/android.yml) 手动 Run workflow。成功后下载 `MotoDash-v0.10.0-fixed-signed` 产物。CI 核验签名指纹，只有配置固定密钥才会输出正式可安装 APK，不分发临时 debug 签名。
+脚本创建或复用一份私有 PKCS12，保存在 `~/.motodash-signing/`；需离线备份全部文件。不要上传私钥到公开仓库或 Actions artifacts。之后在 [Actions](https://github.com/sockc/MotoDash/actions/workflows/android.yml) 手动 Run workflow。成功后下载 `MotoDash-v0.10.1-fixed-signed` 产物。CI 核验签名指纹，只有配置固定密钥才会输出正式可安装 APK，不分发临时 debug 签名。
 
 后续升级必须使用原签名与包名，并提高 versionCode。不要重复生成密钥。现有项目固定签名已配置，后续不应重新生成。
 
