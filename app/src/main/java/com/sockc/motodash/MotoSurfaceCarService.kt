@@ -37,17 +37,18 @@ class MotoSurfaceCarService:CarAppService(){
     }
 }
 data class SurfaceProbeDiagnostic(
-    val stage:String="未打开 RC5.3.1",val width:Int=0,val height:Int=0,val dpi:Int=0,
+    val stage:String="未打开 V0.14.0",val width:Int=0,val height:Int=0,val dpi:Int=0,
     val visible:String="—",val stable:String="—",val area:String="—",val layout:String="—",
     val frames:Long=0,val errors:Int=0,val page:String="仪表",val switches:Int=0,val scrolls:Int=0,val flings:Int=0,val taps:Int=0,val enabled:Boolean=false
 ){
-    fun report()="MotoDash Android Auto Surface RC5.3.1\nstage=$stage surface=${width}x$height dpi=$dpi\nvisible=$visible stable=$stable\narea=$area layout=$layout frames=$frames errors=$errors\npage=$page switches=$switches scrolls=$scrolls flings=$flings taps=$taps enabled=$enabled"
+    fun report()="MotoDash Android Auto Surface V0.14.0\nstage=$stage surface=${width}x$height dpi=$dpi\nvisible=$visible stable=$stable\narea=$area layout=$layout frames=$frames errors=$errors\npage=$page switches=$switches scrolls=$scrolls flings=$flings taps=$taps enabled=$enabled"
 }
 object SurfaceProbeDiagnostics{
     val state=MutableStateFlow(SurfaceProbeDiagnostic())
 }
 
 private class SurfaceProbeScreen(context:CarContext):Screen(context){
+    private val wakeToken=Any()
     private val worker=HandlerThread("MotoDash-Surface").apply{start()}
     private val handler=Handler(worker.looper)
     private var running=false
@@ -134,17 +135,20 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
     init{
         lifecycle.addObserver(object:DefaultLifecycleObserver{
             override fun onStart(owner:LifecycleOwner){
+                AutoWake.carOpened(carContext,wakeToken)
                 refreshHostTheme()
                 handler.post{running=true;publish("等待 Surface");handler.removeCallbacks(draw);handler.post(draw)}
                 runCatching{carContext.getCarService(AppManager::class.java).setSurfaceCallback(callback)}
                     .onFailure{handler.post{errors++;publish("Surface 注册失败")}}
             }
             override fun onStop(owner:LifecycleOwner){
+                AutoWake.carClosed(wakeToken)
                 runCatching{carContext.getCarService(AppManager::class.java).setSurfaceCallback(null)}
-                handler.post{running=false;handler.removeCallbacks(draw);clearSurface();publish("已离开 RC5.3.1")}
+                handler.post{running=false;handler.removeCallbacks(draw);clearSurface();publish("已离开 V0.14.0")}
             }
             override fun onDestroy(owner:LifecycleOwner){
-                handler.post{running=false;handler.removeCallbacks(draw);clearSurface();publish("RC5.3.1 已关闭");worker.quitSafely()}
+                AutoWake.carClosed(wakeToken)
+                handler.post{running=false;handler.removeCallbacks(draw);clearSurface();publish("V0.14.0 已关闭");worker.quitSafely()}
             }
         })
     }

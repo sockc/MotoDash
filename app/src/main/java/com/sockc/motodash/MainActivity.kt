@@ -120,9 +120,6 @@ class MainActivity:ComponentActivity(){
         saveSettings(initial)
         val savedAddress=prefs.getString("address",null)
         MonitorService.data.update{d->if(d.active)d else d.copy(chosen=savedAddress,antChannel=AntChannel.parse(savedAddress?.let{prefs.getString("ant_channel_"+SessionStore.pack(it),null)}))}
-        if(!LocalBackup.state.value.busy&&savedInstanceState==null&&initial.autoConnect&&savedAddress!=null&&!MonitorService.data.value.active&&bluetoothGranted()){
-            send(MonitorService.CONNECT,savedAddress)
-        }
         setContent {
             var settings by remember{mutableStateOf(initial)}
             val d by MonitorService.data.collectAsState()
@@ -142,7 +139,7 @@ class MainActivity:ComponentActivity(){
             }
         }
     }
-    override fun onStart(){super.onStart();MonitorService.phoneVisible.value=true}
+    override fun onStart(){super.onStart();MonitorService.phoneVisible.value=true;AutoWake.request(this,WakeSource.PHONE,intent.getBooleanExtra("wake_retry",false));intent.removeExtra("wake_retry")}
     override fun onStop(){MonitorService.phoneVisible.value=false;super.onStop()}
 }
 private fun fmt(v:Double?,digits:Int=1)=v?.let{String.format(Locale.US,"%."+digits+"f",it)}?:"—"
@@ -340,10 +337,11 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     WebDashboardPanel()
     HorizontalDivider()
     Rc4RideSettings()
+    AutoWakePanel()
     SurfaceProbePanel()
     Rc4SurfaceSettings()
     ReleasePanel(openRelease)
-    Text("MotoDash V0.13.0 RC5.2",fontSize=12.sp,color=muted)
+    Text("MotoDash V0.14.0",fontSize=12.sp,color=muted)
 }
 @Composable private fun ConnectionPanel(d:Dashboard,onScan:()->Unit,onConnect:(String,AntChannel)->Unit,onStop:()->Unit,onReset:()->Unit,now:Long){
     Text("蚂蚁 BMS · 只读连接",fontWeight=FontWeight.Bold)

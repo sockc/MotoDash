@@ -66,7 +66,7 @@ class SurfaceDashboardRenderer{
             }
             val leftWidth=if(wide)w*.57f else w
             val statLabel=min(h*.044f,leftWidth*.041f)
-            val state=when(v.state){"online"->"BMS 已连接";"protection"->"BMS 保护 · 停车核对";"warning"->"电池提醒 · 停车核对";else->"等待有效数据"}
+            val state=when(v.state){"online"->"BMS 已连接";"protection"->"BMS 保护 · 停车核对";"warning"->"电池提醒 · 停车核对";else->v.wakeStatus?:"等待有效数据"}
             val statusColor=if(v.state=="online")p.green else if(v.state=="protection") { if(day)rgb(174,24,32) else rgb(255,118,124) } else if(v.state=="warning")p.amber else p.muted
             // No decorative header: use the host safe area's top edge.
             val gaugeTop=y+margin

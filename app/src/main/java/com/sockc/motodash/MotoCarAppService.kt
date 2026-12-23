@@ -23,7 +23,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 
 /** Experimental Android Auto projection of a connected ANT battery device.
- * No Bluetooth operations, permissions, vehicle control, or background service startup from the car host.
+ * Read-only; delegates saved-device connection to the phone monitor.
  */
 class MotoCarAppService:CarAppService(){
     override fun createHostValidator():HostValidator =
@@ -35,6 +35,7 @@ class MotoCarAppService:CarAppService(){
 }
 
 private class BatteryScreen(context:CarContext):Screen(context){
+    private val wakeToken=Any()
     private val handler=Handler(Looper.getMainLooper())
     private var last:CarBatteryView?=null
     // Keep the same template type for a screen's lifetime; reopen projection to apply settings.
@@ -51,9 +52,9 @@ private class BatteryScreen(context:CarContext):Screen(context){
     }
     init{
         lifecycle.addObserver(object:DefaultLifecycleObserver{
-            override fun onStart(owner:LifecycleOwner){handler.removeCallbacks(refresh);last=null;handler.post(refresh)}
-            override fun onStop(owner:LifecycleOwner){handler.removeCallbacks(refresh)}
-            override fun onDestroy(owner:LifecycleOwner){handler.removeCallbacks(refresh)}
+            override fun onStart(owner:LifecycleOwner){AutoWake.carOpened(carContext,wakeToken);handler.removeCallbacks(refresh);last=null;handler.post(refresh)}
+            override fun onStop(owner:LifecycleOwner){AutoWake.carClosed(wakeToken);handler.removeCallbacks(refresh)}
+            override fun onDestroy(owner:LifecycleOwner){AutoWake.carClosed(wakeToken);handler.removeCallbacks(refresh)}
         })
     }
     override fun onGetTemplate():Template{

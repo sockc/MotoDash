@@ -70,9 +70,9 @@ private object AaMode{
         }
     }
     Text("全屏：点顶部标签、左右滑动，或用车机下一页按钮。不受 GPS 时速限制；详细数据建议停车核对。分屏保持主仪表。",fontSize=12.sp)
-    Text("原生车机诊断 · RC5.3.1",fontWeight=FontWeight.Bold)
+    Text("原生车机诊断 · V0.14.0",fontWeight=FontWeight.Bold)
     Text(diag.report(),fontSize=12.sp)
     OutlinedButton(onClick={
-        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("MotoDash Surface RC5.3.1",diag.report()))
+        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("MotoDash Surface V0.14.0",diag.report()))
     },modifier=Modifier.fillMaxWidth()){Text("复制原生仪表诊断")}
 }
