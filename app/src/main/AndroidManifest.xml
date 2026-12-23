@@ -19,13 +19,13 @@
         <activity android:name=".DemoActivity" android:exported="false" />
         <meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc" />
         <meta-data android:name="androidx.car.app.minCarApiLevel" android:value="1" />
-        <service android:name=".MotoCarAppService" android:exported="true" android:label="MotoDash BMS">
+        <service android:name=".MotoCarAppService" android:enabled="false" android:exported="true" android:label="MotoDash BMS">
             <intent-filter>
                 <action android:name="androidx.car.app.CarAppService" />
                 <category android:name="androidx.car.app.category.IOT" />
             </intent-filter>
         </service>
-        <service android:name=".MotoSurfaceCarService" android:exported="true" android:label="MotoDash 仪表 RC1" android:icon="@drawable/aa_speed">
+        <service android:name=".MotoSurfaceCarService" android:exported="true" android:label="MotoDash 仪表" android:icon="@drawable/ic_dash">
             <intent-filter>
                 <action android:name="androidx.car.app.CarAppService" />
                 <category android:name="androidx.car.app.category.NAVIGATION" />

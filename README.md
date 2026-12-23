@@ -100,6 +100,11 @@ Android 原生 Kotlin / Compose。固定包名 `com.sockc.motodash`。面向小�
 - 安装后停车、断开并重连 AA，打开 MotoDash 仪表 RC1；开启原手机监控可显示真实数据，未连接留空。尝试 AA 系统分屏按钮并播放音乐。手机设置「原生车机诊断」可复制 Surface 尺寸/DPI、可见与稳定区域、绘制计数及错误数（不含设备标识/坐标/原始数据）。若只显示一个入口、出现空白或退出，请反馈诊断；回退到原 IoT 模式可在手机设置关闭实验入口并重新连接。
 - 固定签名，Build 17。预发布 tag v0.13.0-rc1，不替换正式 v0.12.0；自动检查正式版本逻辑仍仅识别数字版本。
 
+## V0.13.0 RC2
+- RC1 实车验证：用户关闭同包旧 IoT 入口后，原生 Surface 与 Spotify 同屏成功。全屏 Surface 640×410 @140dpi，安全区域 11,78,629,399（618×321），45 帧零报错。RC2 默认仅启用原生入口，手机设置互斥切换经典模式（Android 13+ 原子组件更新）；断开并重连 AA 后生效。已手动选择的组件状态保留。
+- Canvas 渲染器：精简双仪表 + 电量/续航/压差；宽区域独立 8 项详细数据（总电压、电流、剩余容量、额定容量、温度、MOS、里程、平均电耗）。按 host 可见/稳定区域及 DPI 计算布局。车机主题跟随系统，可手动深色/浅色。数值为真实采集，圆弧平滑过渡，持有数据独立 TTL 到期立即留空，不模拟速度。负功率表示充入，不仅凭符号断言回收。
+- 不声明正在导航、不控制音乐/BMS、不修改历史；仍是实验性预发布，停车测试，非官方认可纯遥测类别。RC2 实际动画/layout/主题尚待车机验证。
+
 ## 固定签名（首次配置）
 在自己可信电脑安装 Java、openssl、GitHub CLI，登录有仓库权限的 GitHub 账户后执行：
 
@@ -109,7 +114,7 @@ cd MotoDash
 bash scripts/setup-signing.sh
 ```
 
-脚本创建或复用一份私有 PKCS12，保存在 `~/.motodash-signing/`；需离线备份全部文件。不要上传私钥到公开仓库或 Actions artifacts。之后在 [Actions](https://github.com/sockc/MotoDash/actions/workflows/android.yml) 手动 Run workflow。成功后下载 `MotoDash-v0.13.0-rc1-fixed-signed` 产物。CI 核验签名指纹，只有配置固定密钥才会输出正式可安装 APK，不分发临时 debug 签名。
+脚本创建或复用一份私有 PKCS12，保存在 `~/.motodash-signing/`；需离线备份全部文件。不要上传私钥到公开仓库或 Actions artifacts。之后在 [Actions](https://github.com/sockc/MotoDash/actions/workflows/android.yml) 手动 Run workflow。成功后下载 `MotoDash-v0.13.0-rc2-fixed-signed` 产物。CI 核验签名指纹，只有配置固定密钥才会输出正式可安装 APK，不分发临时 debug 签名。
 
 后续升级必须使用原签名与包名，并提高 versionCode。不要重复生成密钥。现有项目固定签名已配置，后续不应重新生成。
 

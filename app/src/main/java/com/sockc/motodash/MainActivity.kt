@@ -339,7 +339,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     HorizontalDivider()
     SurfaceProbePanel()
     ReleasePanel(openRelease)
-    Text("MotoDash V0.13.0 RC1",fontSize=12.sp,color=muted)
+    Text("MotoDash V0.13.0 RC2",fontSize=12.sp,color=muted)
 }
 @Composable private fun ConnectionPanel(d:Dashboard,onScan:()->Unit,onConnect:(String,AntChannel)->Unit,onStop:()->Unit,onReset:()->Unit,now:Long){
     Text("蚂蚁 BMS · 只读连接",fontWeight=FontWeight.Bold)

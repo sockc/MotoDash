@@ -1,0 +1,38 @@
+package com.sockc.motodash
+
+import kotlin.math.exp
+
+/** Drawing animation is visual only: numeric readings are never interpolated. */
+data class SurfaceFrame(val snapshot:WebDashboardSnapshot,val speedArc:Double?,val powerArc:Double?)
+class SurfaceTelemetry{
+    private var sample:WebDashboardSnapshot?=null
+    private var sampleAt=0L
+    private var lastFrameAt=0L
+    private var speedArc:Double?=null
+    private var powerArc:Double?=null
+    fun needsSample(now:Long)=sample==null||now-sampleAt !in 0L..199L
+    fun update(value:WebDashboardSnapshot,now:Long){sample=value;sampleAt=now}
+    fun reset(){sample=null;sampleAt=0;lastFrameAt=0;speedArc=null;powerArc=null}
+    fun frame(now:Long):SurfaceFrame?{
+        val raw=sample?:return null
+        val age=(now-sampleAt).takeIf{it>=0}?:Long.MAX_VALUE
+        val gps=raw.speed!=null&&age<raw.gpsTtl
+        val battery=raw.power!=null&&age<raw.batteryTtl
+        val v=raw.copy(speed=raw.speed.takeIf{gps},power=raw.power.takeIf{battery},
+            soc=raw.soc.takeIf{battery},range=raw.range.takeIf{battery},delta=raw.delta.takeIf{battery},
+            voltage=raw.voltage.takeIf{battery},current=raw.current.takeIf{battery},
+            remaining=raw.remaining.takeIf{battery},capacity=raw.capacity.takeIf{battery},
+            temp=raw.temp.takeIf{battery},mos=raw.mos.takeIf{battery},consumption=raw.consumption.takeIf{battery},
+            cells=if(battery&&gps)raw.cells else emptyList(),
+            state=if(!battery&&raw.state!="stopped")"waiting" else raw.state)
+        val dt=(now-lastFrameAt).coerceIn(0,100).toDouble()
+        val gain=1-exp(-dt/105.0)
+        fun smooth(prev:Double?,target:Double?):Double?{
+            if(target==null||!target.isFinite())return null
+            if(prev==null||prev*target<0)return target
+            return prev+(target-prev)*gain
+        }
+        speedArc=smooth(speedArc,v.speed);powerArc=smooth(powerArc,v.power);lastFrameAt=now
+        return SurfaceFrame(v,speedArc,powerArc)
+    }
+}
