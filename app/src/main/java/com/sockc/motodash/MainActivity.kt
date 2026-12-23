@@ -392,11 +392,34 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
         TextButton({MonitorService.data.update{it.copy(diagnostics=it.diagnostics.copy(trace=emptyList()))}}){Text("清空捕获")}
     }
 }
+@Composable private fun VehicleCandidatePanel(v:VehicleState){
+    var now by remember{mutableLongStateOf(SystemClock.elapsedRealtime())}
+    LaunchedEffect(Unit){while(true){now=SystemClock.elapsedRealtime();delay(300)}}
+    val d by MonitorService.data.collectAsState()
+    val ss=v.candidate
+    val live=ss.fresh(now).takeIf{v.connected&&v.subscribed!=null}
+    val gps=d.speed?.takeIf{d.speedSource==SpeedSource.GPS&&LiveHistory.fresh(now,d.gpsAt)}
+    Card(colors=CardDefaults.cardColors(containerColor=panel)){
+        Column(Modifier.fillMaxWidth().padding(12.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
+            Text("小牛车速验证 · 未确认",fontWeight=FontWeight.Bold,color=amber)
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                Column(Modifier.weight(1f)){Text("车辆候选 km/h",fontSize=12.sp,color=muted);Text(live?.toString()?:"—",fontSize=36.sp,fontWeight=FontWeight.Bold)}
+                Column(Modifier.weight(1f)){Text("手机 GPS km/h",fontSize=12.sp,color=muted);Text(fmt(gps,1),fontSize=36.sp,fontWeight=FontWeight.Bold)}
+            }
+            Text("有效 "+ss.valid+" · 归零 "+ss.zero+" · 校验拒绝 "+ss.rejected+" · 其他 "+ss.other,fontSize=12.sp)
+            Text("对比 "+ss.pairs+" 帧 · 平均绝对差 "+fmt(ss.mae,2)+" km/h",fontSize=12.sp)
+            Text("平均通知间隔 "+fmt(ss.meanInterval,0)+" ms · GPS 样本年龄 "+(ss.latestReferenceAge?.toString()?:"—")+" ms",fontSize=12.sp)
+            Text("选车后自动监听 8ec94e31；请在停车后查看本页和导出报告。候选值不写入车速来源、里程或续航。",fontSize=11.sp,color=muted)
+        }
+    }
+}
+
 @Composable private fun VehiclePanel(v:VehicleState,action:(String,String?)->Unit){
     val context=LocalContext.current
     var expanded by rememberSaveable{mutableStateOf(false)}
     Text("小牛车辆 · BLE 只读诊断",fontWeight=FontWeight.Bold)
     Text(v.status,color=if(v.connected)mint else muted,fontSize=13.sp)
+    VehicleCandidatePanel(v)
     Text("请在停车时操作。首次测试请暂时退出小牛官方 App；BMS 连接保持不变。",color=muted,fontSize=12.sp)
     Button(onClick={action(VehicleProbeService.SCAN,null)},modifier=Modifier.fillMaxWidth()){Text("扫描小牛车辆")}
     v.devices.forEach{d->
@@ -406,7 +429,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     }
     if(v.active)OutlinedButton(onClick={action(VehicleProbeService.STOP,null)},modifier=Modifier.fillMaxWidth()){Text("断开小牛（不停止 BMS）")}
     if(v.characteristics.isNotEmpty()){
-        Text("发现 "+v.characteristics.size+" 个特征 · 车速仍使用 GPS",color=muted,fontSize=12.sp)
+        Text("发现 "+v.characteristics.size+" 个特征 · 候选车速不参与正式采集",color=muted,fontSize=12.sp)
         TextButton(onClick={expanded=!expanded}){Text(if(expanded)"收起 GATT 详情" else "查看全部 GATT 特征")}
         val rows=if(expanded)v.characteristics else v.characteristics.filter{it.notify||it.indicate}
         rows.forEach{c->
@@ -425,7 +448,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
         if(rows.isEmpty())Text("未发现可被动监听的特征，可展开全部 GATT 详情。",color=muted,fontSize=12.sp)
         Text("已接收 "+v.received+" 帧 · 保留最近 "+v.frames.size+" 帧",fontSize=13.sp)
         v.frames.takeLast(4).asReversed().forEach{f->
-            Text("+"+f.elapsedMs+"ms · "+f.length+" B · GPS "+fmt(f.gpsKmh,1)+" km/h",fontSize=11.sp,color=muted)
+            Text("+"+f.elapsedMs+"ms · "+f.length+" B · GPS "+fmt(f.gpsKmh,1)+" · 候选 "+(f.candidateKmh?:"—")+" km/h",fontSize=11.sp,color=muted)
             Text(f.hex.take(96)+if(f.hex.length>96)"…" else "",fontSize=12.sp)
         }
         OutlinedButton(onClick={
@@ -478,6 +501,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
                         }
                         if(d.overlayStatus.isNotEmpty())Text(d.overlayStatus,fontSize=11.sp,color=muted)
                         ChargingPanel(b,speed)
+                        if(vehicle.active||vehicle.received>0)VehicleCandidatePanel(vehicle)
                     }
                     1->{
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){

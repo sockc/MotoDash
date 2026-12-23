@@ -17,9 +17,9 @@ class VehicleDiagnosticsTest {
         assertEquals(512,large.hex.length)
         assertNull(large.gpsKmh)
         var history=emptyList<VehicleFrame>()
-        repeat(100){history=VehicleDiagnostics.append(history,f.copy(elapsedMs=it.toLong()))}
-        assertEquals(64,history.size)
-        assertEquals(36L,history.first().elapsedMs)
+        repeat(600){history=VehicleDiagnostics.append(history,f.copy(elapsedMs=it.toLong()))}
+        assertEquals(512,history.size)
+        assertEquals(88L,history.first().elapsedMs)
     }
     @Test fun reportOmitsAddressAndNameAndNeverClaimsVehicleSpeed() {
         val s=VehicleState(selectedAddress="AA:BB:CC:DD:EE:FF",selectedName="NIU PRIVATE",frames=listOf(VehicleDiagnostics.frame(1,"service",byteArrayOf(1),null)))

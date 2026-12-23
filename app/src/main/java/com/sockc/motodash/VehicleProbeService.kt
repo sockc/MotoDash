@@ -16,8 +16,8 @@ import java.util.UUID
 /**
  * Independent, user-started vehicle GATT inspection.
  * No vehicle control, authentication, arbitrary characteristic reads/writes,
- * or guessed speed decoder. The only descriptor write is the standard CCCD
- * used to request notifications from one explicitly selected characteristic.
+ * or vehicle protocol queries. Shadow-only candidate decoding. The only descriptor write is the standard CCCD
+ * used to request notifications from one characteristic after explicit vehicle selection.
  */
 @SuppressLint("MissingPermission")
 class VehicleProbeService:Service(){
@@ -70,7 +70,7 @@ class VehicleProbeService:Service(){
         val command=intent ?: run{stopSelf();return START_NOT_STICKY}
         val action=command.action
         if(action==null||action==STOP){stopSelf();return START_NOT_STICKY}
-        if(action==CLEAR){state.update{it.copy(frames=emptyList(),received=0,startedAt=now())};if(!foreground)stopSelf();return START_NOT_STICKY}
+        if(action==CLEAR){state.update{it.copy(frames=emptyList(),received=0,startedAt=now(),candidate=CandidateSpeedStats())};if(!foreground)stopSelf();return START_NOT_STICKY}
         if(!allowed()){setStatus("缺少蓝牙权限");stopSelf();return START_NOT_STICKY}
         if(!ensureForeground())return START_NOT_STICKY
         when(action){
@@ -92,7 +92,7 @@ class VehicleProbeService:Service(){
     private fun closeLink(){
         val old=gatt;gatt=null;discovered=false;subscribed=null;pending=null
         runCatching{old?.disconnect();old?.close()}
-        state.update{it.copy(connected=false,discovering=false,subscribed=null,pending=false)}
+        state.update{it.copy(connected=false,discovering=false,subscribed=null,pending=false,candidate=it.candidate.clearLive())}
     }
     private fun fail(status:String){
         stopScan();closeLink();setStatus(status)
@@ -119,7 +119,7 @@ class VehicleProbeService:Service(){
     }
     private fun connect(d:VehicleDevice){
         stopScan();closeLink()
-        state.update{it.copy(status="小牛连接中…",selectedAddress=d.address,selectedName=d.name,connected=false,discovering=true,characteristics=emptyList(),frames=emptyList(),received=0,startedAt=now())}
+        state.update{it.copy(status="小牛连接中…",selectedAddress=d.address,selectedName=d.name,connected=false,discovering=true,characteristics=emptyList(),frames=emptyList(),received=0,startedAt=now(),candidate=CandidateSpeedStats())}
         val link=try{adapter.getRemoteDevice(d.address).connectGatt(this,false,callback,BluetoothDevice.TRANSPORT_LE)}
         catch(e:Exception){fail("小牛连接失败");return}
         if(link==null){fail("小牛连接失败");return}
@@ -169,6 +169,8 @@ class VehicleProbeService:Service(){
                 c.properties and BluetoothGattCharacteristic.PROPERTY_READ!=0)}
             discovered=true
             state.update{it.copy(status="小牛已连接 · 尚未验证车速",connected=true,discovering=false,characteristics=rows)}
+            val target=rows.singleOrNull{NiuSpeedCandidate.matches(it.service,it.uuid)&&it.notify}
+            if(target!=null)select(target.key,true)
         }}
         override fun onDescriptorWrite(g:BluetoothGatt,d:BluetoothGattDescriptor,status:Int){handler.post{
             val c=pending
@@ -176,7 +178,7 @@ class VehicleProbeService:Service(){
             if(status!=BluetoothGatt.GATT_SUCCESS){fail("小牛通知订阅失败 "+status);return@post}
             val enabled=enabling;pending=null
             if(enabled)subscribed=c else {runCatching{g.setCharacteristicNotification(c,false)};subscribed=null}
-            state.update{it.copy(pending=false,subscribed=if(enabled)key(c) else null,status=if(enabled)"被动监听中 · 不发送车辆命令" else "已停止监听")}
+            state.update{it.copy(pending=false,subscribed=if(enabled)key(c) else null,status=if(enabled)"被动监听中 · 不发送车辆命令" else "已停止监听",candidate=it.candidate.clearLive())}
         }}
         override fun onCharacteristicChanged(g:BluetoothGatt,c:BluetoothGattCharacteristic,value:ByteArray){receive(g,c,value.copyOf())}
         @Deprecated("legacy Android callback")
@@ -186,9 +188,11 @@ class VehicleProbeService:Service(){
         if(gatt!==g||subscribed?.let{key(it)}!=key(c))return@post
         val t=now();val dash=MonitorService.data.value
         val gps=dash.speed?.takeIf{dash.speedSource==SpeedSource.GPS&&LiveHistory.fresh(t,dash.gpsAt)}
+        val gpsAge=(t-dash.gpsAt).takeIf{gps!=null&&it>=0}
+        val result=NiuSpeedCandidate.decode(c.service.uuid.toString(),c.uuid.toString(),value)
         state.update{s->
-            val frame=VehicleDiagnostics.frame(t-s.startedAt,c.uuid.toString(),value,gps)
-            s.copy(frames=VehicleDiagnostics.append(s.frames,frame),received=s.received+1)
+            val frame=VehicleDiagnostics.frame(t-s.startedAt,c.uuid.toString(),value,gps,result.kmh,gpsAge)
+            s.copy(frames=VehicleDiagnostics.append(s.frames,frame),received=s.received+1,candidate=s.candidate.step(result,t,gps,gpsAge))
         }
     }}
     override fun onDestroy(){
