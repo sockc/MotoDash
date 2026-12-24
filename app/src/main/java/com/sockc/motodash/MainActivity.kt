@@ -358,7 +358,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
                         if(i>0)HorizontalDivider(Modifier.padding(horizontal=10.dp),color=bg)
                         Row(Modifier.fillMaxWidth().clickable{navigate(item)}.heightIn(min=46.dp).padding(horizontal=11.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically){
                             Text(item,fontSize=14.sp,modifier=Modifier.weight(1f))
-                            val detail=when(item){"外观与屏幕"->when(phoneTheme){"day"->"浅色";"night"->"深色";else->"自动"};"电池参数"->fmt(prefs.nominalV,0)+"V · "+fmt(prefs.ratedAh,0)+"Ah";"关于与更新"->"V0.15.1";else->""}
+                            val detail=when(item){"外观与屏幕"->when(phoneTheme){"day"->"浅色";"night"->"深色";else->"自动"};"电池参数"->fmt(prefs.nominalV,0)+"V · "+fmt(prefs.ratedAh,0)+"Ah";"关于与更新"->"V0.15.2";else->""}
                             if(detail.isNotEmpty())Text(detail,fontSize=11.sp,color=muted)
                             Text(" ›",fontSize=20.sp,color=muted)
                         }
@@ -391,7 +391,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
         }
         "定位与行程记录"->Rc4RideSettings()
         "高级设置与诊断"->{SurfaceDiagnosticsPanel();HorizontalDivider();WebDashboardPanel();RideSettings(prefs,updatePrefs,pack,stopped,demo,"demo")}
-        "关于与更新"->{ReleasePanel(openRelease);Text("MotoDash V0.15.1",fontSize=12.sp,color=muted)}
+        "关于与更新"->{ReleasePanel(openRelease);Text("MotoDash V0.15.2",fontSize=12.sp,color=muted)}
     }
 }
 @Composable private fun PhoneMetricSettings(s:DashboardSettings,update:(DashboardSettings)->Unit){
@@ -751,7 +751,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
                 Text(if(r.kind==SessionKind.RIDE)fmt(r.km,2)+" km · "+fmt(r.dischargeWh/1000,3)+" kWh 放电 · "+fmt(r.consumption,1)+" Wh/km" else fmt(r.chargeWh/1000,3)+" kWh · "+fmt(r.chargeAh,2)+" Ah",fontSize=14.sp)
                 if(r.kind==SessionKind.RIDE)Text("净耗 "+fmt(r.netAh,2)+" Ah · 电效 "+fmt(r.kmPerAh,2)+" km/Ah · 回充 "+fmt(r.chargeAh,2)+" Ah",fontSize=12.sp,color=muted)
                 Text(fmt(r.seconds/60,1)+" min 实测 · SOC "+r.startSoc+"% → "+r.endSoc+"% · 电池 "+r.pack.takeLast(8),fontSize=11.sp,color=muted)
-                Text("最大压差 "+r.maxDelta+" mV · 最高温度 "+r.maxTemp+" °C"+if(r.gpsMissing)" · 无有效定位" else "",fontSize=12.sp,color=muted)
+                Text("最大压差 "+r.maxDelta+" mV · 最高温度 "+r.maxTemp+" °C"+if(r.gpsMissing)" · 采样不完整" else "",fontSize=12.sp,color=muted)
                 TextButton(onClick={selected=if(selected==r.id)null else r.id}){Text(if(selected==r.id)"收起曲线" else "压差 / 温度曲线")}
                 if(selected==r.id){if(r.kind==SessionKind.RIDE){
                     Text("放电 "+fmt(r.dischargeAh,2)+" Ah · 净耗 "+fmt(r.netWh/1000,3)+" kWh · 每公里 "+fmt(r.ahPerKm,3)+" Ah · 平均 "+fmt(r.averageKmh,1)+" km/h",fontSize=12.sp,color=muted)

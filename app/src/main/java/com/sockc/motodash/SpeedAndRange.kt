@@ -19,26 +19,54 @@ object SpeedSelector{
 }
 enum class RecordMode{SMART,AA_ONLY,MANUAL;
     companion object{fun parse(s:String?)=entries.firstOrNull{it.name==s}?:SMART}}
-/** Start only after 3s of plausible powered motion; don't backfill. */
+/** Admit only powered motion. Once admitted, telemetry loss is not ride termination. */
 class RideGate{
+    companion object{
+        const val IDLE_MS=300000L
+        const val BMS_GAP_MS=90000L
+        const val CHARGE_CONFIRM_MS=30000L
+    }
     private var since:Long?=null
     private var movingAt:Long?=null
+    private var bmsAt:Long?=null
     private var lastAt:Long?=null
+    private var chargeSince:Long?=null
     private var lastMode:RecordMode?=null
-    private var admitted=false
-    fun reset(){since=null;movingAt=null;lastAt=null;admitted=false}
-    fun step(at:Long,mode:RecordMode,aa:Boolean,manual:Boolean,speed:Double?,power:Double?):Boolean{
-        if(lastMode!=mode||lastAt?.let{at-it !in 1..2500}==true)reset()
+    var admitted=false;private set
+    var endReason:String?=null;private set
+    fun canWaitForBms(at:Long)=admitted&&bmsAt?.let{at-it in 0..BMS_GAP_MS}==true
+    fun reset(reason:String="监控停止"){
+        if(admitted)endReason=reason
+        since=null;movingAt=null;bmsAt=null;lastAt=null;chargeSince=null;admitted=false
+    }
+    fun step(at:Long,mode:RecordMode,aa:Boolean,manual:Boolean,speed:Double?,power:Double?,current:Double?=null):Boolean{
+        if(lastMode!=mode)reset("记录模式改变")
+        if(lastAt?.let{at<=it}==true)reset("采样时间异常")
+        if(!admitted&&lastAt?.let{at-it>2500}==true)since=null
+        // A long scheduler suspension is an actual gap, never integrate it.
+        if(lastAt?.let{at-it>IDLE_MS}==true)reset("监控长时间中断")
         lastMode=mode;lastAt=at
-        if(speed==null||!speed.isFinite()||power==null||!power.isFinite()||
-            (mode==RecordMode.AA_ONLY&&!aa)||(mode==RecordMode.MANUAL&&!manual)){reset();return false}
-        if(speed>=2.0){movingAt=at;if(!admitted){
-            if(power>=100){if(since==null)since=at;if(at-(since?:at)>=3000)admitted=true}
-            else since=null
-        }}else{
-            since=null
-            if(movingAt?.let{at-it>60000}!=false)admitted=false
+        if((mode==RecordMode.AA_ONLY&&!aa)||(mode==RecordMode.MANUAL&&!manual)){
+            reset(if(mode==RecordMode.AA_ONLY)"车机断开" else "手动结束");return false
         }
+        val v=speed?.takeIf{it.isFinite()&&it in 0.0..216.0}
+        val p=power?.takeIf{it.isFinite()}
+        // Evaluate old timestamps BEFORE updating them so reconnection after the
+        // deadline cannot resurrect a finished ride.
+        if(admitted&&bmsAt?.let{at-it>BMS_GAP_MS}!=false)reset("BMS 长时间无数据")
+        if(admitted&&movingAt?.let{at-it>IDLE_MS}!=false)reset("5 分钟无有效骑行速度")
+        if(p!=null)bmsAt=at
+        if(v!=null&&v>=2.0)movingAt=at
+        if(admitted){
+            val charging=v!=null&&v<2.0&&p!=null&&p< -100&&current?.let{it.isFinite()&&it< -1.0}==true
+            if(charging){if(chargeSince==null)chargeSince=at}else chargeSince=null
+            if(chargeSince?.let{at-it>=CHARGE_CONFIRM_MS}==true){reset("持续静止充电");return false}
+            return true
+        }
+        if(v!=null&&v>=2.0&&p!=null&&p>=100){
+            if(since==null)since=at
+            if(at-(since?:at)>=3000){admitted=true;endReason=null}
+        }else since=null
         return admitted
     }
 }

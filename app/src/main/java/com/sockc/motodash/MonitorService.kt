@@ -19,7 +19,7 @@ import java.util.UUID
 import kotlin.math.abs
 
 data class Device(val name:String,val address:String,val rssi:Int)
-data class Dashboard(val status:String="未连接",val devices:List<Device> = emptyList(),val battery:Battery?=null,val batteryAt:Long=0,val speed:Double?=null,val gpsAt:Long=0,val km:Double=0.0,val wh:Double=0.0,val pairedKm:Double=0.0,val active:Boolean=false,val chosen:String?=null,val gpsStatus:String="未启动",val history:List<LivePoint> = emptyList(),val logs:AntLogPage=AntLogPage(),val session:SessionRecord?=null,val pack:String?=null,val reminders:Set<Reminder> = emptySet(),val overlay:Boolean=false,val overlayStatus:String="",val diagnostics:AntDiagnostics=AntDiagnostics(),val antChannel:AntChannel=AntChannel.STANDARD,val speedSource:SpeedSource?=null,val aaConnected:Boolean=false,val recording:Boolean=false,val peakKw:Double?=null,val tripLive:SessionRecord?=null)
+data class Dashboard(val status:String="未连接",val devices:List<Device> = emptyList(),val battery:Battery?=null,val batteryAt:Long=0,val speed:Double?=null,val gpsAt:Long=0,val km:Double=0.0,val wh:Double=0.0,val pairedKm:Double=0.0,val active:Boolean=false,val chosen:String?=null,val gpsStatus:String="未启动",val history:List<LivePoint> = emptyList(),val logs:AntLogPage=AntLogPage(),val session:SessionRecord?=null,val pack:String?=null,val reminders:Set<Reminder> = emptySet(),val overlay:Boolean=false,val overlayStatus:String="",val diagnostics:AntDiagnostics=AntDiagnostics(),val antChannel:AntChannel=AntChannel.STANDARD,val speedSource:SpeedSource?=null,val aaConnected:Boolean=false,val recording:Boolean=false,val peakKw:Double?=null,val tripLive:SessionRecord?=null,val rideEndReason:String?=null)
 @SuppressLint("MissingPermission")
 class MonitorService:Service(){
     companion object {
@@ -78,6 +78,7 @@ class MonitorService:Service(){
     private var gpsPromoted=false;private var gpsBlock:String?=null
     private var monitorNotification:Notification?=null
     private val gpsPolicy=GpsPowerPolicy()
+    private val speedHandoff=SpeedGpsHandoff()
     private var gpsDemand=GpsDemand(false,"定位休眠")
     private var missingSince:Long?=null
     private var reconnectSleeping=false
@@ -103,26 +104,28 @@ class MonitorService:Service(){
             val manual=manualWake()
             val phone=phoneVisible.value||d.overlay
             val aa=d.aaConnected||AutoWake.carVisible.value
-            if(address!=null&&b==null&&gatt==null&&!scanning&&ReconnectPolicy.shouldSleep(aa,transportFailures,protocolFailures)){sleepAway();return}
+            if(address!=null&&b==null&&gatt==null&&!scanning&&(!rideGate.canWaitForBms(t)&&ReconnectPolicy.shouldSleep(aa,transportFailures,protocolFailures))){sleepAway();return}
             val speedMode=SpeedMode.parse(prefs.getString("speed_mode",null))
             val motion=selectedSpeed(t)
-            val baseDemand=gpsPolicy.step(t,mode,phone,aa,manual,b?.power?.toDouble(),b?.current,motion?.kmh)
+            val requested=gpsPolicy.step(t,mode,phone,aa,manual,b?.power?.toDouble(),b?.current,motion?.kmh)
+            val baseDemand=if(mode==GpsMode.SMART&&rideGate.admitted&&b!=null&&!requested.enabled)
+                GpsDemand(true,"骑行采集中 · 按需定位") else requested
             val vehicleWanted=speedMode!=SpeedMode.GPS&&(baseDemand.enabled||mode==GpsMode.BATTERY_ONLY&&(aa||phone&&b!=null)) 
             manageVehicle(t,vehicleWanted)
-            val nextDemand=SpeedGpsPolicy.demand(baseDemand,speedMode,verifiedVehicleSpeed.value,t,vehicleWaitingSince)
+            val nextDemand=speedHandoff.step(baseDemand,speedMode,verifiedVehicleSpeed.value,t,vehicleWaitingSince,manual||b?.power?.let{it>=100}==true)
             val wake=nextDemand.enabled&&!gpsDemand.enabled
             gpsDemand=nextDemand
             if(!nextDemand.enabled){if(gpsRunning)stopGps()}else if(wake||t-lastGpsAttempt>=15000L&&(!gpsRunning||t-lastGpsCallback>=15000L))startGps()
             val speed=selectedSpeed(t)
             val k=packKey
-            val allow=rideGate.step(t,RecordMode.parse(prefs.getString("record_mode",null)),aa,manualRide.value,speed?.kmh,b?.power?.toDouble())
+            val allow=rideGate.step(t,RecordMode.parse(prefs.getString("record_mode",null)),aa,manualRide.value,speed?.kmh,b?.power?.toDouble(),b?.current)
             val wall=System.currentTimeMillis()
             val motionRef=selectedSpeed(t)
             val charging=b!=null&&b.power< -100&&b.current< -1&&(motionRef==null||motionRef.kmh<2.0)
             // Recording modes affect rides only; charge and battery health remain independent.
             val sample=if(b!=null&&k!=null&&(allow||charging))SessionSample(k,t,wall,speed?.kmh,b.power.toDouble(),b.current,b.soc,b.delta,(b.temperatures+listOf(b.mos,b.balanceTemp)).maxOrNull()?:b.mos,speed?.source) else null
             val energy=if(allow&&speed!=null&&k!=null&&b!=null)EnergySample(k,speed.source,t,speed.kmh,b.power.toDouble()) else null
-            tracker.step(sample).forEach{SessionStore.save(this@MonitorService,it)}
+            tracker.step(sample,keepRide=allow).forEach{SessionStore.save(this@MonitorService,it)}
             RangeLearningStore.select(this@MonitorService,k,speed?.source?:RangeLearningStore.state.value.source)
             RangeLearningStore.step(this@MonitorService,energy,wall)
             val segment=RangeSegments.between(lastEnergy,energy)?.first
@@ -130,7 +133,7 @@ class MonitorService:Service(){
             val usedWh=if(previous!=null&&energy!=null&&previous.source==energy.source&&previous.pack==energy.pack&&energy.at-previous.at in 1..2500)
                 (previous.power.coerceAtLeast(0.0)+energy.power.coerceAtLeast(0.0))/2*(energy.at-previous.at)/3600000.0 else 0.0
             lastEnergy=energy
-            data.update{it.copy(speed=speed?.kmh,gpsAt=speed?.at?:0L,speedSource=speed?.source,recording=allow,
+            data.update{it.copy(speed=speed?.kmh,gpsAt=speed?.at?:0L,speedSource=speed?.source,recording=allow,rideEndReason=rideGate.endReason?:it.rideEndReason,
                 gpsStatus=if(!gpsDemand.enabled)gpsDemand.reason else if(speed!=null&&speed.source==SpeedSource.VEHICLE)"原车蓝牙 · GPS 对照中" else if(speed!=null)speed.source.label else if(!permission(Manifest.permission.ACCESS_FINE_LOCATION))"未授予精确定位" else if(!gpsRunning)(gpsBlock?:"GPS 不可用 / 等待重试") else "定位中 / 等待有效速度",
                 peakKw=if(energy!=null)maxOf(it.peakKw?:0.0,energy.power.coerceAtLeast(0.0)/1000.0)else it.peakKw,
                 km=it.km+(segment?.km?:0.0),pairedKm=it.pairedKm+(segment?.km?:0.0),wh=it.wh+usedWh)}
@@ -178,7 +181,7 @@ class MonitorService:Service(){
         foreground=true;manualRide.value=false;VehicleProbeService.resumeAutomatic()
         data.update{it.copy(active=true,history=emptyList())}
         runCatching{CarConnection(this).type.also{aaConnection=it;it.observeForever(aaObserver)}}
-        gpsPolicy.reset();gpsDemand=GpsDemand(false,"等待监控需求");missingSince=null;reconnectSleeping=false
+        gpsPolicy.reset();speedHandoff.reset();gpsDemand=GpsDemand(false,"等待监控需求");missingSince=null;reconnectSleeping=false
         handler.post(sampleHistory);return true
     }
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
@@ -225,6 +228,7 @@ class MonitorService:Service(){
         return START_NOT_STICKY
     }
     private fun selectAddress(target:String,channel:String?){
+        if(address!=target)finishSession("连接目标变更")
         address=target;hasConnectionTarget.value=true;retry=0;profileIndex=0;snapshotAt=0L;reconnectSleeping=false;transportFailures=0;protocolFailures=0;sleepingStop=false;gpsPolicy.reset();missingSince=null
         val pack=SessionStore.pack(target)
         antChannel=AntChannel.parse(channel?:prefs.getString("ant_channel_"+pack,null))
@@ -253,10 +257,26 @@ class MonitorService:Service(){
     }
     private fun stopScan(){val cb=scanSession;scanSession=null;if(scanning&&cb!=null)runCatching{adapter.bluetoothLeScanner?.stopScan(cb)};scanning=false}
     private fun stopLogs(message:String){logIndex=null;logSentAt=0;data.update{it.copy(logs=it.logs.stop(message))}}
-    private fun finishSession(){tracker.finish()?.let{SessionStore.save(this,it)};rideGate.reset();lastEnergy=null;RangeLearningStore.step(this,null,System.currentTimeMillis());packKey=null;reminders.reset();data.update{it.copy(session=null,tripLive=null,recording=false,reminders=emptySet())}}
-    private fun closeLink(){flushSnapshot();generation++;pendingAt=0L;waitingMtu=false;profile=null;route=null;notifyCharacteristic=null;infoPending=false;linkRx=0;linkWrites=0;finishSession();stopLogs("连接断开，保留已读取记录");ready=false;pending=false;lastWriteWasLog=false;characteristic=null;assembler.clear();lastBattery=null;lastBatteryAt=0;val old=gatt;gatt=null;runCatching{old?.disconnect();old?.close()};data.update{it.copy(battery=null,batteryAt=0)}}
+    private fun finishSession(reason:String="监控停止"){
+        val wasRide=tracker.liveRide!=null||rideGate.admitted
+        tracker.finish()?.let{SessionStore.save(this,it)}
+        rideGate.reset(reason);lastEnergy=null;RangeLearningStore.step(this,null,System.currentTimeMillis())
+        packKey=null;reminders.reset()
+        data.update{it.copy(session=null,tripLive=null,recording=false,reminders=emptySet(),rideEndReason=if(wasRide)reason else it.rideEndReason)}
+    }
+    private fun closeLink(allowRideResume:Boolean=false){
+        flushSnapshot();generation++;pendingAt=0L;waitingMtu=false;profile=null;route=null;notifyCharacteristic=null;infoPending=false;linkRx=0;linkWrites=0
+        val resume=allowRideResume&&rideGate.admitted&&tracker.liveRide!=null&&address?.let{SessionStore.pack(it)}==packKey
+        if(resume){
+            tracker.step(null,keepRide=true).forEach{SessionStore.save(this,it)}
+            lastEnergy=null;RangeLearningStore.step(this,null,System.currentTimeMillis());reminders.reset()
+            data.update{it.copy(session=tracker.active,tripLive=tracker.liveRide,reminders=emptySet())}
+        }else finishSession(if(allowRideResume)"连接中断" else "监控停止或切换设备")
+        stopLogs("连接断开，保留已读取记录");ready=false;pending=false;lastWriteWasLog=false;characteristic=null;assembler.clear();lastBattery=null;lastBatteryAt=0
+        val old=gatt;gatt=null;runCatching{old?.disconnect();old?.close()};data.update{it.copy(battery=null,batteryAt=0)}
+    }
     private fun connect(){
-        reconnectSleeping=false;stopScan();closeLink();val addr=address?:return
+        reconnectSleeping=false;stopScan();closeLink(allowRideResume=true);val addr=address?:return
         packKey=SessionStore.pack(addr)
         data.update{it.copy(pack=packKey)}
         status("连接中… · "+antChannel.title)
@@ -268,16 +288,16 @@ class MonitorService:Service(){
         val detail=data.value.diagnostics
         val probe=advance&&lastBatteryAt==0L
         if(probe)profileIndex=(profileIndex+1)%1024
-        closeLink();status(s);diag{it.copy(failures=it.failures+1,lastFailure=s,stage="FAILED",events=(it.events+"失败: ${detail.profile} · RX=${detail.linkNotifications} · ACK=${detail.linkWriteCallbacks} · $s").takeLast(40))};val target=address?:return
+        closeLink(allowRideResume=true);status(s);diag{it.copy(failures=it.failures+1,lastFailure=s,stage="FAILED",events=(it.events+"失败: ${detail.profile} · RX=${detail.linkNotifications} · ACK=${detail.linkWriteCallbacks} · $s").takeLast(40))};val target=address?:return
         val token=generation
         val ordinary=if(probe){if(profileIndex%routeCount.coerceAtLeast(1)==0)15000L else 1200L} else (2000L shl retry.coerceAtMost(4)).coerceAtMost(30000L);retry++
         val t=now();if(missingSince==null)missingSince=t
         if(probe)protocolFailures++ else transportFailures++
         val aa=data.value.aaConnected||AutoWake.carVisible.value
-        if(ReconnectPolicy.shouldSleep(aa,transportFailures,protocolFailures)){sleepAway();return}
+        if((!rideGate.canWaitForBms(t)&&ReconnectPolicy.shouldSleep(aa,transportFailures,protocolFailures))){sleepAway();return}
         handler.postDelayed({
             if(generation==token&&address==target&&gatt==null&&foreground){
-                if(ReconnectPolicy.shouldSleep(data.value.aaConnected||AutoWake.carVisible.value,transportFailures,protocolFailures))sleepAway()
+                if((!rideGate.canWaitForBms(now())&&ReconnectPolicy.shouldSleep(data.value.aaConnected||AutoWake.carVisible.value,transportFailures,protocolFailures)))sleepAway()
                 else connect()
             }
         },ordinary)

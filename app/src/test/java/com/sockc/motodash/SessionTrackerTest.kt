@@ -79,13 +79,13 @@ class SessionTrackerTest {
         assertEquals("B",old3.pack);assertEquals(19.0,old3.seconds,0.001)
         assertNull(t.active)
     }
-    @Test fun stoppedTrafficSplitsAfterMinute(){
+    @Test fun stoppedTrafficSplitsAfterFiveMinutes(){
         val t=SessionTracker()
         for(i in 0..20)t.step(sample(i))
-        for(i in 21..80)t.step(sample(i,0.0,100.0,1.0))
+        for(i in 21..320)t.step(sample(i,0.0,100.0,1.0))
         assertEquals(SessionKind.RIDE,t.active!!.kind)
-        val end=t.step(sample(81,0.0,100.0,1.0)).single().record
-        assertEquals(80.0,end.seconds,0.001);assertNull(t.active)
+        val end=t.step(sample(321,0.0,100.0,1.0)).single().record
+        assertEquals(320.0,end.seconds,0.001);assertNull(t.active)
     }
     @Test fun packScopedRangeAndDedup(){
         fun ride(id:String,pack:String,km:Double,wh:Double)=SessionRecord(id,pack,SessionKind.RIDE,1000,2000,100.0,km,wh,startSoc=90,maxDelta=5,maxTemp=25)
@@ -100,3 +100,4 @@ class SessionTrackerTest {
         assertEquals(4,SessionStats.csv(rows).trim().lines().size)
     }
 }
+

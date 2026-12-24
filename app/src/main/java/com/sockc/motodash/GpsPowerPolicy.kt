@@ -63,3 +63,39 @@ object SpeedGpsPolicy {
         return base
     }
 }
+
+/** AUTO fallback is debounced independently from the 3s display/integration freshness. */
+class SpeedGpsHandoff{
+    companion object{
+        const val LOSS_MS=8000L
+        const val RECOVERY_MS=8000L
+    }
+    private var lastVehicle:SpeedReading?=null
+    private var healthySince:Long?=null
+    private var fallback=false
+    private var lastMode:SpeedMode?=null
+    fun reset(){lastVehicle=null;healthySince=null;fallback=false;lastMode=null}
+    fun step(base:GpsDemand,mode:SpeedMode,vehicle:SpeedReading?,now:Long,waitingSince:Long?,poweredOrManual:Boolean):GpsDemand{
+        if(lastMode!=mode){reset();lastMode=mode}
+        if(mode!=SpeedMode.AUTO)return SpeedGpsPolicy.demand(base,mode,vehicle,now,waitingSince)
+        if(!base.enabled){reset();return base}
+        val fresh=vehicle?.takeIf{it.source==SpeedSource.VEHICLE&&it.fresh(now)}
+        if(fresh!=null){
+            lastVehicle=fresh
+            if(healthySince==null)healthySince=now
+            if(fallback&&now-(healthySince?:now)<RECOVERY_MS)return GpsDemand(true,"原车恢复 · GPS 短时校验")
+            fallback=false
+            return GpsDemand(false,"原车蓝牙 · GPS 休眠")
+        }
+        healthySince=null
+        val old=lastVehicle
+        if(!fallback&&old!=null){
+            if(now-old.at in 0 until LOSS_MS)return GpsDemand(false,"原车短时缺失 · GPS 暂停")
+            if(old.kmh<2.0&&!poweredOrManual)return GpsDemand(false,"停车待机 · GPS 休眠")
+        }
+        if(!fallback&&old==null&&waitingSince?.let{now-it in 0 until SpeedGpsPolicy.VEHICLE_WAIT_MS}==true)
+            return GpsDemand(false,"等待原车蓝牙 · GPS 暂停")
+        fallback=true
+        return GpsDemand(true,"原车速度缺失 · GPS 备用")
+    }
+}

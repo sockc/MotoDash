@@ -173,7 +173,7 @@ class SurfaceDashboardRenderer{
             compact?.let{rows->rows.tripTop?.let{metricRow(tripMetrics,it,it+rows.rowHeight)}}
             // Capacity and battery bar use only fresh BMS SOC and Ah; no inferred capacity.
             if(!wide){
-                val top=compact!!.capacityTop;val bottom=compact.bottom
+                val slots=checkNotNull(compact);val top=slots.capacityTop;val bottom=slots.bottom
                 panel(x+margin,top,x+leftWidth-margin,bottom)
                 val capacity=if(v.remaining!=null&&v.capacity!=null)fmt(v.remaining,1)+" / "+fmt(v.capacity,1)+" Ah" else "—"
                 text("剩余容量  "+capacity,x+leftWidth/2,top+(bottom-top)*.48f,min(h*.048f,leftWidth*.052f),leftWidth-4*margin,p.ink,true)

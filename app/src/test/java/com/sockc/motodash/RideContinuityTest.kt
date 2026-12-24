@@ -1,0 +1,72 @@
+package com.sockc.motodash
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class RideContinuityTest{
+    private fun sample(t:Long,speed:Double?=36.0,power:Double=3600.0,current:Double=36.0,pack:String="A",source:SpeedSource?=SpeedSource.VEHICLE)=
+        SessionSample(pack,10000+t*1000,1700000000000+t*1000,speed,power,current,80,5,25,source)
+    private fun admit(g:RideGate){
+        for(t in 0L..3L)g.step(1000+t*1000,RecordMode.SMART,false,false,36.0,1000.0)
+        assertTrue(g.admitted)
+    }
+    @Test fun missingSpeedAndRegenDoNotEndRide(){
+        val g=RideGate();admit(g)
+        for(t in 5L..20L)assertTrue(g.step(t*1000,RecordMode.SMART,false,false,null,-500.0,-5.0))
+        assertTrue(g.step(21000,RecordMode.SMART,false,false,25.0,-500.0,-5.0))
+        for(t in 22L..200L)assertTrue(g.step(t*1000,RecordMode.SMART,false,false,0.0,40.0,0.5))
+        assertTrue(g.step(201000,RecordMode.SMART,false,false,20.0,500.0))
+        assertNull(g.endReason)
+    }
+    @Test fun expiryBoundariesAndMode(){
+        val g=RideGate();admit(g)
+        assertTrue(g.step(5000,RecordMode.SMART,false,false,null,20.0))
+        for(t in 6L..305L)g.step(t*1000,RecordMode.SMART,false,false,0.0,20.0)
+        assertFalse(g.admitted);assertEquals("5 分钟无有效骑行速度",g.endReason)
+        val b=RideGate();admit(b)
+        for(t in 5L..94L)assertTrue(b.step(t*1000,RecordMode.SMART,false,false,30.0,null))
+        assertFalse(b.step(95000,RecordMode.SMART,false,false,30.0,1000.0))
+        assertEquals("BMS 长时间无数据",b.endReason)
+        val m=RideGate();admit(m)
+        assertFalse(m.step(5000,RecordMode.AA_ONLY,false,false,30.0,1000.0))
+    }
+    @Test fun stationaryChargeNotShortRegen(){
+        val g=RideGate();admit(g)
+        for(t in 5L..34L)assertTrue(g.step(t*1000,RecordMode.SMART,false,false,0.0,-600.0,-8.0))
+        assertFalse(g.step(35000,RecordMode.SMART,false,false,0.0,-600.0,-8.0))
+        assertEquals("持续静止充电",g.endReason)
+    }
+    @Test fun speedGapContinuesMeasuredEnergyUnderSameId(){
+        var n=0
+        val s=SessionTracker{(++n).toString()}
+        for(t in 0L..20L)s.step(sample(t),true)
+        for(t in 21L..25L)s.step(sample(t,null),true)
+        for(t in 26L..40L)s.step(sample(t,source=SpeedSource.GPS),true)
+        val r=s.finish()!!.record
+        assertEquals("1",r.id);assertEquals(1,n)
+        assertEquals(0.34,r.km,0.00001)
+        assertEquals(40.0,r.dischargeWh,0.00001)
+        assertEquals(0.4,r.dischargeAh!!,0.00001)
+        assertTrue(r.gpsMissing);assertNull(r.kmPerAh);assertNull(r.consumption)
+    }
+    @Test fun bmsDisconnectNoIntegrationAcrossGapAndPackBoundary(){
+        var n=0
+        val s=SessionTracker{(++n).toString()}
+        for(t in 0L..20L)s.step(sample(t),true)
+        assertEquals("1",s.step(null,true).single().record.id)
+        assertTrue(s.step(null,true).isEmpty())
+        for(t in 50L..70L)s.step(sample(t),true)
+        val r=s.step(sample(71,pack="B"),true).single().record
+        assertEquals("1",r.id);assertEquals(0.4,r.km,0.00001)
+        assertEquals(40.0,r.seconds,0.00001);assertEquals(40.0,r.dischargeWh,0.00001)
+        assertTrue(r.gpsMissing);assertEquals("2",s.liveRide!!.id)
+    }
+    @Test fun incompleteSessionsExcludedFromEfficiency(){
+        val a=SessionRecord("a","A",SessionKind.RIDE,0,50000,50.0,1.0,20.0,startSoc=80,maxDelta=5,maxTemp=20)
+        val b=a.copy(id="b",km=0.1,dischargeWh=100.0,gpsMissing=true)
+        val totals=SessionStats.totals(listOf(a,b))
+        assertEquals(1.1,totals.km,0.0001)
+        assertEquals(20.0,totals.whPerKm!!,0.0001)
+        assertNull(SessionStats.totals(listOf(b)).whPerKm)
+    }
+}

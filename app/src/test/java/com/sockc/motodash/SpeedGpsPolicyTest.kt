@@ -24,6 +24,23 @@ class SpeedGpsPolicyTest{
         assertNull(SpeedSelector.choose(SpeedMode.VEHICLE,10000,gps,null))
         assertEquals(vehicle,SpeedSelector.choose(SpeedMode.DUAL,10000,gps,vehicle))
     }
+    @Test fun autoHandoffDebouncesLossAndRecovery(){
+        val h=SpeedGpsHandoff()
+        assertFalse(h.step(on,SpeedMode.AUTO,vehicle,10000,null,true).enabled)
+        assertFalse(h.step(on,SpeedMode.AUTO,vehicle,13000,null,true).enabled)
+        assertFalse(h.step(on,SpeedMode.AUTO,null,17999,null,true).enabled)
+        assertTrue(h.step(on,SpeedMode.AUTO,null,18000,null,true).enabled)
+        for(t in 19000L..26000L step 1000)
+            assertTrue(h.step(on,SpeedMode.AUTO,vehicle.copy(at=t),t,null,true).enabled)
+        assertFalse(h.step(on,SpeedMode.AUTO,vehicle.copy(at=27000),27000,null,true).enabled)
+        assertFalse(h.step(on,SpeedMode.VEHICLE,null,50000,null,true).enabled)
+    }
+    @Test fun stoppedVehicleDoesNotWakeGpsUntilLoad(){
+        val h=SpeedGpsHandoff()
+        assertFalse(h.step(on,SpeedMode.AUTO,vehicle.copy(kmh=0.0),10000,null,false).enabled)
+        assertFalse(h.step(on,SpeedMode.AUTO,null,30000,null,false).enabled)
+        assertTrue(h.step(on,SpeedMode.AUTO,null,31000,null,true).enabled)
+    }
     @Test fun switchingSourcesDoesNotBridgeDistanceOrSplitRide(){
         val tracker=SessionTracker{"one"}
         val s=SessionSample("pack",10000,100000,36.0,1000.0,13.0,75,4,22,SpeedSource.VEHICLE)

@@ -49,7 +49,7 @@ import java.util.Locale
     }
     }
     }
-    Text("原车优先，速度超时才按定位策略启动 GPS；双源校验同时定位。首次在连接页选车，当前仍需打开小牛官方 App 激活数据。",fontSize=12.sp)
+    Text("原车优先，速度短时缺失不重启 GPS；持续缺失才按需备用，原车恢复稳定后休眠。双源校验同时定位。首次在连接页选车，当前仍需打开小牛官方 App 激活数据。",fontSize=12.sp)
     Text("骑行记录",fontWeight=FontWeight.Bold)
     Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
         listOf(RecordMode.SMART to "智能",RecordMode.AA_ONLY to "仅车机",RecordMode.MANUAL to "手动").forEach{(m,label)->
@@ -58,7 +58,8 @@ import java.util.Locale
     }
     Text("车机 "+(if(d.aaConnected)"已连接" else "未确认连接")+" · "+(if(d.recording)"骑行记录中" else "等待骑行")+" · "+d.gpsStatus,fontSize=12.sp)
     if(mode==RecordMode.MANUAL)OutlinedButton(enabled=d.active,onClick={MonitorService.manualRide.value=!manual}){Text(if(manual)"结束手动记录" else "开始手动记录")}
-    Text("需有效 BMS 和速度，连续约3秒有负载的移动才开始骑行记录；充电和电池健康独立。停车设置。",fontSize=12.sp)
+    Text("最近结束原因："+(d.rideEndReason?:"—"),fontSize=12.sp)
+    Text("有效 BMS 和速度连续约3秒有负载的移动才开始记录；5分钟无有效骑行速度或 BMS 断流超过90秒结束。断流不补算里程/电量。充电和电池健康独立。",fontSize=12.sp)
 }
 @Composable fun Rc4SurfaceSettings(){
     val c=LocalContext.current
