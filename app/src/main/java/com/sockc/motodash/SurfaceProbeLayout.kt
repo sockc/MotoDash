@@ -9,9 +9,9 @@ data class ProbeRect(val left:Int,val top:Int,val right:Int,val bottom:Int){
 }
 data class ProbeLayout(val bounds:ProbeRect,val wide:Boolean,val topBand:ProbeRect?=null)
 object SurfaceProbeLayout{
-    fun showCompactTrip(width:Int,height:Int,dpi:Int,hasTopBand:Boolean):Boolean{
+    fun showCompactTrip(width:Int,height:Int,dpi:Int):Boolean{
         val d=(dpi.takeIf{it>0}?:160)/160f
-        return !hasTopBand&&width/d>=230&&height/d>=230
+        return width/d>=230&&height/d>=230
     }
     fun statusHeight(height:Int,dpi:Int):Int{
         val d=(dpi.takeIf{it>0}?:160)/160f
@@ -39,7 +39,7 @@ object SurfaceProbeLayout{
 
 // This is a parked/bench-calibrated visual-only expansion, not a host guarantee.
 // It is intentionally limited to the exact reported native-tabs geometry.
-data class SurfaceExpansionPlan(val body:ProbeRect,val tripBand:ProbeRect?,val mode:String)
+data class SurfaceExpansionPlan(val body:ProbeRect,val statusBand:ProbeRect?,val mode:String)
 object SurfaceExpansion{
     fun plan(layout:ProbeLayout,width:Int,height:Int,dpi:Int,visible:ProbeRect?,stable:ProbeRect?,
              hostApi:Int,nativeTabs:Boolean,enabled:Boolean):SurfaceExpansionPlan{
@@ -47,14 +47,22 @@ object SurfaceExpansion{
         val confirmed=layout.topBand?.takeIf{it.left==safe.left&&it.right==safe.right&&it.bottom==safe.top}
         if(layout.wide&&confirmed!=null)
             return SurfaceExpansionPlan(ProbeRect(safe.left,maxOf(confirmed.top,safe.top-(64*(if(dpi>0)dpi/160f else 1f)).toInt()),safe.right,safe.bottom),null,"host-visible")
-        if(!layout.wide&&layout.topBand!=null)
-            return SurfaceExpansionPlan(safe,layout.topBand,"host-visible")
+        fun statusRight(band:ProbeRect):ProbeRect?{
+            // The host may expand its menu to "See Update"; reserve 58% of the card.
+            val left=band.left+(band.width*.58f).toInt()
+            val inset=(band.height*.12f).toInt().coerceAtLeast(2)
+            return ProbeRect(left,band.top+inset,band.right-inset,band.bottom-inset)
+                .takeIf{it.usable&&it.width>=70&&it.height>=20}
+        }
+        if(!layout.wide&&confirmed!=null)
+            return SurfaceExpansionPlan(safe,statusRight(confirmed),"host-visible")
         val exact=enabled&&nativeTabs&&hostApi==7&&width==640&&height==410&&dpi==140&&visible==safe&&stable==safe
         if(exact&&layout.wide&&safe==ProbeRect(11,162,629,399))
             return SurfaceExpansionPlan(ProbeRect(11,106,629,399),null,"calibrated-wide")
-        if(exact&&!layout.wide&&safe==ProbeRect(291,87,620,388))
-            // Leave 72 px at the left of the card for the host menu button.
-            return SurfaceExpansionPlan(safe,ProbeRect(363,21,620,77),"calibrated-compact")
+        if(exact&&!layout.wide&&safe.width in 300..365&&safe.top in 80..100&&safe.bottom in 375..399)
+            // Calibrated vertical geometry, relative horizontal placement on either side.
+            // Only a redundant status hint is drawn here, never a critical metric.
+            return SurfaceExpansionPlan(safe,statusRight(ProbeRect(safe.left,safe.top-66,safe.right,safe.top-10)),"calibrated-compact-status")
         return SurfaceExpansionPlan(safe,null,"safe")
     }
 }
@@ -73,5 +81,21 @@ object SurfaceMetricGrid{
         val first=maxOf(top,(safeTop-ratio*(bottom-gap*(count-1)))/(1-ratio))
             .coerceAtMost((bottom-gap*(count-1)-count).coerceAtLeast(top))
         return SurfaceMetricRows(first,((bottom-first-gap*(count-1))/count).coerceAtLeast(available/count*0.01f),gap)
+    }
+}
+
+
+/** Equal lower rows, reserve the rest for the two gauges. */
+data class CompactDashboardRows(val gaugeBottom:Float,val statTop:Float,val rowHeight:Float,val tripTop:Float?,val capacityTop:Float,val bottom:Float)
+object CompactDashboardLayout{
+    fun rows(top:Float,bottom:Float,gap:Float,trip:Boolean):CompactDashboardRows{
+        val h=(bottom-top).coerceAtLeast(1f)
+        val g=gap.coerceIn(0f,h*.025f)
+        val rowH=h*(if(trip).13f else .17f)
+        val capacityH=h*.13f
+        val capacityTop=bottom-capacityH
+        val second=if(trip)capacityTop-g-rowH else null
+        val statTop=(second?:capacityTop)-g-rowH
+        return CompactDashboardRows(statTop-g,statTop,rowH,second,capacityTop,bottom)
     }
 }

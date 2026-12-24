@@ -62,29 +62,10 @@ class SurfaceDashboardRenderer{
             }
             val validTop=topBand?.takeIf{it.usable&&it.bottom<=r.top&&it.left>=r.left&&it.right<=r.right}
             val tripMetrics=listOf(SurfaceMetric.TRIP_DISTANCE,SurfaceMetric.TRIP_AH,SurfaceMetric.TRIP_EFF)
-            fun tripRow(area:ProbeRect,metrics:List<SurfaceMetric>){
-                if(!area.usable)return
-                val ww=area.width.toFloat();val hh=area.height.toFloat();val gap=min(ww*.016f,hh*.10f)
-                val cell=(ww-gap*(metrics.size+1))/metrics.size
-                metrics.forEachIndexed{i,m->
-                    val l=area.left+gap+i*(cell+gap)
-                    panel(l,area.top+gap,l+cell,area.bottom-gap)
-                    val cx=l+cell/2
-                    text(m.label,cx,area.top+hh*.36f,min(hh*.26f,cell*.16f),cell*.92f,p.muted)
-                    text(m.value(v),cx,area.top+hh*.78f,min(hh*.35f,cell*.23f),cell*.94f,p.ink,true)
-                }
-            }
-            // Extra region is optional and contains only noncritical read-only trip metrics.
-            if(!wide&&validTop!=null){
-                c.save()
-                c.clipRect(validTop.left,validTop.top,validTop.right,validTop.bottom)
-                tripRow(validTop,tripMetrics)
-                c.restore()
-            }
-            c.clipRect(r.left,r.top,r.right,r.bottom)
             val base=SurfacePageLayout.content(r,dpi,wide,nativeTabs)
 
             if(wide){
+                c.clipRect(r.left,r.top,r.right,r.bottom)
                 if(!nativeTabs){
                 val hh=SurfacePageLayout.headerHeight(r,dpi).toFloat()
                 val tabW=w/4
@@ -102,20 +83,29 @@ class SurfaceDashboardRenderer{
             }
             val state=when(v.state){"online"->"BMS 已连接";"protection"->"BMS 保护 · 停车核对";"warning"->"电池提醒 · 停车核对";else->v.wakeStatus?:"等待 BMS"}
             val statusColor=if(v.state=="online")p.green else if(v.state=="protection") { if(day)rgb(174,24,32) else rgb(255,118,124) } else if(v.state=="warning")p.amber else p.muted
-            // No separate wide connection strip. Compact retains a short stable status line.
-            // If no upper band is available, put the trip row ABOVE the gauges in the safe area.
-            val internalTrip=!wide&&SurfaceProbeLayout.showCompactTrip(base.width,base.height,dpi,validTop!=null)
-            val tripH=if(internalTrip)min((base.height*.155f).toInt(),(48*(if(dpi>0)dpi/160f else 1f)).toInt()) else 0
-            if(tripH>0)tripRow(ProbeRect(base.left,base.top,base.right,base.top+tripH),tripMetrics)
-            val sh=if(wide)0 else SurfaceProbeLayout.statusHeight(base.height-tripH,dpi).coerceAtMost((base.height-tripH-1).coerceAtLeast(0))
-            val statusTop=base.top+tripH
-            val headerB=statusTop+sh
+            // The top-right hint is redundant; important alerts remain in the reliable body.
+            val statusInBand=!wide&&validTop!=null
+            val showSafeStatus=!wide&&(!statusInBand||v.state!="online")
+            val sh=if(showSafeStatus)min(SurfaceProbeLayout.statusHeight(base.height,dpi),(base.height*.07f).toInt()).coerceAtLeast(1) else 0
+            val headerB=base.top+sh
+            val info=v.speedSource?.label?:"等待定位"
+            if(statusInBand){
+                val band=validTop!!
+                val cx=(band.left+band.right)/2f
+                val ww=band.width.toFloat();val hh=band.height.toFloat()
+                c.save()
+                c.clipRect(band.left,band.top,band.right,band.bottom)
+                panel(band.left.toFloat(),band.top.toFloat(),band.right.toFloat(),band.bottom.toFloat())
+                text(state,cx,band.top+hh*.39f,min(hh*.29f,ww*.12f),ww*.94f,statusColor,true)
+                text(info,cx,band.top+hh*.78f,min(hh*.27f,ww*.11f),ww*.94f,p.muted,true)
+                c.restore()
+            }
+            if(!wide)c.clipRect(r.left,r.top,r.right,r.bottom)
             if(sh>0){
-                panel(x+margin,statusTop.toFloat(),x+w-margin,headerB.toFloat())
-                val baseline=statusTop+sh*.72f
-                val info=(v.speedSource?.label?:"等待定位")+" · "+SurfaceMetric.TEMP.value(v)
-                text(state,x+w*.27f,baseline,min(sh*.61f,w*.045f),w*.49f,statusColor,true)
-                text(info,x+w*.77f,baseline,min(sh*.56f,w*.043f),w*.42f,p.muted,true)
+                panel(x+margin,base.top.toFloat(),x+w-margin,headerB.toFloat())
+                val baseline=base.top+sh*.72f
+                text(state,x+w*.29f,baseline,min(sh*.64f,w*.045f),w*.54f,statusColor,true)
+                text(info,x+w*.76f,baseline,min(sh*.60f,w*.043f),w*.40f,p.muted,true)
             }
             // Wide warning text only when needed, inside the reliable lower region.
             val alertH=if(wide&&v.state!="online")SurfaceProbeLayout.statusHeight(base.height,dpi) else 0
@@ -128,7 +118,9 @@ class SurfaceDashboardRenderer{
             val leftWidth=if(wide)w*.57f else w
             val statLabel=min(h*.048f,leftWidth*.041f)
             val gaugeTop=y+margin
-            val gaugeBottom=y+h*(if(wide).72f else .65f)
+            val compact=if(wide)null else CompactDashboardLayout.rows(y,body.bottom-margin,margin,
+                SurfaceProbeLayout.showCompactTrip(body.width,body.height,dpi))
+            val gaugeBottom=compact?.gaugeBottom?: (y+h*.72f)
             val cellW=(leftWidth-3*margin)/2
             val speedColor=SurfaceGaugeColors.speed(frame.speedArc,day)
             val powerColor=SurfaceGaugeColors.power(frame.powerArc,day)
@@ -136,7 +128,7 @@ class SurfaceDashboardRenderer{
                 val l=x+margin+index*(cellW+margin);val rr=l+cellW
                 panel(l,gaugeTop,rr,gaugeBottom)
                 val cx=(l+rr)/2
-                val rad=minOf(cellW*.43f,(gaugeBottom-gaugeTop)*.40f,if(wide)(gaugeBottom-criticalBounds.top)*.60f else Float.MAX_VALUE).coerceAtLeast(1f)
+                val rad=minOf(cellW*.43f,(gaugeBottom-gaugeTop)*(if(wide).40f else .43f),if(wide)(gaugeBottom-criticalBounds.top)*.60f else Float.MAX_VALUE).coerceAtLeast(1f)
                 // Upper arc can extend, but the live speed/power digits remain in the host-safe region.
                 val cy=maxOf(gaugeTop+rad*1.15f,if(wide)criticalBounds.top+rad*.73f else gaugeTop+rad*1.15f)
                 val oval=RectF(cx-rad,cy-rad,cx+rad,cy+rad)
@@ -163,18 +155,25 @@ class SurfaceDashboardRenderer{
             }
             dial(0,fmt(v.speed),"km/h",(v.speedSource?.label?:"定位")+" 时速",frame.speedArc,options.speedLimit.toDouble(),speedColor)
             dial(1,fmt(v.power,2),"kW",if(v.power==null)"电池功率" else if(v.power<0)"充入功率" else "放电功率",frame.powerArc,options.powerLimit.toDouble(),powerColor)
-            val statTop=gaugeBottom+margin;val statBottom=y+h*(if(wide).985f else .83f)
+            val statTop=compact?.statTop?: (gaugeBottom+margin)
+            val statBottom=compact?.let{it.statTop+it.rowHeight}?: (y+h*.985f)
             val statW=(leftWidth-4*margin)/3
-            val stats=options.compact.map{it.label to it.value(v)}
-            stats.forEachIndexed{i,pair->
-                val l=x+margin+i*(statW+margin);panel(l,statTop,l+statW,statBottom)
-                val cx=l+statW/2
-                text(pair.first,cx,statTop+(statBottom-statTop)*.33f,statLabel,statW*.9f,p.muted)
-                text(pair.second,cx,statTop+(statBottom-statTop)*.78f,min(h*.070f,statW*.26f),statW*.92f,if(options.compact[i]==SurfaceMetric.SOC)p.green else p.ink,true)
+            fun metricRow(metrics:List<SurfaceMetric>,top:Float,bottom:Float){
+                val rh=bottom-top
+                metrics.forEachIndexed{i,m->
+                    val l=x+margin+i*(statW+margin);panel(l,top,l+statW,bottom)
+                    val cx=l+statW/2
+                    val labelSize=if(wide)statLabel else min(rh*.32f,statW*.17f)
+                    val valueSize=if(wide)min(h*.070f,statW*.26f) else min(rh*.43f,statW*.26f)
+                    text(m.label,cx,top+rh*.33f,labelSize,statW*.9f,p.muted)
+                    text(m.value(v),cx,top+rh*.78f,valueSize,statW*.92f,if(m==SurfaceMetric.SOC)p.green else p.ink,true)
+                }
             }
+            metricRow(options.compact,statTop,statBottom)
+            compact?.let{rows->rows.tripTop?.let{metricRow(tripMetrics,it,it+rows.rowHeight)}}
             // Capacity and battery bar use only fresh BMS SOC and Ah; no inferred capacity.
             if(!wide){
-                val top=statBottom+margin;val bottom=y+h*.99f
+                val top=compact!!.capacityTop;val bottom=compact.bottom
                 panel(x+margin,top,x+leftWidth-margin,bottom)
                 val capacity=if(v.remaining!=null&&v.capacity!=null)fmt(v.remaining,1)+" / "+fmt(v.capacity,1)+" Ah" else "—"
                 text("剩余容量  "+capacity,x+leftWidth/2,top+(bottom-top)*.48f,min(h*.048f,leftWidth*.052f),leftWidth-4*margin,p.ink,true)
@@ -267,3 +266,4 @@ class SurfaceDashboardRenderer{
         text(message,x+w/2,y+h*.965f,min(h*.052f,w*.032f),w*.96f,color,v.state=="protection"||v.state=="warning")
     }
 }
+

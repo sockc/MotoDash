@@ -380,7 +380,8 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text("屏幕常亮",Modifier.weight(1f),fontSize=14.sp);Switch(s.keepAwake,{update(s.copy(keepAwake=it))})}
         }
         "手机仪表"->PhoneMetricSettings(s,update)
-        "Android Auto"->{ClassicCarSettings();SurfaceProbePanel();Rc4SurfaceSettings()}
+        "Android Auto"->{ClassicCarSettings();SurfaceProbePanel();OutlinedButton(onClick={navigate("原生车机诊断")},modifier=Modifier.fillMaxWidth()){Text("原生车机诊断报告")};Rc4SurfaceSettings()}
+        "原生车机诊断"->SurfaceDiagnosticsPanel()
         "电池参数"->RideSettings(prefs,updatePrefs,pack,stopped,demo,"battery")
         "电池提醒"->RideSettings(prefs,updatePrefs,pack,stopped,demo,"alerts")
         "数据管理与备份"->RideSettings(prefs,updatePrefs,pack,stopped,demo,"backup")

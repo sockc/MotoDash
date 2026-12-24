@@ -45,9 +45,9 @@ class MotoSurfaceCarService:CarAppService(){
 data class SurfaceProbeDiagnostic(
     val stage:String="未打开 V0.15.1",val width:Int=0,val height:Int=0,val dpi:Int=0,
     val visible:String="—",val stable:String="—",val area:String="—",val layout:String="—",
-    val frames:Long=0,val errors:Int=0,val page:String="仪表",val switches:Int=0,val scrolls:Int=0,val flings:Int=0,val taps:Int=0,val enabled:Boolean=false,val hostApi:Int=0,val navigation:String="—",val topBand:String="—",val rendered:String="—",val extension:String="safe",val displayTripBand:String="—"
+    val frames:Long=0,val errors:Int=0,val page:String="仪表",val switches:Int=0,val scrolls:Int=0,val flings:Int=0,val taps:Int=0,val enabled:Boolean=false,val hostApi:Int=0,val navigation:String="—",val topBand:String="—",val rendered:String="—",val extension:String="safe",val displayStatusBand:String="—"
 ){
-    fun report()="MotoDash Android Auto Surface V0.15.1\nstage=$stage surface=${width}x$height dpi=$dpi\nvisible=$visible stable=$stable\narea=$area layout=$layout frames=$frames errors=$errors\npage=$page switches=$switches scrolls=$scrolls flings=$flings taps=$taps enabled=$enabled\nhostApi=$hostApi navigation=$navigation\ntopBand=$topBand\nrendered=$rendered extension=$extension tripBand=$displayTripBand"
+    fun report()="MotoDash Android Auto Surface V0.15.1\nstage=$stage surface=${width}x$height dpi=$dpi\nvisible=$visible stable=$stable\narea=$area layout=$layout frames=$frames errors=$errors\npage=$page switches=$switches scrolls=$scrolls flings=$flings taps=$taps enabled=$enabled\nhostApi=$hostApi navigation=$navigation\ntopBand=$topBand\nrendered=$rendered extension=$extension statusBand=$displayStatusBand"
 }
 data class SurfaceSavedReports(val wide:String?=null,val compact:String?=null){
     fun withReport(layout:String,report:String)=when(layout){"wide"->copy(wide=report);"compact"->copy(compact=report);else->this}
@@ -69,7 +69,7 @@ object SurfaceProbeDiagnostics{
         if(d.layout !in listOf("wide","compact")||d.stage!="绘制中"||d.frames<=0||d.visible=="—"||d.stable=="—")return
         load(context)
         saved.value=saved.value.withReport(d.layout,d.report())
-        val key=listOf(d.width,d.height,d.dpi,d.visible,d.stable,d.page,d.navigation,d.rendered,d.extension,d.topBand,d.displayTripBand).joinToString("|")
+        val key=listOf(d.width,d.height,d.dpi,d.visible,d.stable,d.page,d.navigation,d.rendered,d.extension,d.topBand,d.displayStatusBand).joinToString("|")
         if(lastKeys[d.layout]!=key||now-(lastTimes[d.layout]?:0)>=10000){
             lastKeys[d.layout]=key;lastTimes[d.layout]=now
             context.getSharedPreferences("motodash_aa_diagnostics",Context.MODE_PRIVATE).edit().putString(d.layout,d.report()).apply()
@@ -144,7 +144,7 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
         val plan=layout?.let{expansion(it)}
         val d=SurfaceProbeDiagnostic(stage,width,height,dpi,
             visible?.toString()?:"—",stable?.toString()?:"—",layout?.bounds?.toString()?:"—",
-            layout?.let{if(it.wide)"wide" else "compact"}?:"—",frames,errors,pages.page.label,pages.switches,scrolls,flings,taps,pageEnabled,hostApi,if(nativeTabs)"native-tabs" else "surface-tabs",layout?.topBand?.toString()?:"—",plan?.body?.toString()?:"—",plan?.mode?:"safe",plan?.tripBand?.toString()?:"—")
+            layout?.let{if(it.wide)"wide" else "compact"}?:"—",frames,errors,pages.page.label,pages.switches,scrolls,flings,taps,pageEnabled,hostApi,if(nativeTabs)"native-tabs" else "surface-tabs",layout?.topBand?.toString()?:"—",plan?.body?.toString()?:"—",plan?.mode?:"safe",plan?.statusBand?.toString()?:"—")
         SurfaceProbeDiagnostics.state.value=d
         if(visible?.usable==true&&stable?.usable==true)SurfaceProbeDiagnostics.capture(carContext,d,SystemClock.elapsedRealtime())
     }
@@ -287,8 +287,8 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
                     val plan=expansion(layout)
                     val canvasBounds=ProbeRect(0,0,canvas.width,canvas.height)
                     val body=plan.body.intersect(canvasBounds).takeIf{it.usable}?:safe
-                    val tripBand=plan.tripBand?.intersect(canvasBounds)?.takeIf{it.usable}
-                    renderer.draw(canvas,body,layout.wide,it,day,options,wallpaper,pages.page,dpi,pageEnabled,nativeTabs,tripBand,safe)
+                    val statusBand=plan.statusBand?.intersect(canvasBounds)?.takeIf{it.usable}
+                    renderer.draw(canvas,body,layout.wide,it,day,options,wallpaper,pages.page,dpi,pageEnabled,nativeTabs,statusBand,safe)
                     painted=true
                 }
             }

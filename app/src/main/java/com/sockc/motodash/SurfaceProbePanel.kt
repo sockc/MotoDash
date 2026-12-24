@@ -75,10 +75,10 @@ private object AaMode{
         Switch(nativeTabs,{nativeTabs=it;prefs.edit().putBoolean("aa_native_tabs",it).apply()})
     }
     Row(Modifier.fillMaxWidth(),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
-        Column(Modifier.weight(1f)){Text("顶部扩展（实测车机）");Text("仅匹配 640×410 / 140dpi / API 7 的已测布局；可能被系统遮挡，停车核对，不合适可关闭。",fontSize=12.sp)}
+        Column(Modifier.weight(1f)){Text("顶部扩展（实测车机）");Text("仅匹配 640×410 / 140dpi / API 7 的已测布局；分屏仅扩展右上状态提示，停车核对，不合适可关闭。",fontSize=12.sp)}
         Switch(expandTop,{expandTop=it;prefs.edit().putBoolean("aa_expand_top_calibrated",it).apply()})
     }
-    Text("全屏放大原有四页；分屏行程数据优先在顶部，保留独立诊断。",fontSize=12.sp)
+    Text("全屏保留四页；分屏行程数据位于剩余容量上方。",fontSize=12.sp)
 }
 @Composable fun SurfaceDiagnosticsPanel(){
     val context=LocalContext.current

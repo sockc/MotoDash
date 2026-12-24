@@ -36,9 +36,8 @@ class SurfaceProbeLayoutTest{
         assertNull(SurfaceProbeLayout.calculate(640,410,140,ProbeRect(11,65,629,399),stable)!!.topBand)
     }
     @Test fun compactMetricsFitMeasuredDevice(){
-        assertTrue(SurfaceProbeLayout.showCompactTrip(329,334,140,false))
-        assertFalse(SurfaceProbeLayout.showCompactTrip(329,334,140,true))
-        assertFalse(SurfaceProbeLayout.showCompactTrip(200,190,160,false))
+        assertTrue(SurfaceProbeLayout.showCompactTrip(329,334,140))
+        assertFalse(SurfaceProbeLayout.showCompactTrip(200,190,160))
         assertEquals(22,SurfaceProbeLayout.statusHeight(357,140))
         assertTrue(SurfaceProbeLayout.statusHeight(80,140)<=8)
     }
@@ -48,16 +47,33 @@ class SurfaceProbeLayoutTest{
             SurfaceProbeLayout.calculate(640,410,140,r,r)!!,640,410,140,r,r,api,native,on)
         assertEquals(ProbeRect(11,106,629,399),plan(wide).body)
         assertEquals("calibrated-wide",plan(wide).mode)
-        assertNull(plan(wide).tripBand)
+        assertNull(plan(wide).statusBand)
         assertEquals(split,plan(split).body)
-        assertEquals(ProbeRect(363,21,620,77),plan(split).tripBand)
-        assertEquals("calibrated-compact",plan(split).mode)
+        assertEquals(ProbeRect(481,27,614,71),plan(split).statusBand)
+        assertEquals("calibrated-compact-status",plan(split).mode)
         assertEquals(wide,plan(wide,false).body)
-        assertNull(plan(split,false).tripBand)
+        assertNull(plan(split,false).statusBand)
         assertEquals(wide,plan(wide,true,8).body)
         assertEquals(wide,plan(wide,true,7,false).body)
         val changed=ProbeRect(11,163,629,399)
         assertEquals(changed,plan(changed).body)
+    }
+    @Test fun compactStatusFollowsEitherSideAndRowsMatch(){
+        val left=ProbeRect(20,87,349,388)
+        val right=ProbeRect(291,87,620,388)
+        for(r in listOf(left,right)){
+            val layout=SurfaceProbeLayout.calculate(640,410,140,r,r)!!
+            val plan=SurfaceExpansion.plan(layout,640,410,140,r,r,7,true,true)
+            assertEquals(r,plan.body)
+            val band=plan.statusBand!!
+            assertTrue(band.left>=r.left+(r.width*.58f).toInt())
+            assertTrue(band.right<=r.right)
+            assertTrue(band.bottom<r.top)
+            val rows=CompactDashboardLayout.rows(r.top.toFloat(),r.bottom-5f,5f,true)
+            assertEquals(rows.statTop+rows.rowHeight+5f,rows.tripTop!!,.01f)
+            assertEquals(rows.tripTop!!+rows.rowHeight+5f,rows.capacityTop,.01f)
+            assertTrue(rows.gaugeBottom-r.top>r.height*.55f)
+        }
     }
     @Test fun expandedGridUsesEqualRowsAndReliableValueBaselines(){
         for(count in 1..4){
@@ -76,7 +92,7 @@ class SurfaceProbeLayoutTest{
         val p=SurfaceExpansion.plan(l,640,410,140,visible,stable,7,true,false)
         assertEquals(visible,p.body)
         assertEquals("host-visible",p.mode)
-        assertNull(p.tripBand)
+        assertNull(p.statusBand)
     }
     @Test fun diagnosticSnapshotsIndependent(){
         val a=SurfaceSavedReports().withReport("wide","full A").withReport("compact","split A")
@@ -91,3 +107,4 @@ class SurfaceProbeLayoutTest{
         assertEquals(ProbeRect(0,0,800,480),SurfaceProbeLayout.calculate(800,480,160,ProbeRect(-20,-20,900,520),null)!!.bounds)
     }
 }
+
