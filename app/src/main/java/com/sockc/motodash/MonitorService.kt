@@ -19,7 +19,7 @@ import java.util.UUID
 import kotlin.math.abs
 
 data class Device(val name:String,val address:String,val rssi:Int)
-data class Dashboard(val status:String="未连接",val devices:List<Device> = emptyList(),val battery:Battery?=null,val batteryAt:Long=0,val speed:Double?=null,val gpsAt:Long=0,val km:Double=0.0,val wh:Double=0.0,val pairedKm:Double=0.0,val active:Boolean=false,val chosen:String?=null,val gpsStatus:String="未启动",val history:List<LivePoint> = emptyList(),val logs:AntLogPage=AntLogPage(),val session:SessionRecord?=null,val pack:String?=null,val reminders:Set<Reminder> = emptySet(),val overlay:Boolean=false,val overlayStatus:String="",val diagnostics:AntDiagnostics=AntDiagnostics(),val antChannel:AntChannel=AntChannel.STANDARD,val speedSource:SpeedSource?=null,val aaConnected:Boolean=false,val recording:Boolean=false,val peakKw:Double?=null,val tripLive:SessionRecord?=null,val rideEndReason:String?=null)
+data class Dashboard(val status:String="未连接",val devices:List<Device> = emptyList(),val battery:Battery?=null,val batteryAt:Long=0,val speed:Double?=null,val gpsAt:Long=0,val km:Double=0.0,val wh:Double=0.0,val pairedKm:Double=0.0,val active:Boolean=false,val chosen:String?=null,val gpsStatus:String="未启动",val history:List<LivePoint> = emptyList(),val logs:AntLogPage=AntLogPage(),val session:SessionRecord?=null,val pack:String?=null,val reminders:Set<Reminder> = emptySet(),val overlay:Boolean=false,val overlayStatus:String="",val diagnostics:AntDiagnostics=AntDiagnostics(),val antChannel:AntChannel=AntChannel.STANDARD,val speedSource:SpeedSource?=null,val aaConnected:Boolean=false,val recording:Boolean=false,val peakKw:Double?=null,val tripLive:SessionRecord?=null,val rideEndReason:String?=null,val estimate:SpeedReading?=null)
 @SuppressLint("MissingPermission")
 class MonitorService:Service(){
     companion object {
@@ -89,6 +89,7 @@ class MonitorService:Service(){
     private fun gpsMode()=GpsMode.parse(prefs.getString("gps_mode",null))
     private fun manualWake()=RecordMode.parse(prefs.getString("record_mode",null))==RecordMode.MANUAL&&manualRide.value
     private val tracker=SessionTracker()
+    private val batteryLog=BatteryLogSampler()
     private val overlay by lazy{OverlayDashboard(this){opened,message->data.update{it.copy(overlay=opened,overlayStatus=message)}}}
     private val reminders=ReminderEngine()
     private var packKey:String?=null
@@ -123,9 +124,14 @@ class MonitorService:Service(){
             val motionRef=selectedSpeed(t)
             val charging=b!=null&&b.power< -100&&b.current< -1&&(motionRef==null||motionRef.kmh<2.0)
             // Recording modes affect rides only; charge and battery health remain independent.
-            val sample=if(b!=null&&k!=null&&(allow||charging))SessionSample(k,t,wall,speed?.kmh,b.power.toDouble(),b.current,b.soc,b.delta,(b.temperatures+listOf(b.mos,b.balanceTemp)).maxOrNull()?:b.mos,speed?.source) else null
-            val energy=if(allow&&speed!=null&&k!=null&&b!=null)EnergySample(k,speed.source,t,speed.kmh,b.power.toDouble()) else null
+            val historySpeed=speed?.takeIf{it.source!=SpeedSource.VEHICLE||t-it.at<=1500}
+            val sample=if(b!=null&&k!=null&&(allow||charging))SessionSample(k,t,wall,historySpeed?.kmh,b.power.toDouble(),b.current,b.soc,b.delta,(b.temperatures+listOf(b.mos,b.balanceTemp)).maxOrNull()?:b.mos,historySpeed?.source) else null
+            if(b!=null&&k!=null)BmsArchiveStore.saveTelemetry(this@MonitorService,k,batteryLog.step(k,d.batteryAt,wall-(t-d.batteryAt),b,historySpeed,allow))else batteryLog.reset()
+            val energy=if(allow&&historySpeed!=null&&k!=null&&b!=null)EnergySample(k,historySpeed.source,t,historySpeed.kmh,b.power.toDouble()) else null
+            val priorTrip=tracker.liveRide
             tracker.step(sample,keepRide=allow).forEach{SessionStore.save(this@MonitorService,it)}
+            val updatedTrip=tracker.liveRide
+            val rideDistance=if(updatedTrip!=null&&priorTrip!=null&&updatedTrip.id==priorTrip.id)(updatedTrip.km-priorTrip.km).coerceAtLeast(0.0) else 0.0
             RangeLearningStore.select(this@MonitorService,k,speed?.source?:RangeLearningStore.state.value.source)
             RangeLearningStore.step(this@MonitorService,energy,wall)
             val segment=RangeSegments.between(lastEnergy,energy)?.first
@@ -133,10 +139,11 @@ class MonitorService:Service(){
             val usedWh=if(previous!=null&&energy!=null&&previous.source==energy.source&&previous.pack==energy.pack&&energy.at-previous.at in 1..2500)
                 (previous.power.coerceAtLeast(0.0)+energy.power.coerceAtLeast(0.0))/2*(energy.at-previous.at)/3600000.0 else 0.0
             lastEnergy=energy
-            data.update{it.copy(speed=speed?.kmh,gpsAt=speed?.at?:0L,speedSource=speed?.source,recording=allow,rideEndReason=rideGate.endReason?:it.rideEndReason,
+            val estimate=if(allow&&b!=null&&speedMode!=SpeedMode.GPS)verifiedVehicleSpeed.value?.takeIf{it.kmh>=2&&t-it.at in 0..5000} else null
+            data.update{it.copy(speed=speed?.kmh,gpsAt=speed?.at?:0L,speedSource=speed?.source,estimate=estimate,recording=allow,rideEndReason=rideGate.endReason?:it.rideEndReason,
                 gpsStatus=if(!gpsDemand.enabled)gpsDemand.reason else if(speed!=null&&speed.source==SpeedSource.VEHICLE)"原车蓝牙 · GPS 对照中" else if(speed!=null)speed.source.label else if(!permission(Manifest.permission.ACCESS_FINE_LOCATION))"未授予精确定位" else if(!gpsRunning)(gpsBlock?:"GPS 不可用 / 等待重试") else "定位中 / 等待有效速度",
                 peakKw=if(energy!=null)maxOf(it.peakKw?:0.0,energy.power.coerceAtLeast(0.0)/1000.0)else it.peakKw,
-                km=it.km+(segment?.km?:0.0),pairedKm=it.pairedKm+(segment?.km?:0.0),wh=it.wh+usedWh)}
+                km=it.km+rideDistance,pairedKm=it.pairedKm+(segment?.km?:0.0),wh=it.wh+usedWh)}
             if(b!=null&&k!=null&&(healthPack!=k||t-healthAt>=BatteryHealth.PERIOD_MS)){
                 BatteryHealth.snapshot(System.currentTimeMillis(),b)?.let{snapshot->
                     healthPack=k;healthAt=t;BmsArchiveStore.saveCells(this@MonitorService,k,snapshot)

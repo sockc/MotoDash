@@ -156,7 +156,7 @@ private fun batteryMode(b:Battery?)=when {
     b.power>20 -> "放电"
     else -> "待机"
 }
-private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val consumption:Double?,val prefs:RidePreferences=RidePreferences(),val demo:Boolean=false,val trip:SessionRecord?=null){
+private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val consumption:Double?,val prefs:RidePreferences=RidePreferences(),val demo:Boolean=false,val trip:SessionRecord?=null,val speedEstimated:Boolean=false){
     val range=SessionStats.range(b?.remaining,consumption,prefs.nominalV,prefs.reserve)
     fun display(metric:DashMetric)=when(metric){
         DashMetric.RANGE -> fmt(range,0)+" km"
@@ -213,7 +213,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
 }
 @Composable private fun GaugePair(m:Metrics,compact:Boolean){
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-        Gauge(if(m.demo)"模拟速度" else (m.d.speedSource?.label?:"等待定位")+" 时速",fmt(m.speed,0),"km/h",m.speed?.div(120.0)?.toFloat(),when{m.speed==null->ink;m.speed<30->mint;m.speed<60->blue;else->amber},Modifier.weight(1f),compact)
+        Gauge(if(m.demo)"模拟速度" else if(m.speedEstimated)"预估时速" else (m.d.speedSource?.label?:"等待定位")+" 时速",fmt(m.speed,0),"km/h",m.speed?.div(120.0)?.toFloat(),when{m.speedEstimated->amber;m.speed==null->ink;m.speed<30->mint;m.speed<60->blue;else->amber},Modifier.weight(1f),compact)
         Gauge("电池功率 · "+batteryMode(m.b),fmt(m.b?.power?.div(1000.0),2),"kW",m.b?.let{abs(it.power)/10000f},if((m.b?.power?:0)<0)mint else blue,Modifier.weight(1f),compact)
     }
 }
@@ -358,7 +358,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
                         if(i>0)HorizontalDivider(Modifier.padding(horizontal=10.dp),color=bg)
                         Row(Modifier.fillMaxWidth().clickable{navigate(item)}.heightIn(min=46.dp).padding(horizontal=11.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically){
                             Text(item,fontSize=14.sp,modifier=Modifier.weight(1f))
-                            val detail=when(item){"外观与屏幕"->when(phoneTheme){"day"->"浅色";"night"->"深色";else->"自动"};"电池参数"->fmt(prefs.nominalV,0)+"V · "+fmt(prefs.ratedAh,0)+"Ah";"关于与更新"->"V0.15.2";else->""}
+                            val detail=when(item){"外观与屏幕"->when(phoneTheme){"day"->"浅色";"night"->"深色";else->"自动"};"电池参数"->fmt(prefs.nominalV,0)+"V · "+fmt(prefs.ratedAh,0)+"Ah";"关于与更新"->"V0.15.3";else->""}
                             if(detail.isNotEmpty())Text(detail,fontSize=11.sp,color=muted)
                             Text(" ›",fontSize=20.sp,color=muted)
                         }
@@ -391,7 +391,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
         }
         "定位与行程记录"->Rc4RideSettings()
         "高级设置与诊断"->{SurfaceDiagnosticsPanel();HorizontalDivider();WebDashboardPanel();RideSettings(prefs,updatePrefs,pack,stopped,demo,"demo")}
-        "关于与更新"->{ReleasePanel(openRelease);Text("MotoDash V0.15.2",fontSize=12.sp,color=muted)}
+        "关于与更新"->{ReleasePanel(openRelease);Text("MotoDash V0.15.3",fontSize=12.sp,color=muted)}
     }
 }
 @Composable private fun PhoneMetricSettings(s:DashboardSettings,update:(DashboardSettings)->Unit){
@@ -545,7 +545,8 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     var tab by rememberSaveable{mutableIntStateOf(0)}
     val displayNow=maxOf(now,SystemClock.elapsedRealtime())
     val b=d.battery?.takeIf{LiveHistory.fresh(displayNow,d.batteryAt)}
-    val speed=d.speed?.takeIf{LiveHistory.fresh(displayNow,d.gpsAt)}
+    val speed=DisplaySpeed.value(d,displayNow)
+    val speedEstimated=DisplaySpeed.estimated(d,displayNow)!=null
     val combined=remember(sessions.rows,d.session){SessionStats.combined(sessions.rows,d.session)}
     val chosenPack=remember(d.chosen){d.chosen?.let(SessionStore::pack)}
     val pack=d.pack?:chosenPack
@@ -554,7 +555,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     val cachedBattery=offline?.takeIf{b==null&&it.first==pack}?.second
     val consumption=remember(combined,pack){SessionStats.recentConsumption(combined,pack)}
     val trip=SessionStats.displayRide(pack,d.tripLive,combined)
-    val m=Metrics(b,speed,d,consumption,prefs,trip=trip)
+    val m=Metrics(b,speed,d,consumption,prefs,trip=trip,speedEstimated=speedEstimated)
     var full by rememberSaveable{mutableStateOf(false)}
     if(full){RideFullscreen(m){full=false};return}
     val conf=LocalConfiguration.current
@@ -599,6 +600,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
                         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                             FilterChip(selected=batteryTab==3,onClick={batteryTab=3},label={Text("容量 / 续航")})
                             FilterChip(selected=batteryTab==4,onClick={batteryTab=4},label={Text("报警历史")})
+                            FilterChip(selected=batteryTab==5,onClick={batteryTab=5},label={Text("采样日志")})
                         }
                         when(batteryTab){
                             0->{
@@ -612,6 +614,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
                             1->AntLogPanel(d.logs,b!=null,pack,onReadLogs,onStopLogs)
                             2->BatteryHealthPanel(b,pack)
                             3->{Rc4RangePanel(d,prefs);CapacityPanel(b,pack,sessions,d.session,prefs)}
+                            5->BatteryTelemetryPanel(pack)
                             else->AlarmHistoryPanel(pack)
                         }
                     }
@@ -749,9 +752,9 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
                     Text(dateFormat.format(java.time.Instant.ofEpochMilli(r.start)),fontSize=12.sp,color=muted)
                 }
                 Text(if(r.kind==SessionKind.RIDE)fmt(r.km,2)+" km · "+fmt(r.dischargeWh/1000,3)+" kWh 放电 · "+fmt(r.consumption,1)+" Wh/km" else fmt(r.chargeWh/1000,3)+" kWh · "+fmt(r.chargeAh,2)+" Ah",fontSize=14.sp)
-                if(r.kind==SessionKind.RIDE)Text("净耗 "+fmt(r.netAh,2)+" Ah · 电效 "+fmt(r.kmPerAh,2)+" km/Ah · 回充 "+fmt(r.chargeAh,2)+" Ah",fontSize=12.sp,color=muted)
+                if(r.kind==SessionKind.RIDE)Text("净耗 "+fmt(r.netAh,2)+" Ah · 电效 "+fmt(r.kmPerAh,2)+" km/Ah · 回充 "+fmt(r.chargeAh,2)+" Ah",fontSize=12.sp,color=if(r.estimatedMetrics)amber else muted)
                 Text(fmt(r.seconds/60,1)+" min 实测 · SOC "+r.startSoc+"% → "+r.endSoc+"% · 电池 "+r.pack.takeLast(8),fontSize=11.sp,color=muted)
-                Text("最大压差 "+r.maxDelta+" mV · 最高温度 "+r.maxTemp+" °C"+if(r.gpsMissing)" · 采样不完整" else "",fontSize=12.sp,color=muted)
+                Text("最大压差 "+r.maxDelta+" mV · 最高温度 "+r.maxTemp+" °C"+if(r.estimatedMetrics)" · 含估算/缺失" else "",fontSize=12.sp,color=muted)
                 TextButton(onClick={selected=if(selected==r.id)null else r.id}){Text(if(selected==r.id)"收起曲线" else "压差 / 温度曲线")}
                 if(selected==r.id){if(r.kind==SessionKind.RIDE){
                     Text("放电 "+fmt(r.dischargeAh,2)+" Ah · 净耗 "+fmt(r.netWh/1000,3)+" kWh · 每公里 "+fmt(r.ahPerKm,3)+" Ah · 平均 "+fmt(r.averageKmh,1)+" km/h",fontSize=12.sp,color=muted)
@@ -800,6 +803,56 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     }
 }
 
+@Composable private fun BatteryTelemetryPanel(pack:String?){
+    val context=LocalContext.current
+    var page by remember(pack){mutableIntStateOf(0)}
+    var events by remember(pack){mutableStateOf(false)}
+    var refresh by remember{mutableIntStateOf(0)}
+    var rows by remember(pack,page,events){mutableStateOf<List<BatteryLogPoint>>(emptyList())}
+    var error by remember{mutableStateOf(false)}
+    if(pack==null){Text("请选择电池",color=muted);return}
+    LaunchedEffect(pack,page,events,refresh){
+        val r=withContext(Dispatchers.IO){runCatching{BmsArchiveStore.telemetry(context,pack,page,events)}}
+        rows=r.getOrDefault(emptyList());error=r.isFailure
+    }
+    Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+        FilterChip(selected=!events,onClick={events=false;page=0},label={Text("全部")})
+        FilterChip(selected=events,onClick={events=true;page=0},label={Text("SOC 跳变")})
+        TextButton(onClick={refresh++}){Text("刷新")}
+        TextButton(onClick={
+            val csv=buildString{
+                appendLine("time_ms,V,A,W,SOC,Ah,delta_mV,temp_C,MOS_C,speed_kmh,source,event,cells_mV")
+                rows.asReversed().forEach{r->appendLine(listOf(r.at,r.voltage,r.current,r.power,r.soc,r.remaining,r.delta,r.temp,r.mos,r.speed?:"",r.source,r.event,r.cells.replace(",",";")).joinToString(","))}
+            }
+            context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("BMS CSV",csv))
+        }){Text("复制 CSV")}
+    }
+    Text("仅记录实际收到的数据 · 常规明细约 30 天，跳变证据保留。离线没有采样。",fontSize=11.sp,color=muted)
+    if(error)Text("读取失败",color=amber)
+    if(rows.isEmpty())Text("暂无采样",color=muted)
+    val ordered=rows.asReversed()
+    if(ordered.isNotEmpty()){
+        val start=ordered.first().at
+        fun chartPoints(value:(BatteryLogPoint)->Double)=ordered.map{r->SessionPoint("",(r.at-start)/1000,(value(r)*100).toInt(),0)}
+        SessionChart("总电压","V",chartPoints{it.voltage},{it.delta/100.0},blue)
+        SessionChart("剩余容量","Ah",chartPoints{it.remaining},{it.delta/100.0},mint)
+        SessionChart("压差","mV",chartPoints{it.delta.toDouble()},{it.delta/100.0},amber)
+        SessionChart("温度","°C",chartPoints{it.temp.toDouble()},{it.delta/100.0},amber)
+        SessionChart("SOC","%",chartPoints{it.soc.toDouble()},{it.delta/100.0},mint)
+    }
+    Row(verticalAlignment=Alignment.CenterVertically){
+        TextButton(onClick={page--},enabled=page>0){Text("上一页")}
+        Text("第 "+(page+1)+" 页",fontSize=12.sp)
+        TextButton(onClick={page++},enabled=rows.size==100){Text("下一页")}
+    }
+    rows.forEach{r->
+        val stamp=java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm:ss").withZone(java.time.ZoneId.systemDefault()).format(java.time.Instant.ofEpochMilli(r.at))
+        Text("$stamp · "+r.event,fontSize=11.sp,color=if(r.event.startsWith("SOC"))amber else muted)
+        Text("${r.soc}% · "+fmt(r.voltage,2)+" V · "+fmt(r.remaining,2)+" Ah · "+fmt(r.current,1)+" A",fontSize=14.sp)
+        Text("${r.delta} mV · ${r.temp} °C · MOS ${r.mos} °C · ${r.power} W · "+fmt(r.speed,0)+" km/h",fontSize=11.sp,color=muted)
+        HorizontalDivider()
+    }
+}
 @Composable private fun ArchivePanel(pack:String?,revision:Long){
     val context=LocalContext.current
     var page by rememberSaveable(pack){mutableIntStateOf(0)}
@@ -1116,7 +1169,7 @@ class DemoActivity:ComponentActivity(){
             }
             if(landscape){
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
-                    FullNumber(if(m.demo)"模拟速度" else "速度 · "+(m.d.speedSource?.label?:"等待定位"),fmt(m.speed,0),"km/h",ink,Modifier.weight(1f),true)
+                    FullNumber(if(m.demo)"模拟速度" else if(m.speedEstimated)"预估时速" else "速度 · "+(m.d.speedSource?.label?:"等待定位"),fmt(m.speed,0),"km/h",if(m.speedEstimated)amber else ink,Modifier.weight(1f),true)
                     FullNumber("电池功率",fmt(m.b?.power?.div(1000.0),2),"kW",mint,Modifier.weight(1f),true)
                     Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)){
                         BatteryStrip(m.b)
@@ -1124,7 +1177,7 @@ class DemoActivity:ComponentActivity(){
                     }
                 }
             }else{
-                FullNumber(if(m.demo)"模拟速度" else "速度 · "+(m.d.speedSource?.label?:"等待定位"),fmt(m.speed,0),"km/h",ink,Modifier.fillMaxWidth(),false)
+                FullNumber(if(m.demo)"模拟速度" else if(m.speedEstimated)"预估时速" else "速度 · "+(m.d.speedSource?.label?:"等待定位"),fmt(m.speed,0),"km/h",if(m.speedEstimated)amber else ink,Modifier.fillMaxWidth(),false)
                 FullNumber("电池功率",fmt(m.b?.power?.div(1000.0),2),"kW",mint,Modifier.fillMaxWidth(),false)
                 BatteryStrip(m.b)
                 Metric("预计续航",fmt(m.range,0)+" km",Modifier.fillMaxWidth())
@@ -1146,13 +1199,14 @@ class DemoActivity:ComponentActivity(){
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
         Metric("行程里程",fmt(r?.km,2)+" km",Modifier.weight(1f))
         Metric("净耗容量",fmt(r?.netAh,2)+" Ah",Modifier.weight(1f))
-        Metric("平均电效",fmt(r?.kmPerAh,2)+" km/Ah",Modifier.weight(1f),mint)
+        Metric("平均电效",fmt(r?.kmPerAh,2)+" km/Ah",Modifier.weight(1f),if(r?.estimatedMetrics==true)amber else mint)
     }
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
         Metric("净耗电量",fmt(r?.netWh?.div(1000),3)+" kWh",Modifier.weight(1f))
-        Metric("平均电耗",fmt(r?.consumption,1)+" Wh/km",Modifier.weight(1f))
+        Metric("平均电耗",fmt(r?.consumption,1)+" Wh/km",Modifier.weight(1f),if(r?.estimatedMetrics==true)amber else ink)
         Metric("回充容量",fmt(r?.chargeAh,2)+" Ah",Modifier.weight(1f))
     }
+    if(r?.estimatedMetrics==true)Text(if(r.coveredSeconds==null)"旧记录含断流，按已记录总量估算，无法找回缺失样本。" else "含短时插值或缺失 · 统计仅供参考",fontSize=11.sp,color=amber)
     if(r?.dischargeAh==null&&r!=null)Text("此历史行程未采集放电 Ah，电效不回填。",fontSize=11.sp,color=muted)
     else if(r!=null&&r.kmPerAh==null)Text("电效需至少 0.1 km、净耗 0.05 Ah 及有效定位。",fontSize=11.sp,color=muted)
 }

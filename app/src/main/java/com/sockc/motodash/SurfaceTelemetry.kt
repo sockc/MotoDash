@@ -20,15 +20,15 @@ class SurfaceTelemetry{
     fun frame(now:Long):SurfaceFrame?{
         val raw=sample?:return null
         val age=(now-sampleAt).takeIf{it>=0}?:Long.MAX_VALUE
-        val gps=raw.speed!=null&&age<raw.gpsTtl
         val battery=raw.power!=null&&age<raw.batteryTtl
+        val gps=raw.speed!=null&&age<raw.gpsTtl&&(!raw.speedEstimated||battery)
         val v=raw.copy(speed=raw.speed.takeIf{gps},power=raw.power.takeIf{battery},
             soc=raw.soc.takeIf{battery},range=raw.range.takeIf{battery},delta=raw.delta.takeIf{battery},
             voltage=raw.voltage.takeIf{battery},current=raw.current.takeIf{battery},
             remaining=raw.remaining.takeIf{battery},capacity=raw.capacity.takeIf{battery},
             temp=raw.temp.takeIf{battery},mos=raw.mos.takeIf{battery},consumption=raw.consumption.takeIf{battery},
             cells=if(battery&&gps)raw.cells else emptyList(),
-            speedSource=raw.speedSource.takeIf{gps},recentConsumption=raw.recentConsumption.takeIf{battery},dynamicRange=raw.dynamicRange.takeIf{battery},energyKwh=raw.energyKwh.takeIf{battery},peakPower=raw.peakPower.takeIf{battery},averageConsumption=raw.averageConsumption.takeIf{battery},minCell=raw.minCell.takeIf{battery},maxCell=raw.maxCell.takeIf{battery},speedRanges=if(battery)raw.speedRanges else emptyList(),
+            speedEstimated=raw.speedEstimated&&gps&&battery,speedSource=raw.speedSource.takeIf{gps},recentConsumption=raw.recentConsumption.takeIf{battery},dynamicRange=raw.dynamicRange.takeIf{battery},energyKwh=raw.energyKwh.takeIf{battery},peakPower=raw.peakPower.takeIf{battery},averageConsumption=raw.averageConsumption.takeIf{battery},minCell=raw.minCell.takeIf{battery},maxCell=raw.maxCell.takeIf{battery},speedRanges=if(battery)raw.speedRanges else emptyList(),
             tripDistance=raw.tripDistance.takeIf{battery},tripNetAh=raw.tripNetAh.takeIf{battery},tripKmPerAh=raw.tripKmPerAh.takeIf{battery},tripNetKwh=raw.tripNetKwh.takeIf{battery},tripReturnedAh=raw.tripReturnedAh.takeIf{battery},surfaceTrip=raw.surfaceTrip.takeIf{battery},
             state=if(!battery&&raw.state!="stopped")"waiting" else raw.state)
         val dt=(now-lastFrameAt).coerceIn(0,100).toDouble()
@@ -42,3 +42,4 @@ class SurfaceTelemetry{
         return SurfaceFrame(v,speedArc,powerArc)
     }
 }
+

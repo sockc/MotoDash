@@ -43,11 +43,11 @@ class MotoSurfaceCarService:CarAppService(){
     }
 }
 data class SurfaceProbeDiagnostic(
-    val stage:String="未打开 V0.15.2",val width:Int=0,val height:Int=0,val dpi:Int=0,
+    val stage:String="未打开 V0.15.3",val width:Int=0,val height:Int=0,val dpi:Int=0,
     val visible:String="—",val stable:String="—",val area:String="—",val layout:String="—",
     val frames:Long=0,val errors:Int=0,val page:String="仪表",val switches:Int=0,val scrolls:Int=0,val flings:Int=0,val taps:Int=0,val enabled:Boolean=false,val hostApi:Int=0,val navigation:String="—",val topBand:String="—",val rendered:String="—",val extension:String="safe",val displayStatusBand:String="—"
 ){
-    fun report()="MotoDash Android Auto Surface V0.15.2\nstage=$stage surface=${width}x$height dpi=$dpi\nvisible=$visible stable=$stable\narea=$area layout=$layout frames=$frames errors=$errors\npage=$page switches=$switches scrolls=$scrolls flings=$flings taps=$taps enabled=$enabled\nhostApi=$hostApi navigation=$navigation\ntopBand=$topBand\nrendered=$rendered extension=$extension statusBand=$displayStatusBand"
+    fun report()="MotoDash Android Auto Surface V0.15.3\nstage=$stage surface=${width}x$height dpi=$dpi\nvisible=$visible stable=$stable\narea=$area layout=$layout frames=$frames errors=$errors\npage=$page switches=$switches scrolls=$scrolls flings=$flings taps=$taps enabled=$enabled\nhostApi=$hostApi navigation=$navigation\ntopBand=$topBand\nrendered=$rendered extension=$extension statusBand=$displayStatusBand"
 }
 data class SurfaceSavedReports(val wide:String?=null,val compact:String?=null){
     fun withReport(layout:String,report:String)=when(layout){"wide"->copy(wide=report);"compact"->copy(compact=report);else->this}
@@ -201,11 +201,11 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
             override fun onStop(owner:LifecycleOwner){
                 AutoWake.carClosed(wakeToken)
                 runCatching{carContext.getCarService(AppManager::class.java).setSurfaceCallback(null)}
-                handler.post{running=false;handler.removeCallbacks(draw);clearSurface();SurfaceProbeDiagnostics.flush(carContext);publish("已离开 V0.15.2")}
+                handler.post{running=false;handler.removeCallbacks(draw);clearSurface();SurfaceProbeDiagnostics.flush(carContext);publish("已离开 V0.15.3")}
             }
             override fun onDestroy(owner:LifecycleOwner){
                 AutoWake.carClosed(wakeToken)
-                handler.post{running=false;handler.removeCallbacks(draw);clearSurface();SurfaceProbeDiagnostics.flush(carContext);publish("V0.15.2 已关闭");worker.quitSafely()}
+                handler.post{running=false;handler.removeCallbacks(draw);clearSurface();SurfaceProbeDiagnostics.flush(carContext);publish("V0.15.3 已关闭");worker.quitSafely()}
             }
         })
     }
@@ -264,7 +264,7 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
                 val now=SystemClock.elapsedRealtime()
                 if(telemetry.needsSample(now)){
                     val d=MonitorService.data.value
-                    telemetry.update(WebDashboardSnapshot.sample(d,now,SessionStore.state.value.rows,RidePreferences.read(carContext,d.pack)),now)
+                    telemetry.update(WebDashboardSnapshot.sample(d,now,SessionStore.state.value.rows,RidePreferences.read(carContext,d.pack),allowEstimate=true),now)
                     options=SurfaceOptions.read(carContext)
                     val prefs=carContext.getSharedPreferences("motodash",Context.MODE_PRIVATE)
                     themeMode=prefs.getString("aa_surface_theme","auto")?:"auto"

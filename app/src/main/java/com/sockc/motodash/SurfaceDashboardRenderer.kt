@@ -88,7 +88,7 @@ class SurfaceDashboardRenderer{
             val showSafeStatus=!wide&&(!statusInBand||v.state!="online")
             val sh=if(showSafeStatus)min(SurfaceProbeLayout.statusHeight(base.height,dpi),(base.height*.07f).toInt()).coerceAtLeast(1) else 0
             val headerB=base.top+sh
-            val info=v.speedSource?.label?:"等待定位"
+            val info=if(v.speedEstimated)"预估时速" else v.speedSource?.label?:"等待定位"
             if(statusInBand){
                 val band=validTop!!
                 val cx=(band.left+band.right)/2f
@@ -122,7 +122,7 @@ class SurfaceDashboardRenderer{
                 SurfaceProbeLayout.showCompactTrip(body.width,body.height,dpi))
             val gaugeBottom=compact?.gaugeBottom?: (y+h*.72f)
             val cellW=(leftWidth-3*margin)/2
-            val speedColor=SurfaceGaugeColors.speed(frame.speedArc,day)
+            val speedColor=if(v.speedEstimated)p.amber else SurfaceGaugeColors.speed(frame.speedArc,day)
             val powerColor=SurfaceGaugeColors.power(frame.powerArc,day)
             fun dial(index:Int,number:String,unit:String,label:String,arc:Double?,limit:Double,color:Int){
                 val l=x+margin+index*(cellW+margin);val rr=l+cellW
@@ -153,7 +153,7 @@ class SurfaceDashboardRenderer{
                 text(unit,cx,cy+rad*.46f,rad*.24f,cellW*.8f,p.muted)
                 text(label,cx,gaugeBottom-rad*.15f,min(rad*.27f,h*.052f),cellW*.90f,color,true)
             }
-            dial(0,fmt(v.speed),"km/h",(v.speedSource?.label?:"定位")+" 时速",frame.speedArc,options.speedLimit.toDouble(),speedColor)
+            dial(0,fmt(v.speed),"km/h",if(v.speedEstimated)"预估时速" else (v.speedSource?.label?:"定位")+" 时速",frame.speedArc,options.speedLimit.toDouble(),speedColor)
             dial(1,fmt(v.power,2),"kW",if(v.power==null)"电池功率" else if(v.power<0)"充入功率" else "放电功率",frame.powerArc,options.powerLimit.toDouble(),powerColor)
             val statTop=compact?.statTop?: (gaugeBottom+margin)
             val statBottom=compact?.let{it.statTop+it.rowHeight}?: (y+h*.985f)
@@ -205,18 +205,18 @@ class SurfaceDashboardRenderer{
         panel:(Float,Float,Float,Float,Int)->Unit,safeTop:Int){
         val w=r.width.toFloat();val h=r.height.toFloat();val x=r.left.toFloat();val y=r.top.toFloat()
         val g=min(w*.012f,h*.018f)
-        fun metric(label:String,value:String,l:Float,t:Float,ww:Float,hh:Float,accent:Boolean=false){
+        fun metric(label:String,value:String,l:Float,t:Float,ww:Float,hh:Float,accent:Boolean=false,estimated:Boolean=false){
             panel(l,t,l+ww,t+hh,p.panel)
             text(label,l+ww/2,t+hh*.34f,min(hh*.29f,ww*.15f),ww*.94f,p.muted,false)
-            text(value,l+ww/2,t+hh*.78f,min(hh*.39f,ww*.25f),ww*.94f,if(accent)p.green else p.ink,true)
+            text(value,l+ww/2,t+hh*.78f,min(hh*.39f,ww*.25f),ww*.94f,if(estimated)p.amber else if(accent)p.green else p.ink,true)
         }
         fun unit(n:Double?,digits:Int,u:String)=if(n==null||!n.isFinite())"—" else fmt(n,digits)+u
-        fun grid(items:List<Pair<String,String>>,cols:Int,top:Float,bottom:Float,accent:Int=-1){
+        fun grid(items:List<Pair<String,String>>,cols:Int,top:Float,bottom:Float,accent:Int=-1,estimated:Boolean=false){
             val rows=(items.size+cols-1)/cols
             val slots=SurfaceMetricGrid.rows(top,bottom,g,rows,safeTop)
             val ww=(w-(cols+1)*g)/cols
             items.forEachIndexed{i,(label,value)->
-                metric(label,value,x+g+(i%cols)*(ww+g),slots.rowTop(i/cols),ww,slots.height,i==accent)
+                metric(label,value,x+g+(i%cols)*(ww+g),slots.rowTop(i/cols),ww,slots.height,i==accent,estimated&&i in listOf(2,6,7))
             }
         }
         val footer=when(page){
@@ -243,11 +243,11 @@ class SurfaceDashboardRenderer{
                 val t=v.surfaceTrip
                 val title=if(t==null)"等待行程记录" else if(t.live)"本次骑行 · 记录中" else "最近一次骑行 · 已记录"
                 val titleBase=y+h*.085f
-                text(title,x+w/2,titleBase,h*.057f,w*.9f,p.green,true)
+                text(title,x+w/2,titleBase,h*.057f,w*.9f,if(t?.estimated==true)p.amber else p.green,true)
                 grid(listOf("行程里程" to unit(t?.km,2," km"),"净耗容量" to unit(t?.netAh,2," Ah"),"平均电效" to unit(t?.kmPerAh,2," km/Ah"),
                     "放电容量" to unit(t?.outAh,2," Ah"),"回充容量" to unit(t?.returnedAh,2," Ah"),"净耗电量" to unit(t?.kwh,3," kWh"),
-                    "平均电耗" to unit(t?.whPerKm,1," Wh/km"),"平均时速" to unit(t?.averageKmh,1," km/h"),"最高时速" to unit(t?.maxSpeed,0," km/h")),3,titleBase+g,y+h*.90f,2)
-                if(t!=null&&t.outAh==null)"旧行程未采集 Ah · 不估算" else "净耗 = 放电 − 回充 · 有效样本才显示电效"
+                    "平均电耗" to unit(t?.whPerKm,1," Wh/km"),"平均时速" to unit(t?.averageKmh,1," km/h"),"最高时速" to unit(t?.maxSpeed,0," km/h")),3,titleBase+g,y+h*.90f,2,t?.estimated==true)
+                if(t?.estimated==true)"含估算/缺失 · 电效仅供参考" else if(t!=null&&t.outAh==null)"旧行程未采集 Ah · 不估算" else "净耗 = 放电 − 回充 · 有效样本才显示电效"
             }
             SurfacePage.BATTERY->{
                 grid(listOf(SurfaceMetric.SOC,SurfaceMetric.REMAIN,SurfaceMetric.CAPACITY,SurfaceMetric.VOLTAGE,SurfaceMetric.CURRENT,SurfaceMetric.DELTA,

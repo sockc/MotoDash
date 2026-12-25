@@ -9,6 +9,15 @@ enum class SpeedMode{AUTO,GPS,VEHICLE,DUAL;
 data class SpeedReading(val kmh:Double,val at:Long,val source:SpeedSource){
     fun fresh(now:Long)=kmh.isFinite()&&kmh in 0.0..216.0&&at>0&&now-at in 0..2999
 }
+/** Display-only fallback: no estimator value enters ride admission or the range model. */
+object DisplaySpeed{
+    fun estimated(d:Dashboard,now:Long):SpeedReading?{
+        if(!d.active||!d.recording||!LiveHistory.fresh(now,d.batteryAt))return null
+        if(d.speed!=null&&LiveHistory.fresh(now,d.gpsAt)&&(d.speedSource!=SpeedSource.VEHICLE||now-d.gpsAt<=1500))return null
+        return d.estimate?.takeIf{it.source==SpeedSource.VEHICLE&&it.kmh>=2&&now-it.at in 1501..5000}
+    }
+    fun value(d:Dashboard,now:Long)=estimated(d,now)?.kmh?:d.speed?.takeIf{d.active&&LiveHistory.fresh(now,d.gpsAt)}
+}
 /** Vehicle reading must come from the validated NIU frame decoder. */
 object SpeedSelector{
     fun choose(mode:SpeedMode,now:Long,gps:SpeedReading?,verifiedVehicle:SpeedReading?,fused:SpeedReading?=null):SpeedReading?{

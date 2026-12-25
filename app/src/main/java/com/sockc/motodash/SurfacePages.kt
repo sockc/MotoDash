@@ -17,9 +17,9 @@ object SurfacePageLayout {
         return SurfacePage.entries.getOrNull(((x-area.left)*4/area.width).toInt())
     }
 }
-data class SurfaceTripSummary(val live:Boolean,val km:Double,val seconds:Double,val outAh:Double?,val netAh:Double?,val kmPerAh:Double?,val kwh:Double,val returnedAh:Double,val whPerKm:Double?,val averageKmh:Double?,val maxSpeed:Double){
+data class SurfaceTripSummary(val live:Boolean,val km:Double,val seconds:Double,val outAh:Double?,val netAh:Double?,val kmPerAh:Double?,val kwh:Double,val returnedAh:Double,val whPerKm:Double?,val averageKmh:Double?,val maxSpeed:Double,val estimated:Boolean=false){
     companion object{
-        fun from(r:SessionRecord,live:Boolean)=SurfaceTripSummary(live,r.km,r.seconds,r.dischargeAh,r.netAh,r.kmPerAh,r.netWh/1000,r.chargeAh,r.consumption,r.averageKmh,r.maxSpeed)
+        fun from(r:SessionRecord,live:Boolean)=SurfaceTripSummary(live,r.km,r.seconds,r.dischargeAh,r.netAh,r.kmPerAh,r.netWh/1000,r.chargeAh,r.consumption,r.averageKmh,r.maxSpeed,r.estimatedMetrics)
     }
 }
 /** Scroll distances are opposite finger motion; fling velocities follow finger motion.
@@ -66,3 +66,4 @@ class SurfacePageController{
         clearGesture();return step(if(x<0)1 else -1,now,true)
     }
 }
+

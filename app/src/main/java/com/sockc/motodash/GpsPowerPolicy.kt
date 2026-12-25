@@ -67,7 +67,7 @@ object SpeedGpsPolicy {
 /** AUTO fallback is debounced independently from the 3s display/integration freshness. */
 class SpeedGpsHandoff{
     companion object{
-        const val LOSS_MS=8000L
+        const val LOSS_MS=5000L
         const val RECOVERY_MS=8000L
     }
     private var lastVehicle:SpeedReading?=null

@@ -5,7 +5,7 @@ data class WebDashboardSnapshot(
     val speed:Double?,val gpsTtl:Long,val power:Double?,val batteryTtl:Long,
     val soc:Int?,val range:Double?,val delta:Int?,val voltage:Double?,val current:Double?,
     val remaining:Double?,val capacity:Double?,val temp:Int?,val mos:Int?,val distance:Double?,
-    val consumption:Double?,val cells:List<Int>,val state:String,val day:Boolean,val speedSource:SpeedSource?=null,val recentConsumption:Double?=null,val dynamicRange:Double?=null,val energyKwh:Double?=null,val peakPower:Double?=null,val averageConsumption:Double?=null,val minCell:String?=null,val maxCell:String?=null,val speedRanges:List<Pair<Int,Double?>> = emptyList(),val tripDistance:Double?=null,val tripNetAh:Double?=null,val tripKmPerAh:Double?=null,val tripNetKwh:Double?=null,val tripReturnedAh:Double?=null,val surfaceTrip:SurfaceTripSummary?=null,val wakeStatus:String?=null
+    val consumption:Double?,val cells:List<Int>,val state:String,val day:Boolean,val speedSource:SpeedSource?=null,val recentConsumption:Double?=null,val dynamicRange:Double?=null,val energyKwh:Double?=null,val peakPower:Double?=null,val averageConsumption:Double?=null,val minCell:String?=null,val maxCell:String?=null,val speedRanges:List<Pair<Int,Double?>> = emptyList(),val tripDistance:Double?=null,val tripNetAh:Double?=null,val tripKmPerAh:Double?=null,val tripNetKwh:Double?=null,val tripReturnedAh:Double?=null,val surfaceTrip:SurfaceTripSummary?=null,val wakeStatus:String?=null,val speedEstimated:Boolean=false
 ){
     fun json():String {
         fun n(v:Number?)=v?.takeIf{it.toDouble().isFinite()}?.toString()?:"null"
@@ -18,9 +18,10 @@ data class WebDashboardSnapshot(
         ).joinToString(",","{","}")
     }
     companion object{
-        fun sample(d:Dashboard,now:Long,history:List<SessionRecord>,prefs:RidePreferences):WebDashboardSnapshot{
+        fun sample(d:Dashboard,now:Long,history:List<SessionRecord>,prefs:RidePreferences,allowEstimate:Boolean=false):WebDashboardSnapshot{
             fun ttl(at:Long)=if(d.active&&LiveHistory.fresh(now,at)) (3000L-(now-at)).coerceAtLeast(0L) else 0L
-            val speed=d.speed?.takeIf{ttl(d.gpsAt)>0&&it.isFinite()&&it>=0}
+            val estimated=if(allowEstimate)DisplaySpeed.estimated(d,now) else null
+            val speed=estimated?.kmh?:d.speed?.takeIf{ttl(d.gpsAt)>0&&it.isFinite()&&it>=0}
             val b=d.battery?.takeIf{ttl(d.batteryAt)>0}
             val consumption=if(b!=null)SessionStats.recentConsumption(SessionStats.combined(history,d.session),d.pack) else null
             val range=SessionStats.range(b?.remaining,consumption,prefs.nominalV,prefs.reserve)
@@ -39,9 +40,10 @@ data class WebDashboardSnapshot(
             val displayTrip=if(b!=null)SessionStats.displayRide(d.pack,trip,history) else null
             val surfaceTrip=displayTrip?.let{SurfaceTripSummary.from(it,trip?.id==it.id)}
             val state=when{!d.active->"stopped";b==null->"waiting";b.protection!=0L->"protection";CarBatteryView.hasWarning(b.warning)||d.reminders.isNotEmpty()->"warning";else->"online"}
-            return WebDashboardSnapshot(speed,if(speed!=null)ttl(d.gpsAt) else 0,b?.power?.div(1000.0),if(b!=null)ttl(d.batteryAt) else 0,
+            return WebDashboardSnapshot(speed,if(estimated!=null)(5001-(now-estimated.at)).coerceAtLeast(0) else if(speed!=null)ttl(d.gpsAt) else 0,b?.power?.div(1000.0),if(b!=null)ttl(d.batteryAt) else 0,
                 b?.soc,range,b?.delta,b?.voltage,b?.current,b?.remaining,b?.capacity,b?.temperatures?.maxOrNull(),b?.mos,
-                d.km.takeIf{d.active},consumption,if(speed!=null&&speed<=1.0)b?.cells.orEmpty() else emptyList(),state,prefs.day,d.speedSource,recent,dynamic,energy,d.peakKw,d.session?.consumption,cell(true),cell(false),ranges,trip?.km,trip?.netAh,trip?.kmPerAh,trip?.netWh?.div(1000),trip?.chargeAh,surfaceTrip,if(!d.active)AutoWake.diagnostics.value.stage else null)
+                d.km.takeIf{d.active},consumption,if(speed!=null&&speed<=1.0)b?.cells.orEmpty() else emptyList(),state,prefs.day,d.speedSource,recent,dynamic,energy,d.peakKw,d.session?.consumption,cell(true),cell(false),ranges,trip?.km,trip?.netAh,trip?.kmPerAh,trip?.netWh?.div(1000),trip?.chargeAh,surfaceTrip,if(!d.active)AutoWake.diagnostics.value.stage else null,estimated!=null)
         }
     }
 }
+
