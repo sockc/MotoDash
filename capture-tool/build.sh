@@ -15,7 +15,7 @@ javac --release 8 -cp "$ANDROID:$OUT/xposed-compile-only.jar" -d "$OUT/classes" 
 jar cf "$OUT/app.jar" -C "$OUT/classes" .
 "$BT/d8" --min-api 26 --lib "$ANDROID" --classpath "$OUT/xposed-compile-only.jar" --output "$OUT/dex" "$OUT/app.jar"
 "$BT/aapt2" compile --dir res -o "$OUT/resources.zip"
-"$BT/aapt2" link -I "$ANDROID" --manifest AndroidManifest.xml -A assets -R "$OUT/resources.zip" -o "$OUT/unsigned.apk"
+"$BT/aapt2" link -I "$ANDROID" --manifest AndroidManifest.xml -A assets -R "$OUT/resources.zip" --auto-add-overlay -o "$OUT/unsigned.apk"
 [[ "$(unzip -p "$OUT/unsigned.apk" assets/xposed_init)" == "com.sockc.motodash.capture.Bootstrap" ]]
 "$BT/aapt2" dump xmltree "$OUT/unsigned.apk" --file AndroidManifest.xml > "$OUT/manifest.txt"
 grep -Fq xposedscope "$OUT/manifest.txt"
