@@ -40,7 +40,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -705,7 +704,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     var historyTab by rememberSaveable{mutableStateOf(false)}
     var chargeTab by rememberSaveable{mutableStateOf(false)}
     var batteryTab by rememberSaveable{mutableIntStateOf(0)}
-    val batteryState=rememberSaveableStateHolder()
+    val batteryScrolls=key(pack){listOf(rememberScrollState(),rememberScrollState(),rememberScrollState(),rememberScrollState(),rememberScrollState(),rememberScrollState())}
     var telemetryTarget by rememberSaveable(pack){mutableStateOf<Long?>(null)}
     var settingsPage by rememberSaveable{mutableStateOf("")}
     BackHandler(tab==4&&settingsPage.isNotEmpty()){settingsPage=""}
@@ -726,20 +725,14 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                         }
                         StatusLabel(if(b!=null)"BMS 在线" else if(cachedBattery!=null)"历史快照" else "BMS 离线",b!=null)
                     }
-                    val pages=listOf("详情","BMS日志","电芯分析","容量续航","报警历史","采样日志")
-                    ScrollableTabRow(selectedTabIndex=batteryTab.coerceIn(pages.indices),containerColor=bg,edgePadding=0.dp){
-                        pages.forEachIndexed{i,name->Tab(selected=batteryTab==i,onClick={batteryTab=i},text={Text(name,fontSize=12.sp)})}
-                    }
-                    batteryState.SaveableStateProvider((pack?:"none")+":"+batteryTab){
-                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)){
-                            when(batteryTab){
-                                0->BatteryPanel(b?:cachedBattery?.battery,wide,b!=null,speed)
-                                1->AntLogPanel(d.logs,b!=null,pack,onReadLogs,onStopLogs)
-                                2->BatteryHealthPanel(b,pack)
-                                3->{Rc4RangePanel(d,prefs);CapacityPanel(b,pack,sessions,d.session,prefs)}
-                                4->AlarmHistoryPanel(pack,b){telemetryTarget=it;batteryTab=5}
-                                5->BatteryTelemetryPanel(pack,telemetryTarget){telemetryTarget=null}
-                            }
+                    BatteryPages(Modifier.weight(1f),pack,batteryTab,batteryScrolls,bg,{batteryTab=it}){selectedPage->
+                        when(selectedPage){
+                            0->BatteryPanel(b?:cachedBattery?.battery,wide,b!=null,speed)
+                            1->AntLogPanel(d.logs,b!=null,pack,onReadLogs,onStopLogs)
+                            2->BatteryHealthPanel(b,pack)
+                            3->{Rc4RangePanel(d,prefs);CapacityPanel(b,pack,sessions,d.session,prefs)}
+                            4->AlarmHistoryPanel(pack,b){telemetryTarget=it;batteryTab=5}
+                            5->BatteryTelemetryPanel(pack,telemetryTarget){telemetryTarget=null}
                         }
                     }
                 }
@@ -909,12 +902,12 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     if(!chargeOnly){
         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
             Metric("骑行里程",fmt(totals.km,2)+" km",Modifier.weight(1f))
-            Metric("平均净电耗",fmt(totals.whPerKm,1)+" Wh/km",Modifier.weight(1f))
+            Metric("高可信净电耗",fmt(totals.whPerKm,1)+" Wh/km",Modifier.weight(1f))
             Metric("百公里净耗",fmt(totals.whPerKm?.div(10),2)+" kWh",Modifier.weight(1f))
         }
         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            Metric("放电 / 充入",fmt(totals.discharged/1000,2)+"/"+fmt(totals.charged/1000,2)+" kWh",Modifier.weight(1f))
-            Metric("记录充入容量",fmt(totals.ah,2)+" Ah",Modifier.weight(1f))
+            Metric("骑行放电 / 回充",fmt(totals.discharged/1000,2)+"/"+fmt(totals.returned/1000,2)+" kWh",Modifier.weight(1f))
+            Metric("非骑行充入容量",fmt(totals.ah,2)+" Ah",Modifier.weight(1f))
         }
         AdvancedStatsPanel(rows,if(showAll)null else pack)
         UiHelp("骑行里程由有效原车或定位速度积分估算；放电量不扣回充，净电耗扣除骑行回充。跨日记录按开始日期归类。","统计口径")
@@ -954,6 +947,16 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
 }
 @Composable private fun SessionDetail(record:SessionRecord){
     val context=LocalContext.current
+    val time=RideStatistics.time(record)
+    Text(formatBatteryTime(record.start)+" → "+formatBatteryTime(record.end),fontSize=12.sp,color=muted)
+    Text("记录跨度 "+fmt(time.wall?.div(60),1)+" min · BMS 未观测 "+fmt(time.bmsMissing?.div(60),1)+" min",fontSize=12.sp,color=muted)
+    if(record.kind==SessionKind.RIDE){
+        Text("配对移动 "+fmt(time.moving?.div(60),1)+" min · 静止 "+fmt(time.stationary?.div(60),1)+" min · 速度未配对 "+fmt(time.unpaired?.div(60),1)+" min",fontSize=12.sp,color=muted)
+        val net=RideStatistics.counterNet(record)
+        Text("计数净耗 "+fmt(net,3)+" Ah · 与积分差 "+fmt(net?.let{n->record.netAh?.let{n-it}},3)+" Ah",fontSize=12.sp,color=muted)
+    }else{
+        Text("平均充入电流 "+fmt(if(record.seconds>0)record.chargeAh*3600/record.seconds else null,2)+" A · 平均充入功率 "+fmt(if(record.seconds>0)record.chargeWh*3600/record.seconds else null,0)+" W",fontSize=12.sp,color=muted)
+    }
     var points by remember(record.id){mutableStateOf<List<SessionPoint>?>(null)}
     var failed by remember(record.id){mutableStateOf(false)}
     LaunchedEffect(record.id,record.seconds.toLong()/15){
@@ -965,6 +968,10 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         points==null->Text("正在读取曲线",color=muted,fontSize=12.sp)
         else->{
             val p=points.orEmpty()
+            val peaks=remember(p){RideStatistics.checkpoints(p)}
+            Text("检查点极值（非真实峰值）",fontSize=12.sp,fontWeight=FontWeight.Bold)
+            Text("放电 "+fmt(peaks.outW,0)+" W / "+fmt(peaks.outA,2)+" A · 充入 "+fmt(peaks.inW,0)+" W / "+fmt(peaks.inA,2)+" A",fontSize=12.sp,color=muted)
+            Text("最低总压 "+fmt(peaks.minV,2)+" V · 首末检查点余量 "+fmt(peaks.firstAh,2)+" → "+fmt(peaks.lastAh,2)+" Ah",fontSize=12.sp,color=muted)
             val charts=if(record.kind==SessionKind.CHARGE)listOf("总电压","电流","功率","SOC","剩余容量","电芯压差","最高温度") else listOf("时速","功率","电流","总电压","SOC","剩余容量","电芯压差","最高温度")
             var chart by rememberSaveable(record.id){mutableIntStateOf(0)}
             Tabs(charts,chart){chart=it}
@@ -1716,28 +1723,46 @@ class DemoActivity:ComponentActivity(){
     val preferences=remember{c.getSharedPreferences("motodash",android.content.Context.MODE_PRIVATE)}
     val price=preferences.getString("electricity_price","")?:""
     val rate=price.toDoubleOrNull()?.takeIf{it.isFinite()&&it>=0&&it<=1000}
+    val s=remember(rows){RideStatistics.summarize(rows)}
+    fun minutes(value:Double?)=fmt(value?.div(60),1)+" min"
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-        Metric("骑行实测时长",fmt(rides.sumOf{it.seconds}/60,1)+" min",Modifier.weight(1f))
-        Metric("记录充电段",charges.size.toString(),Modifier.weight(1f))
-        Metric("骑行回充率",fmt(if(out>0)regen/out*100 else null,1)+"%",Modifier.weight(1f))
-    }
-    val eligible=rides.filter{it.learningConsumption?.let{v->v in 5.0..300.0}==true}
-    val eff=rides.filter{it.usable&&it.kmPerAh!=null}
-    val speedEligible=rides.filter{it.usable&&it.averageKmh!=null}
-    val ah=eff.sumOf{it.pairedAh?:it.netAh?:0.0}
-    val moving=speedEligible.sumOf{it.movingSeconds?:0.0}
-    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-        Metric("骑行次数",rides.size.toString(),Modifier.weight(1f))
-        Metric("净耗 Ah（已测）",fmt(rides.mapNotNull{it.netAh}.takeIf{it.isNotEmpty()}?.sum(),2)+" Ah",Modifier.weight(1f))
-        Metric("平均电效",fmt(if(ah>0)eff.sumOf{it.km}/ah else null,2)+" km/Ah",Modifier.weight(1f))
+        Metric("累计净耗",fmt(s.netWh/1000,3)+" kWh",Modifier.weight(1f))
+        Metric("放电 / 回充",fmt(s.outWh/1000,3)+"/"+fmt(s.inWh/1000,3)+" kWh",Modifier.weight(1f))
     }
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-        Metric("最高时速",fmt(rides.maxOfOrNull{it.maxSpeed},0)+" km/h",Modifier.weight(1f))
-        Metric("平均时速",fmt(if(moving>0)speedEligible.sumOf{it.km}*3600/moving else null,1)+" km/h",Modifier.weight(1f))
+        Metric("放电 Ah",fmt(s.outAh,2),Modifier.weight(1f))
+        Metric("回充 Ah",fmt(s.inAh,2),Modifier.weight(1f))
+        Metric("净耗 Ah",fmt(s.netAh,2),Modifier.weight(1f))
     }
-    DetailDisclosure("充电汇总"){ChargeTotals(charges)}
-    Text("高可信电耗行程 "+eligible.size+"/"+rides.size+" · 旧记录缺失 Ah 不补算。",fontSize=11.sp,color=muted)
-
+    Text("放电及净耗容量有记录 "+s.ahCount+"/"+s.count+" 次；不补算旧记录。",fontSize=11.sp,color=muted)
+    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        Metric("骑行次数",s.count.toString(),Modifier.weight(1f))
+        Metric("回充率",fmt(if(s.outWh>0)s.inWh/s.outWh*100 else null,1)+"%",Modifier.weight(1f))
+        Metric("回充折合里程（估）",fmt(s.regenKm,2)+" km",Modifier.weight(1f))
+    }
+    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        Metric("平均单次",fmt(s.averageKm,2)+" km",Modifier.weight(1f))
+        Metric("最长单次",fmt(s.longestKm,2)+" km",Modifier.weight(1f))
+        Metric("骑行日日均",fmt(s.activeDayKm,2)+" km",Modifier.weight(1f))
+    }
+    DetailDisclosure("行程时间"){
+        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            Metric("记录跨度",minutes(s.time.wall),Modifier.weight(1f))
+            Metric("BMS 实测",minutes(s.time.observed),Modifier.weight(1f))
+        }
+        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            Metric("配对移动",minutes(s.time.moving),Modifier.weight(1f))
+            Metric("配对静止",minutes(s.time.stationary),Modifier.weight(1f))
+        }
+        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            Metric("BMS 未观测",minutes(s.time.bmsMissing),Modifier.weight(1f))
+            Metric("速度未配对",minutes(s.time.unpaired),Modifier.weight(1f))
+        }
+        Text("时间拆分有完整证据 "+s.timeCount+"/"+s.count+" 次 · 短时估算 "+minutes(s.time.estimated)+"；未观测不等于停车。",fontSize=11.sp,color=muted)
+    }
+    RideMetricGroup("高可信采样",s.high)
+    if(s.partial.count>0)RideMetricGroup("部分采样（不参与续航学习）",s.partial)
+    DetailDisclosure("充入汇总"){ChargeTotals(charges)}
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
         Metric("记录充入电费估算",fmt(rate?.times(charges.sumOf{it.chargeWh}/1000),2)+" 元",Modifier.weight(1f))
         Metric("骑行百公里成本",fmt(SessionStats.totals(rides).whPerKm?.let{v->rate?.times(v/10)},2)+" 元",Modifier.weight(1f))
@@ -1777,6 +1802,18 @@ class DemoActivity:ComponentActivity(){
         Text("仅连续真实速度与 BMS 配对样本；每档至少 1 km / 60 秒 / 30 段才排名。不是恒速实验，受道路与载荷影响。",fontSize=11.sp,color=muted)
     }
 }
+@Composable private fun RideMetricGroup(label:String,g:RideGroup){
+    Text(label+" · "+g.count+" 次",fontSize=12.sp,fontWeight=FontWeight.Bold)
+    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        Metric("净电耗",fmt(g.whKm.value,1)+" Wh/km",Modifier.weight(1f))
+        Metric("电效",fmt(g.kmAh.value,2)+" km/Ah",Modifier.weight(1f))
+    }
+    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        Metric("每公里耗电",fmt(g.kmAh.value?.let{1/it},3)+" Ah/km",Modifier.weight(1f))
+        Metric("平均移动时速",fmt(g.kmh.value,1)+" km/h",Modifier.weight(1f))
+    }
+    Text("有效行程：电耗 "+g.whKm.count+" · 电效 "+g.kmAh.count+" · 时速 "+g.kmh.count,fontSize=11.sp,color=muted)
+}
 @Composable private fun ChargeCounterPanel(r:SessionRecord){
     val c=LocalContext.current
     var counter by remember(r.id){mutableStateOf<Double?>(null)}
@@ -1790,12 +1827,13 @@ class DemoActivity:ComponentActivity(){
     val c=rows.filter{it.kind==SessionKind.CHARGE}
     val sec=c.sumOf{it.seconds};val wh=c.sumOf{it.chargeWh}
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-        Metric("充电记录",c.size.toString(),Modifier.weight(1f))
+        Metric("非骑行充入记录",c.size.toString(),Modifier.weight(1f))
         Metric("实测充电时长",fmt(sec/3600,2)+" h",Modifier.weight(1f))
         Metric("平均充入功率",fmt(if(sec>0)wh*3.6/sec else null,2)+" kW",Modifier.weight(1f))
     }
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
         Metric("累计充入",fmt(c.sumOf{it.chargeAh},2)+" Ah",Modifier.weight(1f))
+        Metric("平均充入电流",fmt(if(sec>0)c.sumOf{it.chargeAh}*3600/sec else null,2)+" A",Modifier.weight(1f))
         Metric("充入电量",fmt(wh/1000,3)+" kWh",Modifier.weight(1f))
     }
 }
