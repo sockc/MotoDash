@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,12 +35,12 @@ import java.util.Locale
             modes.forEach{m->FilterChip(selected=gps==m,onClick={gps=m;p.edit().putString("gps_mode",m.name).apply()},label={Text(m.label)})}
         }
     }
-    Text(when(gps){
+    UiHelp(when(gps){
         GpsMode.SMART->"车机或有效 BMS 连接时按需定位，原车速度优先；仅打开手机查看离线数据不启动定位。停车及确认充电时休眠。"
         GpsMode.AA_ONLY->"仅 Android Auto 连接时定位；无车机时不记录 GPS 骑行里程。"
         GpsMode.CONTINUOUS->"监控期间持续请求定位，耗电较高。"
         GpsMode.BATTERY_ONLY->"停止定位；原车速度可用时仍可计算骑行里程，BMS 和充电记录保留。"
-    },fontSize=12.sp)
+    },"定位模式说明")
     Text("当前："+d.gpsStatus+"。保留后台蓝牙唤醒；系统强制停止后须重新打开。",fontSize=12.sp)
     Text("车速来源",fontWeight=FontWeight.Bold)
     Column{
@@ -49,7 +51,8 @@ import java.util.Locale
     }
     }
     }
-    Text("原车优先，速度短时缺失不重启 GPS；持续缺失才按需备用，原车恢复稳定后休眠。双源校验同时定位。首次在连接页选车，当前仍需打开小牛官方 App 激活数据。",fontSize=12.sp)
+    Text("原车数据仍需官方 App 激活。",fontSize=12.sp)
+    UiHelp("原车优先，短时缺失不重启 GPS；持续缺失才按需备用，原车恢复稳定后休眠。双源校验同时定位。","速度来源说明")
     Text("骑行记录",fontWeight=FontWeight.Bold)
     Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
         listOf(RecordMode.SMART to "智能",RecordMode.AA_ONLY to "仅车机",RecordMode.MANUAL to "手动").forEach{(m,label)->
@@ -58,8 +61,7 @@ import java.util.Locale
     }
     Text("车机 "+(if(d.aaConnected)"已连接" else "未确认连接")+" · "+(if(d.recording)"骑行记录中" else "等待骑行")+" · "+d.gpsStatus,fontSize=12.sp)
     if(mode==RecordMode.MANUAL)OutlinedButton(enabled=d.active,onClick={MonitorService.manualRide.value=!manual}){Text(if(manual)"结束手动记录" else "开始手动记录")}
-    Text("最近结束原因："+(d.rideEndReason?:"—"),fontSize=12.sp)
-    Text("有效 BMS 和速度连续约3秒有负载的移动才开始记录；5分钟无有效骑行速度或 BMS 断流超过90秒结束。断流不补算里程/电量。充电和电池健康独立。",fontSize=12.sp)
+    UiHelp("最近结束原因："+(d.rideEndReason?:"—")+"。有效 BMS 和速度连续约3秒有负载的移动才开始记录；5分钟无有效骑行速度或 BMS 断流超过90秒结束。断流不补算里程/电量。充电和电池健康独立。","行程记录说明")
 }
 @Composable fun Rc4SurfaceSettings(){
     val c=LocalContext.current
@@ -93,7 +95,7 @@ import java.util.Locale
         OutlinedButton(enabled=!busy,onClick={SurfaceWallpaper.remove(c,day);revision++;message="已恢复默认"}){Text("恢复默认壁纸")}
         if(message.isNotEmpty())Text(message,fontSize=12.sp)
     }
-    Text("壁纸亮度 "+options.brightness+"%（安全背景混合）",fontSize=12.sp)
+    Text("壁纸亮度 "+options.brightness+"%",fontSize=12.sp)
     Slider(value=options.brightness.toFloat(),onValueChange={update(options.copy(brightness=it.toInt()))},valueRange=0f..40f)
     Text("卡片不透明度 "+options.opacity+"%",fontSize=12.sp)
     Slider(value=options.opacity.toFloat(),onValueChange={update(options.copy(opacity=it.toInt()))},valueRange=75f..100f)
@@ -104,10 +106,11 @@ import java.util.Locale
         FilterChip(selected=wide,onClick={wide=true},label={Text("全屏右侧 8 项")})
     }
     val list=if(wide)options.wide else options.compact
-    list.forEachIndexed{i,v->
+    list.chunked(if(wide)2 else 3).forEachIndexed{row,items->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)){items.forEachIndexed{col,v->
+        val i=row*(if(wide)2 else 3)+col
         var open by remember(wide,i){mutableStateOf(false)}
-        Box{
-            OutlinedButton(onClick={open=true},modifier=Modifier.fillMaxWidth()){Text((i+1).toString()+"  "+v.label)}
+        Box(Modifier.weight(1f)){
+            Surface(Modifier.fillMaxWidth().clickable{open=true},shape=MaterialTheme.shapes.small,color=MaterialTheme.colorScheme.surfaceVariant){Column(Modifier.padding(8.dp),horizontalAlignment=Alignment.CenterHorizontally){Text(v.label,fontSize=12.sp);Text("—",fontWeight=FontWeight.Bold)}}
             DropdownMenu(expanded=open,onDismissRequest={open=false}){
                 SurfaceMetric.entries.forEach{item->
                     DropdownMenuItem(text={Text(item.label)},onClick={
@@ -120,11 +123,12 @@ import java.util.Locale
             }
         }
     }
-    Text("分屏顶部两个字段 / 底部容量栏",fontSize=12.sp)
-    (options.topMetrics+options.bottomMetric).forEachIndexed{i,v->
+    }}
+    Text("分屏顶部 / 底部字段",fontSize=12.sp)
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)){(options.topMetrics+options.bottomMetric).forEachIndexed{i,v->
         var open by remember(i){mutableStateOf(false)}
-        Box{
-            OutlinedButton(onClick={open=true},modifier=Modifier.fillMaxWidth()){Text((if(i<2)"顶部 "+(i+1) else "底部")+" · "+v.label)}
+        Box(Modifier.weight(1f)){
+            Surface(Modifier.fillMaxWidth().clickable{open=true},shape=MaterialTheme.shapes.small,color=MaterialTheme.colorScheme.surfaceVariant){Column(Modifier.padding(8.dp),horizontalAlignment=Alignment.CenterHorizontally){Text(if(i<2)"顶部 "+(i+1) else "底部",fontSize=10.sp);Text(v.label,fontSize=12.sp)}}
             DropdownMenu(expanded=open,onDismissRequest={open=false}){
                 SurfaceMetric.entries.forEach{item->DropdownMenuItem(text={Text(item.label)},onClick={
                     if(i==2)update(options.copy(bottomMetric=item))else{
@@ -134,6 +138,7 @@ import java.util.Locale
                 })}
             }
         }
+    }
     }
     Text("时速表量程",fontSize=12.sp)
     Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
@@ -157,7 +162,7 @@ import java.util.Locale
     Text("智能续航预测",fontWeight=FontWeight.Bold)
     Text("综合 "+fmt(range(combined))+" km · 动态 "+fmt(range(profile?.recentConsumption))+" km")
     Text("近10km移动电耗 "+fmt(profile?.recentConsumption,1)+" Wh/km · 有效里程 "+fmt(profile?.recentKm,1)+" km",fontSize=12.sp)
-    Text("定速模型 · "+model.source.label+" · 5km有效加权样本起算",fontSize=12.sp)
+    UiHelp("定速模型 · "+model.source.label+" · 5km有效加权样本起算","定速模型说明")
     for(n in 20..80 step 10){
         val bin=profile?.bin(n,System.currentTimeMillis())
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){

@@ -64,28 +64,28 @@ jobs:
           actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' dist/signature.txt | tr '[:upper:]' '[:lower:]')
           [[ "$actual" == "$EXPECTED" ]]
           [[ "$actual" == "28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33" ]]
-          cp "$apk" dist/MotoDash-v0.15.5.apk
-          (cd dist && sha256sum MotoDash-v0.15.5.apk > SHA256SUMS)
+          cp "$apk" dist/MotoDash-v0.15.6.apk
+          (cd dist && sha256sum MotoDash-v0.15.6.apk > SHA256SUMS)
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: steps.signed.outputs.signed == 'true'
         with:
-          name: MotoDash-v0.15.5-fixed-signed
+          name: MotoDash-v0.15.6-fixed-signed
           path: dist/
           if-no-files-found: error
-  publish-v0-15-5:
+  publish-v0-15-6:
     needs: build
     if: needs.build.outputs.signed == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     concurrency:
-      group: motodash-release-v0.15.5
+      group: motodash-release-v0.15.6
       cancel-in-progress: false
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: MotoDash-v0.15.5-fixed-signed
+          name: MotoDash-v0.15.6-fixed-signed
           path: dist/
       - name: Verify and publish release
         env:
@@ -96,8 +96,8 @@ jobs:
           set -euo pipefail
           (cd dist && sha256sum --check SHA256SUMS)
           grep -Fx 'Signer #1 certificate SHA-256 digest: 28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33' dist/signature.txt
-          if gh release view v0.15.5 --repo "$GH_REPO" >/dev/null 2>&1; then
+          if gh release view v0.15.6 --repo "$GH_REPO" >/dev/null 2>&1; then
             echo "Release already exists; will not overwrite."
             exit 0
           fi
-          gh release create v0.15.5 dist/MotoDash-v0.15.5.apk dist/SHA256SUMS dist/signature.txt --repo "$GH_REPO" --target "$GITHUB_SHA" --latest --title "MotoDash V0.15.5" --notes "连续充电推定合并、流式完整历史备份、统一有效样本口径、完整历史统计与行程曲线、充电专页及设备管理入口。固定签名正式发布，实车验收待完成。"
+          gh release create v0.15.6 dist/MotoDash-v0.15.6.apk dist/SHA256SUMS dist/signature.txt --repo "$GH_REPO" --target "$GITHUB_SHA" --latest --title "MotoDash V0.15.6" --notes "手机端品牌配色、紧凑仪表与设置、可滚动电池导航、统计筛选、日期选择、交互历史曲线、车机字段槽位及分层诊断。固定签名正式发布；实际设备视觉验收待完成。"

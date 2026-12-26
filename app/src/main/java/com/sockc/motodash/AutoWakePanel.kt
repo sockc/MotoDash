@@ -76,8 +76,8 @@ private fun associated(c:Context,address:String?):Boolean{
         Switch(enabled,{enabled=it;prefs.edit().putBoolean("aa_auto_wake",it).apply()})
     }
     Text(if(address==null)"未保存保护板，请先手动连接一次" else "已保存保护板 · "+d.antChannel.title,fontSize=12.sp)
-    Text("后台蓝牙关联："+if(linked)"已关联" else "未关联（建议一次性授权）",fontSize=12.sp)
-    OutlinedButton(onClick={associate()},enabled=address!=null&&!linked,modifier=Modifier.fillMaxWidth()){Text("关联已保存保护板")}
+    Text("后台蓝牙权限 · "+if(linked)"已授权" else "未授权",fontSize=12.sp)
+    OutlinedButton(onClick={associate()},enabled=address!=null&&!linked,modifier=Modifier.fillMaxWidth()){Text("授权后台蓝牙")}
     if(linked)OutlinedButton(onClick={
         runCatching{
             val manager=c.getSystemService(CompanionDeviceManager::class.java)
@@ -85,13 +85,13 @@ private fun associated(c:Context,address:String?):Boolean{
             else address?.let{manager.disassociate(it)}
         }.onSuccess{message="已解除伴侣关联"}.onFailure{message="解除失败"}
         revision++
-    },modifier=Modifier.fillMaxWidth()){Text("解除伴侣关联")}
+    },modifier=Modifier.fillMaxWidth()){Text("撤销后台蓝牙关联")}
     if(Build.VERSION.SDK_INT>=29){
         val bg=c.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION)==PackageManager.PERMISSION_GRANTED
         Text(if(bg)"后台定位：已授权" else "后台定位：未授权 · 不影响 BMS 数据；车机冷启动 GPS 可能受限",fontSize=12.sp)
         OutlinedButton(onClick={runCatching{c.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+c.packageName))) }},modifier=Modifier.fillMaxWidth()){Text("系统权限设置 · 可选始终允许定位")}
     }
-    Text("仅自动唤醒，不绕过系统强行停止。若后台启动被拦截，停车后点击手机恢复通知。",fontSize=12.sp)
+    UiHelp("仅自动唤醒，不绕过系统强行停止。若后台启动被拦截，停车后点击手机恢复通知。","自动唤醒说明")
     var showDetails by remember{mutableStateOf(false)}
     TextButton(onClick={showDetails=!showDetails}){Text(if(showDetails)"收起唤醒诊断" else "展开唤醒诊断")}
     if(showDetails)Text(diag.report()+"\nmonitor="+d.status+"\ngps="+d.gpsStatus,fontSize=12.sp)
@@ -103,3 +103,4 @@ private fun associated(c:Context,address:String?):Boolean{
         },modifier=Modifier.weight(1f)){Text("复制诊断")}
     }
 }
+

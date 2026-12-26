@@ -57,13 +57,14 @@ private object AaMode{
         error=runCatching{AaMode.set(context,native)}.isFailure
         mode=AaMode.state(context)
     }
-    Text("Android Auto 原生仪表",fontWeight=FontWeight.Bold)
-    Text("默认原生仪表；两个入口互斥。停车切换后断开并重连 Android Auto。",fontSize=12.sp)
+    Text("车机显示模式",fontWeight=FontWeight.Bold)
+    Text("停车切换模式后重新连接车机。",fontSize=12.sp)
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
         FilterChip(selected=mode=="native",onClick={switch(true)},label={Text("原生仪表")})
         FilterChip(selected=mode=="classic",onClick={switch(false)},label={Text("经典兼容")})
     }
     if(error||mode=="conflict")Text("入口状态未正常互斥，请重新选择一种模式",fontSize=12.sp)
+    if(mode=="classic")ClassicCarSettings()
     Text("车机配色",fontWeight=FontWeight.Medium)
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
         listOf("auto" to "自动","night" to "深色","day" to "浅色").forEach{(key,label)->
@@ -71,25 +72,25 @@ private object AaMode{
         }
     }
     Row(Modifier.fillMaxWidth(),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
-        Column(Modifier.weight(1f)){Text("车机原生顶部标签");Text("Car API 7+ 实验功能；关闭恢复兼容布局，断开重连后生效",fontSize=12.sp)}
+        Text("顶部导航",Modifier.weight(1f))
         Switch(nativeTabs,{nativeTabs=it;prefs.edit().putBoolean("aa_native_tabs",it).apply()})
     }
     Row(Modifier.fillMaxWidth(),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
-        Column(Modifier.weight(1f)){Text("顶部扩展（实测车机）");Text("仅匹配 640×410 / 140dpi / API 7 的已测布局；分屏仅扩展右上状态提示，停车核对，不合适可关闭。",fontSize=12.sp)}
+        Text("顶部状态栏扩展",Modifier.weight(1f))
         Switch(expandTop,{expandTop=it;prefs.edit().putBoolean("aa_expand_top_calibrated",it).apply()})
     }
-    Text("全屏保留四页；分屏行程数据位于剩余容量上方。",fontSize=12.sp)
+    UiHelp("顶部导航需 Car API 7+；关闭恢复兼容布局。顶部扩展仅匹配 640×410 / 140dpi / API 7 已测布局，可能被主机遮挡；停车核对，必要时关闭。切换后重连。","兼容性说明")
 }
 @Composable fun SurfaceDiagnosticsPanel(){
     val context=LocalContext.current
     val diag by SurfaceProbeDiagnostics.state.collectAsState()
     val saved by SurfaceProbeDiagnostics.saved.collectAsState()
     LaunchedEffect(context){SurfaceProbeDiagnostics.load(context)}
-    Text("原生车机诊断 · V0.15.5",fontWeight=FontWeight.Bold)
+    Text("原生车机诊断 · V${BuildConfig.VERSION_NAME}",fontWeight=FontWeight.Bold)
     Text(diag.report(),fontSize=12.sp)
     Text(saved.report(),fontSize=12.sp)
     OutlinedButton(onClick={
-        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("MotoDash Surface V0.15.5",diag.report()+"\n\n"+saved.report()))
+        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("MotoDash Surface V${BuildConfig.VERSION_NAME}",diag.report()+"\n\n"+saved.report()))
     },modifier=Modifier.fillMaxWidth()){Text("复制全部车机诊断")}
 }
 
