@@ -141,5 +141,23 @@ class RideContinuityTest{
         assertNull(r.copy(coveredSeconds=0.0).consumption)
         assertNull(r.copy(coveredSeconds=null,gpsMissing=true).consumption)
     }
+    @Test fun coverageBoundaryAndSurfaceUseSamePolicy(){
+        val r=SessionRecord("boundary","A",SessionKind.RIDE,0,100000,80.0,1.0,100.0,
+            startSoc=80,maxDelta=5,maxTemp=20,coveredSeconds=64.0,pairedWh=40.0,
+            pairedAh=0.5,movingSeconds=50.0)
+        assertTrue(r.usable)
+        assertEquals(40.0,r.learningConsumption!!,0.00001)
+        val partial=r.copy(coveredSeconds=63.0)
+        assertFalse(partial.usable);assertNull(partial.learningConsumption)
+        val surface=SurfaceTripSummary.from(partial,false)
+        assertEquals(partial.consumption,surface.whPerKm)
+        assertEquals(partial.kmPerAh,surface.kmPerAh)
+        assertEquals(partial.averageKmh,surface.averageKmh)
+        assertEquals(partial.samplingLabel,surface.samplingLabel)
+        assertTrue(surface.estimated)
+        assertNull(r.copy(coveredSeconds=null).consumption)
+        assertNull(CapacityAnalysis.range(listOf(partial.copy(km=3.0),
+            partial.copy(id="2",km=3.0),partial.copy(id="3",km=3.0)),"A",null,100.0,RidePreferences()).typicalKm)
+    }
 }
 

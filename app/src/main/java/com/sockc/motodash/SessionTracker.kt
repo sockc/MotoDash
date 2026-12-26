@@ -22,7 +22,7 @@ data class SessionRecord(
     // Coverage has two independent denominators: speed/energy pairing while BMS
     // was observed, and BMS observed time within the recorded wall-clock span.
     private val ride get()=kind==SessionKind.RIDE&&seconds.isFinite()&&seconds>0
-    private val modern get()=coveredSeconds!=null
+    private val modern get()=coveredSeconds!=null||pairedWh!=null||pairedAh!=null||movingSeconds!=null
     val speedCoverage get()=coveredSeconds?.takeIf{ride&&it.isFinite()&&it>=0}?.let{(it/seconds).coerceIn(0.0,1.0)}
     val bmsCoverage get()=if(ride&&modern&&end>start) (seconds/((end-start)/1000.0)).coerceIn(0.0,1.0) else null
     // Legacy complete rides retain their original energy metrics. Incomplete legacy
@@ -32,6 +32,7 @@ data class SessionRecord(
     val partialSampling get()=modern&&ride&&!usable
     val estimatedMetrics get()=gpsMissing||(estimatedSeconds?:0.0)>0||partialSampling
     val samplingLabel get()=when{
+        kind!=SessionKind.RIDE->null
         partialSampling->"部分采样 · 配对 "+coverageText(speedCoverage)+" · BMS "+coverageText(bmsCoverage)
         estimatedMetrics&&modern->"含估算 / 缺失 · 配对 "+coverageText(speedCoverage)+" · BMS "+coverageText(bmsCoverage)
         estimatedMetrics->"旧记录含缺失"
@@ -45,7 +46,7 @@ data class SessionRecord(
     val averageKmh get()=movingSeconds?.takeIf{displayPair&&km.isFinite()&&km>0&&it.isFinite()&&it>0&&it<=seconds+0.001}?.let{(km*3600/it).takeIf(Double::isFinite)}
     val qualified get()=when(kind){SessionKind.RIDE->seconds>=10&&km>=0.02;SessionKind.CHARGE->seconds>=30}
     val consumption get()=(if(modern)pairedWh else netWh)?.takeIf{displayPair&&validDistance&&it.isFinite()&&it>0}?.let{(it/km).takeIf(Double::isFinite)}
-    // Keep the original high-confidence gate for historical aggregate/range learning.
+    // Keep the 80% high-confidence gate for historical aggregate/range learning.
     val learningConsumption get()=consumption.takeIf{usable}
 }
 data class SessionPoint(val id:String,val second:Long,val delta:Int,val temp:Int,val at:Long?=null,val voltage:Double?=null,val current:Double?=null,val power:Double?=null,val speed:Double?=null,val soc:Int?=null,val remaining:Double?=null)
