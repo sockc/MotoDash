@@ -327,7 +327,6 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
         Metric(if(b.current<0)"充入电流" else "放电电流",fmt(b.current,2)+" A",Modifier.weight(1f))
         Metric(if(b.power<0)"充入功率" else "放电功率",fmt(b.power/1000.0,2)+" kW",Modifier.weight(1f))
     }
-    if(live)ChargingPanel(b,speed,showSoc=false)
     val min=b.cells.minOrNull();val max=b.cells.maxOrNull()
     fun ids(v:Int?)=if(min==max)"全部" else b.cells.mapIndexedNotNull{i,mv->if(mv==v)i+1 else null}.joinToString("/")
     if(b.cells.isNotEmpty()){
@@ -486,9 +485,9 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     }else content()
 }
 @Composable private fun SettingsPanel(s:DashboardSettings,update:(DashboardSettings)->Unit,prefs:RidePreferences,updatePrefs:(RidePreferences)->Unit,pack:String?,stopped:Boolean,demo:()->Unit,openRelease:()->Unit,page:String,navigate:(String)->Unit,phoneTheme:String,updateTheme:(String)->Unit){
-    val groups=listOf("常规" to listOf("外观与屏幕","手机仪表","Android Auto","电池参数","电价设置"),
-        "监控" to listOf("连接与自动唤醒","定位与行程记录","电池提醒"),
-        "系统" to listOf("数据管理与备份","高级设置与诊断","关于与更新"))
+    val groups=listOf("常规" to listOf("外观与屏幕","手机仪表","Android Auto"),
+        "监控" to listOf("定位与行程记录"),
+        "系统" to listOf("数据管理与备份","高级显示与演示","关于与更新"))
     if(page.isEmpty()){
         groups.forEach{(label,items)->
             Text(label,fontSize=12.sp,color=muted,fontWeight=FontWeight.SemiBold,modifier=Modifier.padding(start=4.dp,top=3.dp))
@@ -520,18 +519,10 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text("屏幕常亮",Modifier.weight(1f),fontSize=14.sp);Switch(s.keepAwake,{update(s.copy(keepAwake=it))})}
         }
         "手机仪表"->PhoneMetricSettings(s,update)
-        "Android Auto"->{SurfaceProbePanel();Rc4SurfaceSettings()}
-        "原生车机诊断"->SurfaceDiagnosticsPanel()
-        "电价设置"->ElectricityPriceSettings()
-        "电池参数"->RideSettings(prefs,updatePrefs,pack,stopped,demo,"battery")
-        "电池提醒"->RideSettings(prefs,updatePrefs,pack,stopped,demo,"alerts")
+        "Android Auto"->Rc4SurfaceSettings()
         "数据管理与备份"->RideSettings(prefs,updatePrefs,pack,stopped,demo,"backup")
-        "连接与自动唤醒"->{
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Column(Modifier.weight(1f)){Text("打开手机自动连接",fontSize=14.sp);Text("离车连续失败后休眠",fontSize=11.sp,color=muted)};Switch(s.autoConnect,{update(s.copy(autoConnect=it))})}
-            AutoWakePanel()
-        }
         "定位与行程记录"->Rc4RideSettings()
-        "高级设置与诊断"->{DetailDisclosure("原生车机诊断报告"){SurfaceDiagnosticsPanel()};DetailDisclosure("网页仪表"){WebDashboardPanel()};RideSettings(prefs,updatePrefs,pack,stopped,demo,"demo")}
+        "高级显示与演示"->{DetailDisclosure("网页仪表"){WebDashboardPanel()};RideSettings(prefs,updatePrefs,pack,stopped,demo,"demo")}
         "关于与更新"->{Text("MotoDash V"+BuildConfig.VERSION_NAME,fontSize=20.sp,fontWeight=FontWeight.Bold);ReleasePanel(openRelease)}
     }
 }
@@ -719,17 +710,27 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     val offline by produceState<Pair<String?,OfflineBattery?>?>(null,pack,b!=null){value=pack to if(b==null)withContext(Dispatchers.IO){BatterySnapshotStore.read(context,pack)}else null}
     val cachedBattery=offline?.takeIf{b==null&&it.first==pack}?.second
     val consumption=remember(combined,pack){SessionStats.recentConsumption(combined,pack)}
-    val trip=SessionStats.displayRide(pack,d.tripLive,combined)
+    val trip=d.tripLive?.takeIf{it.pack==pack}
     val m=Metrics(b,speed,d,consumption,prefs,trip=trip,speedEstimated=speedEstimated)
     var full by rememberSaveable{mutableStateOf(false)}
     if(full){RideFullscreen(m){full=false};return}
     val conf=LocalConfiguration.current
     val wide=conf.screenWidthDp>conf.screenHeightDp&&conf.screenWidthDp>=480
-    val labels=listOf("仪表","电池","统计","连接","设置")
+    val labels=listOf("仪表","电池","统计","设备","设置")
     var historyTab by rememberSaveable{mutableStateOf(false)}
-    var chargeTab by rememberSaveable{mutableStateOf(false)}
     var batteryTab by rememberSaveable{mutableIntStateOf(0)}
-    val batteryScrolls=key(pack){listOf(rememberScrollState(),rememberScrollState(),rememberScrollState(),rememberScrollState(),rememberScrollState(),rememberScrollState())}
+    var logTab by rememberSaveable(pack){mutableIntStateOf(0)}
+    val mainScrolls=key(pack){List(4){rememberScrollState()}}
+    val logScrolls=key(pack,"logs"){List(3){rememberScrollState()}}
+    val batteryScrolls=mainScrolls+logScrolls[logTab.coerceIn(0,2)]
+    val bills by ChargeBills.state.collectAsState()
+    val links by ChargeGrouping.state.collectAsState()
+    LaunchedEffect(Unit){ChargeBills.load(context);ChargeGrouping.load(context)}
+    val liveCharge=remember(combined,d.session,links,bills){
+        d.session?.takeIf{it.kind==SessionKind.CHARGE}?.let{active->
+            ChargeContinuity.group(combined,links,bills.keys).firstOrNull{active.id in ChargeContinuity.rawIds(it)}?:active
+        }
+    }
     var telemetryTarget by rememberSaveable(pack){mutableStateOf<Long?>(null)}
     var settingsPage by rememberSaveable{mutableStateOf("")}
     BackHandler(tab==4&&settingsPage.isNotEmpty()){settingsPage=""}
@@ -752,12 +753,27 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                     }
                     BatteryPages(Modifier.weight(1f),pack,batteryTab,batteryScrolls,bg,{batteryTab=it}){selectedPage->
                         when(selectedPage){
-                            0->BatteryPanel(b?:cachedBattery?.battery,wide,b!=null,speed)
-                            1->AntLogPanel(d.logs,b!=null,pack,onReadLogs,onStopLogs)
-                            2->BatteryHealthPanel(b,pack)
-                            3->{Rc4RangePanel(d,prefs);CapacityPanel(b,pack,sessions,d.session,prefs)}
-                            4->AlarmHistoryPanel(pack,b){telemetryTarget=it;batteryTab=5}
-                            5->BatteryTelemetryPanel(pack,telemetryTarget,batteryScrolls[5]){telemetryTarget=null}
+                            0->{BatteryPanel(b?:cachedBattery?.battery,wide,b!=null,speed)
+                                DetailDisclosure("电池参数"){RideSettings(prefs,updatePrefs,pack,!d.active&&!vehicle.active,onDemo,"battery")}
+                                DetailDisclosure("电池提醒"){RideSettings(prefs,updatePrefs,pack,!d.active&&!vehicle.active,onDemo,"alerts")}
+                            }
+                            1->{ChargingPanel(b,speed,session=liveCharge)
+                                DetailDisclosure("电价设置"){ElectricityPriceSettings()}
+                                SessionPanel(sessions,combined,d.session,pack,true)
+                            }
+                            2->{BatteryEnergyPanel(pack,b,combined,d.tripLive,d.session,sessions.loaded,bills,links)
+                                Rc4RangePanel(d,prefs);CapacityPanel(b,pack,sessions,d.session,prefs)
+                            }
+                            3->{BatteryReportPanel(pack,b?:cachedBattery?.battery,b!=null,cachedBattery?.capturedAt,prefs)
+                                if(pack!=null)IndependentCapacityPanel(b,pack,prefs.ratedAh);BatteryHealthPanel(b,pack)
+                            }
+                            4->{BatterySectionTabs(listOf("BMS日志","报警历史","采样/事件"),logTab,"battery-log",bg,{logTab=it})
+                                key(logTab){when(logTab){
+                                    0->AntLogPanel(d.logs,b!=null,pack,onReadLogs,onStopLogs)
+                                    1->AlarmHistoryPanel(pack,b){telemetryTarget=it;logTab=2}
+                                    2->BatteryTelemetryPanel(pack,telemetryTarget,logScrolls[2]){telemetryTarget=null}
+                                }}
+                            }
                         }
                     }
                 }
@@ -776,17 +792,15 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                             OutlinedButton(onClick=onOverlay,enabled=d.active||d.overlay,modifier=Modifier.weight(1f)){Text(if(d.overlay)"关闭悬浮窗" else "开启悬浮窗")}
                         }
                         if(d.overlayStatus.isNotEmpty())Text(d.overlayStatus,fontSize=11.sp,color=muted)
-                        ChargingPanel(b,speed)
-                        TextButton(onClick={tab=2;chargeTab=true;historyTab=false}){Text("充电记录")}
+                        ChargingPanel(b,speed,session=liveCharge,onOpen={batteryTab=1;tab=1})
                         
                     }
                     2->{
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                            FilterChip(selected=!historyTab&&!chargeTab,onClick={historyTab=false;chargeTab=false},label={Text("实时曲线")})
-                            FilterChip(selected=historyTab&&!chargeTab,onClick={historyTab=true;chargeTab=false},label={Text("骑行统计")})
-                            FilterChip(selected=chargeTab,onClick={chargeTab=true;historyTab=false},label={Text("充电")})
+                            FilterChip(selected=!historyTab,onClick={historyTab=false},label={Text("实时曲线")})
+                            FilterChip(selected=historyTab,onClick={historyTab=true},label={Text("骑行统计")})
                         }
-                        if(chargeTab){ChargingPanel(b,speed);d.session?.takeIf{it.kind==SessionKind.CHARGE}?.let{r->Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){Metric("当前段实测",chargeDuration(r.seconds),Modifier.weight(1f));Metric("当前段充入",fmt(r.chargeAh,3)+" Ah",Modifier.weight(1f))}};SessionPanel(sessions,combined,d.session,pack,true)} else if(historyTab)SessionPanel(sessions,combined,d.session,pack) else Trends(d,displayNow,wide)
+                        if(historyTab)SessionPanel(sessions,combined,d.session,pack) else Trends(d,displayNow,wide)
                     }
                     3->{
                         Card(colors=CardDefaults.cardColors(containerColor=panel)){
@@ -794,11 +808,14 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text("蚂蚁 BMS",Modifier.weight(1f),fontWeight=FontWeight.SemiBold);StatusLabel(if(b!=null)"在线" else d.status,b!=null)}
                                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text("原车车辆",Modifier.weight(1f));StatusLabel(if(vehicle.connected)"已连接" else "未连接",vehicle.connected)}
                                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text("Android Auto",Modifier.weight(1f));StatusLabel(if(d.aaConnected)"已连接" else "未连接",d.aaConnected)}
-                                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text("蓝牙充电器",Modifier.weight(1f));Text("待接入",color=muted,fontSize=12.sp)}
                             }
                         }
                         ConnectionPanel(d,onScan,onConnect,onStop,onReset,displayNow)
-                        OutlinedButton(onClick={context.startActivity(Intent(context,ChargerDiagnosticActivity::class.java))},modifier=Modifier.fillMaxWidth()){Text("充电器诊断 · RC5")}
+                        DetailDisclosure("连接与自动唤醒"){
+                            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Column(Modifier.weight(1f)){Text("打开手机自动连接",fontSize=14.sp);Text("离车连续失败后休眠",fontSize=11.sp,color=muted)};Switch(settings.autoConnect,{update(settings.copy(autoConnect=it))})}
+                            AutoWakePanel()
+                        }
+                        DetailDisclosure("Android Auto 连接诊断"){SurfaceProbePanel();SurfaceDiagnosticsPanel()}
                         HorizontalDivider();VehiclePanel(vehicle,onVehicle)
                     }
                     4->SettingsPanel(settings,update,prefs,updatePrefs,pack,!d.active&&!vehicle.active,onDemo,openRelease,settingsPage,{settingsPage=it},phoneTheme,updateTheme)
@@ -871,7 +888,6 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
     var period by rememberSaveable{mutableIntStateOf(0)}
-    var type by rememberSaveable{mutableIntStateOf(1)}
     var showAll by rememberSaveable{mutableStateOf(false)}
     var page by rememberSaveable{mutableIntStateOf(0)}
     var selected by rememberSaveable{mutableStateOf<String?>(null)}
@@ -908,7 +924,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     val periodRows=when(period){0->SessionStats.day(packRows,wall,false);1->SessionStats.day(packRows,wall,true);2->packRows
         3->packRows.filter{java.time.Instant.ofEpochMilli(it.start).atZone(java.time.ZoneId.systemDefault()).toLocalDate() in nowDate.minusDays(6)..nowDate}
         else->if(start==null||end==null||start>end)emptyList() else packRows.filter{java.time.Instant.ofEpochMilli(it.start).atZone(java.time.ZoneId.systemDefault()).toLocalDate() in start..end}}
-    val rows=periodRows.filter{if(chargeOnly)it.kind==SessionKind.CHARGE else type==0||type==1&&it.kind==SessionKind.RIDE||type==2&&it.kind==SessionKind.CHARGE}
+    val rows=periodRows.filter{it.kind==(if(chargeOnly)SessionKind.CHARGE else SessionKind.RIDE)}
     val cycles=remember(packRows,bills){ChargeAccounting.cycles(packRows,bills)}
     val totals=SessionStats.totals(rows)
     var historyQuery by rememberSaveable{mutableStateOf("")}
@@ -924,7 +940,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     val currentPage=page.coerceIn(0,pages-1)
     Text(if(chargeOnly)"充电统计" else "出行与能耗统计",fontWeight=FontWeight.Bold)
     Text(if(!history.loaded)"正在读取数据库" else history.error?:"自动记录 · 仅统计实际收到的数据",color=if(history.error!=null)amber else muted,fontSize=12.sp)
-    active?.let{Text("● "+if(it.kind==SessionKind.RIDE)"骑行记录中" else "充电/回充记录中",color=mint,fontSize=12.sp)}
+    active?.takeIf{it.kind==(if(chargeOnly)SessionKind.CHARGE else SessionKind.RIDE)}?.let{Text("● "+if(it.kind==SessionKind.RIDE)"骑行记录中" else "充电/回充记录中",color=mint,fontSize=12.sp)}
     if(pack!=null)Row(verticalAlignment=Alignment.CenterVertically){
         Text(if(showAll)"全部电池" else "当前电池 · "+pack.takeLast(8),modifier=Modifier.weight(1f),fontSize=12.sp)
         TextButton(onClick={showAll=!showAll;page=0;selected=null}){Text(if(showAll)"仅当前" else "查看全部")}
@@ -938,7 +954,6 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         }
         if(start==null||end==null||start>end)Text("请输入有效日期范围",color=amber,fontSize=11.sp)
     }
-    if(!chargeOnly)Tabs(listOf("全部","骑行","充入"),type){type=it;page=0;selected=null}
     if(!chargeOnly){
         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
             Metric("骑行里程",fmt(totals.km,2)+" km",Modifier.weight(1f))
@@ -947,7 +962,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         }
         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
             Metric("骑行放电 / 回充",fmt(totals.discharged/1000,2)+"/"+fmt(totals.returned/1000,2)+" kWh",Modifier.weight(1f))
-            Metric("非骑行充入容量",fmt(totals.ah,2)+" Ah",Modifier.weight(1f))
+            Metric("骑行回充容量",fmt(rows.sumOf{it.chargeAh},2)+" Ah",Modifier.weight(1f))
         }
         AdvancedStatsPanel(rows,if(showAll)null else pack,bills)
         UiHelp("骑行里程由有效原车或定位速度积分估算；放电量不扣回充，净电耗扣除骑行回充。跨日记录按开始日期归类。","统计口径")
@@ -955,13 +970,20 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         ChargeTotals(rows,bills)
         val liveGroup=grouped.firstOrNull{r->r.kind==SessionKind.CHARGE&&active?.id?.let{it in ChargeContinuity.rawIds(r)}==true}
         liveGroup?.let{r->Text("本次会话（含恢复段） · 实测 "+chargeDuration(r.seconds)+" · "+fmt(r.chargeAh,3)+" Ah · "+fmt(r.chargeWh/1000,3)+" kWh",color=mint,fontSize=12.sp)}
-        DetailDisclosure("充电趋势 / 日历"){ChargeTrends(rows,bills);CalendarReportPanel(packRows.filter{it.kind==SessionKind.CHARGE},rows,bills){day->period=4;from=day.toString();to=day.toString();page=0;selected=null}}
+        DetailDisclosure("充电趋势 / 日历"){ChargeTrends(rows,bills);CalendarReportPanel(packRows.filter{it.kind==SessionKind.CHARGE},rows,bills,true){day->period=4;from=day.toString();to=day.toString();page=0;selected=null}}
         CsvExportButton("MotoDash-charge-sessions.csv","导出充电会话及费用 CSV"){w->w.write(ChargeAccounting.csv(rows,raw,bills){r->runCatching{BmsArchiveStore.chargePauseEvidence(context,r.pack,raw.filter{it.id in ChargeContinuity.rawIds(r)})}.getOrNull()})}
         CsvExportButton("MotoDash-charge-raw-segments.csv","导出原始充电分段 CSV"){w->val ids=rows.flatMap{ChargeContinuity.rawIds(it)}.toSet();w.write(SessionStats.csv(raw.filter{it.id in ids}))}
     }
-    ChargeLedgerSummary(if(chargeOnly)periodRows else rows,bills,cycles)
+    if(chargeOnly)ChargeLedgerSummary(periodRows,bills,cycles)
+    else DetailDisclosure("骑行实际成本 · 已对账周期"){
+        val dateSet=periodRows.filter{it.kind==SessionKind.CHARGE}.map{it.id}.toSet()
+        val costCycles=cycles.filter{it.endingId in dateSet&&it.actualCostPer100!=null}
+        if(costCycles.isEmpty())Text("当前日期没有满足对账条件的已结束充电周期。",color=muted,fontSize=12.sp)
+        costCycles.forEach{c->Text(formatBatteryTime(c.end)+" · "+fmt(c.km,2)+" km · "+fmt(c.actualCostPer100,2)+" 元/100km",fontSize=12.sp)}
+        Text("仅引用电池充电账单核算结果，费用在电池页维护。",fontSize=11.sp,color=muted)
+    }
     if(!chargeOnly)DetailDisclosure("骑行日历与统计报告"){
-        CalendarReportPanel(packRows,rows,bills){day->period=4;from=day.toString();to=day.toString();page=0;selected=null}
+        CalendarReportPanel(packRows.filter{it.kind==SessionKind.RIDE},rows,emptyMap()){day->period=4;from=day.toString();to=day.toString();page=0;selected=null}
     }
     OutlinedButton(onClick={
         csv=SessionStats.csv(rows);export.launch("MotoDash-history-"+java.time.LocalDate.now()+".csv")
@@ -1002,7 +1024,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         Text("${currentPage+1} / $pages",fontSize=12.sp)
         TextButton(onClick={page=currentPage+1},enabled=currentPage+1<pages){Text("下一页")}
     }
-    UiHelp("同电池断连后有连续计数证据才推定合并，最长6小时；支持手动合并和拆分。原始分段及曲线不删除。缺失时长、计数增量与实测独立；未确认来源不计为外部充电次数。","数据说明")
+    if(chargeOnly)UiHelp("同电池断连后有连续计数证据才推定合并，最长6小时；支持手动合并和拆分。原始分段及曲线不删除。缺失时长、计数增量与实测独立；未确认来源不计为外部充电次数。","数据说明")
 }
 @Composable private fun SessionDetail(record:SessionRecord){
     val context=LocalContext.current
@@ -1521,7 +1543,7 @@ private data class AnomalyListItem(val anomaly:BatteryAnomaly?=null,val alarm:Al
 @Composable private fun CapacityPanel(b:Battery?,pack:String?,history:SessionHistory,active:SessionRecord?,p:RidePreferences){
     Text("容量分析 · 当前电池",fontWeight=FontWeight.Bold)
     if(pack==null){Text("请先选择电池，避免混合不同电池的历史。",color=muted);return}
-    if(!history.loaded){Text("正在读取历史…",color=muted);IndependentCapacityPanel(b,pack,p.ratedAh);return}
+    if(!history.loaded){Text("正在读取历史…",color=muted);return}
     history.error?.let{Text(it,color=amber,fontSize=12.sp)}
     val summary=remember(history.rows,pack,active?.id){CapacityAnalysis.summarize(history.rows,pack,active?.id)}
     val range=remember(history.rows,pack,active?.id,b?.remaining,p){CapacityAnalysis.range(history.rows,pack,active?.id,b?.remaining,p)}
@@ -1570,8 +1592,7 @@ private data class AnomalyListItem(val anomaly:BatteryAnomaly?=null,val alarm:Al
         Metric("低电耗情景",fmt(range.longKm,0)+" km",Modifier.weight(1f))
     }
     UiHelp("按历史净电耗、实时剩余Ah、标称电压、预留比例估算。离线公里数留空，不保证实际距离。","情景说明")
-    HorizontalDivider()
-    IndependentCapacityPanel(b,pack,p.ratedAh)
+
 }
 @Composable private fun AlarmHistoryPanel(pack:String?,b:Battery?,jump:(Long)->Unit){
     val context=LocalContext.current
@@ -1767,9 +1788,9 @@ class DemoActivity:ComponentActivity(){
     }
 }
 
-@Composable private fun ChargingPanel(b:Battery?,speed:Double?,showSoc:Boolean=true){
+@Composable private fun ChargingPanel(b:Battery?,speed:Double?,showSoc:Boolean=true,session:SessionRecord?=null,onOpen:(()->Unit)?=null){
     val e=ChargingEstimate.compute(b,speed)?:return
-    Card(colors=CardDefaults.cardColors(containerColor=panel)){
+    Card(modifier=if(onOpen!=null)Modifier.fillMaxWidth().clickable{onOpen()}else Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=panel)){
         Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
             Text("充电 / 回充进度",fontWeight=FontWeight.Bold)
             if(showSoc)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
@@ -1782,6 +1803,8 @@ class DemoActivity:ComponentActivity(){
                 Metric("BMS 报告剩余时间",time(e.bmsMinutes),Modifier.weight(1f))
                 Metric("按当前电流估算",time(e.constantCurrentMinutes),Modifier.weight(1f))
             }
+            session?.let{Text("本次会话实测 "+chargeDuration(it.seconds)+" · 总历时 "+chargeDuration(((it.end-it.start)/1000.0).coerceAtLeast(it.seconds))+" · "+fmt(it.chargeAh,3)+" Ah",fontSize=12.sp)}
+            if(onOpen!=null)Text("查看充电详情 ›",color=mint,fontSize=12.sp)
             Text("估计尚需 "+fmt(e.missingAh,2)+" Ah；电流后期可能下降，时间不保证。"+if(speed==null)" 无有效速度，无法确认是外部充电。" else "",fontSize=11.sp,color=muted)
         }
     }
@@ -1993,12 +2016,8 @@ class DemoActivity:ComponentActivity(){
     }
     RideMetricGroup("高可信采样",s.high)
     if(s.partial.count>0)RideMetricGroup("部分采样（不参与续航学习）",s.partial)
-    DetailDisclosure("充入汇总"){ChargeTotals(charges,bills)}
-    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-        Metric("记录充入电费估算",fmt(rate?.times(charges.sumOf{it.chargeWh}/1000),2)+" 元",Modifier.weight(1f))
-        Metric("骑行百公里成本",fmt(SessionStats.totals(rides).whPerKm?.let{v->rate?.times(v/10)},2)+" 元",Modifier.weight(1f))
-    }
-    UiHelp("电池侧估算，未含充电损耗；合并充电记录不等于已确认插枪次数，离线充电不可完整还原。","费用说明")
+    Metric("骑行百公里成本（估）",fmt(SessionStats.totals(rides).whPerKm?.let{v->rate?.times(v/10)},2)+" 元",Modifier.fillMaxWidth())
+    UiHelp("仅电池侧估算，未含充电损耗；电价在电池充电页维护。","费用说明")
     DetailDisclosure("速度区间 · 当前筛选"){
         SpeedBinPanel(rides)
         if(rides.map{it.pack}.distinct().size>1){
@@ -2016,7 +2035,7 @@ class DemoActivity:ComponentActivity(){
     }
 
 }
-@Composable private fun CalendarReportPanel(allRows:List<SessionRecord>,rows:List<SessionRecord>,bills:Map<String,ChargeBill>,onDay:(java.time.LocalDate)->Unit){
+@Composable private fun CalendarReportPanel(allRows:List<SessionRecord>,rows:List<SessionRecord>,bills:Map<String,ChargeBill>,chargeOnly:Boolean=false,onDay:(java.time.LocalDate)->Unit){
     val c=LocalContext.current
     val today=java.time.LocalDate.now()
     var monthText by rememberSaveable{mutableStateOf(java.time.YearMonth.from(today).toString())}
@@ -2048,14 +2067,15 @@ class DemoActivity:ComponentActivity(){
     }
     val day=runCatching{java.time.LocalDate.parse(picked)}.getOrDefault(today)
     val d=StatsReports.totals(daily[day].orEmpty(),bills)
-    Text("$day · "+fmt(d.km,2)+" km · "+fmt(d.netWh/1000,3)+" kWh · "+fmt(d.netAh,2)+" Ah · 充入 "+fmt(d.chargedWh/1000,3)+" kWh · 实付 "+fmt(d.actualFee,2)+" 元",fontSize=12.sp)
+    Text(if(chargeOnly)"$day · 充入 "+fmt(d.chargedWh/1000,3)+" kWh · 实付 "+fmt(d.actualFee,2)+" 元" else "$day · "+fmt(d.km,2)+" km · "+fmt(d.netWh/1000,3)+" kWh · "+fmt(d.netAh,2)+" Ah",fontSize=12.sp)
     var period by rememberSaveable{mutableIntStateOf(0)}
     var metric by rememberSaveable{mutableIntStateOf(0)}
-    val names=listOf("里程","净耗 Ah","净耗 kWh","净电耗","电效","骑行实测时长","实际电费")
-    val units=listOf("km","Ah","kWh","Wh/km","km/Ah","min","元")
+    val names=if(chargeOnly)listOf("充入电能","实付费用") else listOf("里程","净耗 Ah","净耗 kWh","净电耗","电效","骑行实测时长")
+    val units=if(chargeOnly)listOf("kWh","元")else listOf("km","Ah","kWh","Wh/km","km/Ah","min")
+    val metricIndex=metric.coerceIn(units.indices)
     Tabs(listOf("日","周","月"),period){period=it}
     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){names.forEachIndexed{i,n->FilterChip(selected=i==metric,onClick={metric=i},label={Text(n)})}}
-    fun value(t:ReportTotals):Double?=when(metric){1->t.netAh;2->t.netWh/1000;3->t.whKm;4->t.kmAh;5->t.seconds/60;6->t.actualFee;else->t.km}
+    fun value(t:ReportTotals):Double?=if(chargeOnly){if(metricIndex==0)t.chargedWh/1000 else t.actualFee}else when(metricIndex){1->t.netAh;2->t.netWh/1000;3->t.whKm;4->t.kmAh;5->t.seconds/60;6->t.actualFee;else->t.km}
     val trends=remember(rows,bills,period){StatsReports.groups(rows,period).entries.toList().takeLast(31).map{it.key to StatsReports.totals(it.value,bills)}}
     val max=trends.mapNotNull{value(it.second)?.let{v->kotlin.math.abs(v)}}.maxOrNull()?:1.0
     trends.forEach{(date,t)->
@@ -2063,18 +2083,20 @@ class DemoActivity:ComponentActivity(){
         Row(verticalAlignment=Alignment.CenterVertically){
             Text(date.toString(),fontSize=10.sp,modifier=Modifier.width(80.dp))
             Box(Modifier.weight(1f).height(7.dp).background(panel)){if(v!=null&&max>0)Box(Modifier.fillMaxWidth((kotlin.math.abs(v)/max).toFloat().coerceIn(0f,1f)).fillMaxHeight().background(if(v<0)amber else mint))}
-            Text(fmt(v,2)+" "+units[metric],fontSize=11.sp)
+            Text(fmt(v,2)+" "+units[metricIndex],fontSize=11.sp)
         }
     }
     for(m in listOf(false,true)){
         val (cur,prev)=remember(allRows,bills,today,m){StatsReports.comparison(allRows,bills,today,m)}
-        Text((if(m)"本月同期 / 上月同期" else "本周同期 / 上周同期")+" · "+fmt(value(cur),2)+" / "+fmt(value(prev),2)+" "+units[metric],fontSize=12.sp)
+        Text((if(m)"本月同期 / 上月同期" else "本周同期 / 上周同期")+" · "+fmt(value(cur),2)+" / "+fmt(value(prev),2)+" "+units[metricIndex],fontSize=12.sp)
     }
-    Text("按行程开始日期归类；费用只计已录入实付，Ah 为已知记录，电耗使用可信样本。",fontSize=11.sp,color=muted)
+    Text(if(chargeOnly)"按充电开始日期归类；费用只计已录入实付。" else "按骑行开始日期归类；Ah 为已知记录，电耗使用可信样本。",fontSize=11.sp,color=muted)
     CsvExportButton("MotoDash-report-"+today+".csv","导出当前筛选统计报告"){w->w.write(StatsReports.csv(rows,bills))}
     OutlinedButton(onClick={
         val t=StatsReports.totals(rows,bills)
-        val report="MotoDash 统计报告 "+today+"\n电池："+rows.map{it.pack.takeLast(8)}.distinct().joinToString("、")+"\n骑行 "+t.rides+" 次 · "+fmt(t.km,2)+" km\n净耗 "+fmt(t.netWh/1000,3)+" kWh / "+fmt(t.netAh,2)+" Ah（"+t.ahCount+" 次有证据）\n可信电耗 "+fmt(t.whKm,2)+" Wh/km\n充入 "+fmt(t.chargedWh/1000,3)+" kWh · 已确认外部 "+t.confirmed+" 段\n实付费用 "+fmt(t.actualFee,2)+" 元（"+t.feeCount+" 条）"
+        val report="MotoDash "+(if(chargeOnly)"充电" else "骑行")+"统计报告 "+today+"\n电池："+rows.map{it.pack.takeLast(8)}.distinct().joinToString("、")+(
+            if(chargeOnly)"\n充入 "+fmt(t.chargedWh/1000,3)+" kWh · 已确认外部 "+t.confirmed+" 段\n实付费用 "+fmt(t.actualFee,2)+" 元（"+t.feeCount+" 条）"
+            else "\n骑行 "+t.rides+" 次 · "+fmt(t.km,2)+" km\n净耗 "+fmt(t.netWh/1000,3)+" kWh / "+fmt(t.netAh,2)+" Ah（"+t.ahCount+" 次有证据）\n可信电耗 "+fmt(t.whKm,2)+" Wh/km")
         c.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,report),"分享统计"))
     },enabled=rows.isNotEmpty(),modifier=Modifier.fillMaxWidth()){Text("分享当前筛选报告")}
 }
@@ -2183,7 +2205,7 @@ private fun chargeDuration(sec:Double):String{
     trend.forEach{(date,v)->Row(verticalAlignment=Alignment.CenterVertically){
         Text(date.toString(),Modifier.width(80.dp),fontSize=10.sp)
         Box(Modifier.weight(1f).height(7.dp).background(panel)){if(v!=null)Box(Modifier.fillMaxWidth((v/max).toFloat().coerceIn(0f,1f)).fillMaxHeight().background(mint))}
-        Text(fmt(v,2)+" "+units[metric],fontSize=11.sp)
+        Text(fmt(v,2)+" "+units[metricIndex],fontSize=11.sp)
     }}
 }
 @Composable private fun ChargeLedgerSummary(rows:List<SessionRecord>,bills:Map<String,ChargeBill>,cycles:List<ChargeCycle>){
@@ -2320,3 +2342,91 @@ private fun chargeDuration(sec:Double):String{
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text("+${points.first().second}s",fontSize=10.sp,color=muted);Text("+${points.last().second}s",fontSize=10.sp,color=muted)}
 }
 
+
+@Composable private fun BatteryEnergyPanel(pack:String?,b:Battery?,combined:List<SessionRecord>,liveRide:SessionRecord?,active:SessionRecord?,loaded:Boolean,bills:Map<String,ChargeBill>,links:Map<String,ChargeLink>){
+    if(pack==null){Text("请选择电池",color=muted);return}
+    val context=LocalContext.current
+    var full by remember(pack){mutableStateOf<List<SessionRecord>?>(null)}
+    var error by remember(pack){mutableStateOf(false)}
+    var refresh by remember{mutableIntStateOf(0)}
+    LaunchedEffect(pack,loaded,refresh){
+        val result=withContext(Dispatchers.IO){runCatching{SessionStore.all(context)}}
+        full=result.getOrNull();error=result.isFailure
+    }
+    val raw=remember(full,combined,liveRide){(listOfNotNull(liveRide)+combined+full.orEmpty()).distinctBy{it.id}.filter{it.pack==pack}}
+    val grouped=remember(raw,bills,links){ChargeContinuity.group(raw,links,bills.keys)}
+    Text("当前充电周期",fontWeight=FontWeight.Bold)
+    if(full==null){Text(if(error)"历史读取失败" else "正在读取历史…",color=muted);TextButton({refresh++}){Text("刷新")}}
+    else{
+        val cycle=ChargeAccounting.openCycle(grouped,bills,pack,System.currentTimeMillis(),active?.id,b?.counters?.chargeAh,b?.counters?.dischargeAh)
+        if(cycle==null)Text("尚无已确认且结束的外部充电。在充电历史中确认后自动建立周期。",fontSize=12.sp,color=muted)
+        else{
+            Text("起点 "+formatBatteryTime(cycle.anchor.end)+" · "+cycle.anchor.endSoc+"% · 已记录 "+cycle.rides+" 次骑行",fontSize=12.sp,color=muted)
+            Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                Metric("周期骑行里程",fmt(cycle.km,2)+" km",Modifier.weight(1f))
+                Metric("骑行净耗",fmt(cycle.netAh,3)+" Ah",Modifier.weight(1f))
+                Metric("骑行净电能",fmt(cycle.netWh/1000,3)+" kWh",Modifier.weight(1f))
+            }
+            Text("BMS 累计计数增量 · 充入 "+fmt(cycle.counterIn,3)+" / 放出 "+fmt(cycle.counterOut,3)+" Ah",fontSize=12.sp)
+            if(cycle.incomplete||cycle.counterIn==null||cycle.counterOut==null)Text("部分采样 / 计数待核对；未知充入不重置周期。",color=amber,fontSize=11.sp)
+        }
+    }
+    HorizontalDivider()
+    Text("停车耗电与电压容量对照",fontWeight=FontWeight.Bold)
+    var range by rememberSaveable(pack){mutableIntStateOf(0)}
+    Tabs(listOf("24小时","7天","30天"),range){range=it}
+    val storage by BmsArchiveStore.state.collectAsState()
+    // Refresh on demand rather than re-querying an entire month for every live telemetry point.
+    val snapshot=remember(pack,range,refresh,full!=null){System.currentTimeMillis()}
+    val window=remember(snapshot,range){HistoryWindow((snapshot-listOf(1L,7L,30L)[range.coerceIn(0,2)]*86400000L).coerceAtLeast(0),snapshot)}
+    val spans=remember(window,full!=null){grouped}
+    val evidence by produceState<Result<ParkingEnergy>?>(null,pack,window,full!=null){
+        value=null
+        if(full!=null)value=withContext(Dispatchers.IO){runCatching{val builder=ParkingEvidence(spans);BmsArchiveStore.visitTelemetry(context,pack,window){builder.accept(it)};builder.result()}}
+    }
+    TextButton(onClick={refresh++}){Text("刷新采样分析")}
+    storage.error?.let{Text(it,color=amber,fontSize=11.sp)}
+    val result=evidence?.getOrNull()
+    if(result==null)Text(if(evidence?.isFailure==true)"采样读取失败" else "等待/读取采样…",color=muted,fontSize=12.sp)
+    else{
+        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            Metric("观测停车",if(result.intervals>0)chargeDuration(result.seconds)else "—",Modifier.weight(1f))
+            Metric("停车实测耗电",fmt(result.wh.takeIf{result.intervals>0},2)+" Wh",Modifier.weight(1f))
+            Metric("耗电容量",fmt(result.ah.takeIf{result.intervals>0},3)+" Ah",Modifier.weight(1f))
+        }
+        Text("仅连续有效静止速度、非充电且在记录会话之外的样本；缺速、断连、未观测区间不补算。"+if(result.intervals==0)" 当前无足够停车证据。" else "",fontSize=11.sp,color=muted)
+        DetailDisclosure("电压－BMS剩余Ah · 低电流样本"){
+            Text("按 0.5 V 分档，|电流| ≤ 2 A；显示 BMS 报告剩余容量范围，不代表独立测得容量。",fontSize=11.sp,color=muted)
+            if(result.bands.isEmpty())Text("暂无有效样本",fontSize=12.sp,color=muted)
+            result.bands.asReversed().forEach{band->Text(fmt(band.voltage,1)+"–"+fmt(band.voltage+0.5,1)+" V · "+fmt(band.minAh,2)+"–"+fmt(band.maxAh,2)+" Ah · "+band.count+" 样本",fontSize=12.sp)}
+        }
+    }
+}
+
+@Composable private fun BatteryReportPanel(pack:String?,b:Battery?,live:Boolean,capturedAt:Long?,prefs:RidePreferences){
+    val context=LocalContext.current
+    val advanced by AdvancedStore.state.collectAsState()
+    var report by remember(pack){mutableStateOf<String?>(null)}
+    OutlinedButton(enabled=pack!=null&&b!=null,onClick={
+        val battery=b?:return@OutlinedButton
+        val cells=battery.cells
+        val counters=battery.counters
+        val stamp=if(live)System.currentTimeMillis()else capturedAt
+        val last=pack?.let{advanced[it]}?.reports?.maxByOrNull{it.end}
+        report=buildString{
+            appendLine("MotoDash 电池检测报告")
+            appendLine("电池 "+pack?.takeLast(8)+" · "+(if(live)"实时读取" else "历史快照")+" · "+(stamp?.let{formatBatteryTime(it)}?:"时间未知"))
+            appendLine("SOC "+battery.soc+"% · "+fmt(battery.voltage,2)+" V · "+fmt(battery.current,2)+" A")
+            appendLine("剩余 "+fmt(battery.remaining,3)+" Ah · BMS报告容量 "+fmt(battery.capacity,3)+" Ah · 配置额定 "+fmt(prefs.ratedAh,2)+" Ah")
+            appendLine("单体 "+cells.size+" 串 · 最低 "+(cells.minOrNull()?:"—")+" mV · 最高 "+(cells.maxOrNull()?:"—")+" mV · 压差 "+battery.delta+" mV")
+            appendLine("温度 "+battery.temperatures.joinToString("/")+" °C · MOS "+battery.mos+" °C")
+            appendLine("BMS报告 SOH "+(counters.soh?.let{"$it%"}?:"—")+" · 累计充入 "+fmt(counters.chargeAh,3)+" / 放出 "+fmt(counters.dischargeAh,3)+" Ah")
+            appendLine("观察告警："+BmsFlags.alarms(battery).joinToString("、").ifEmpty{"未观察到"})
+            appendLine(if(last==null)"独立容量检测：暂无报告" else "最近容量检测 "+formatBatteryTime(last.end)+" · "+fmt(last.netAh,3)+" Ah · SOC "+last.startSoc+"→"+last.endSoc+"% · 覆盖 "+fmt(last.coverage*100,1)+"%")
+            appendLine("仅汇总已有观测，非专业检测结论；缺失不补造，SOC/Ah校准不计真实充入，不能据一次快照认定电池健康。")
+        }
+    },modifier=Modifier.fillMaxWidth()){Text("一键生成电池检测报告")}
+    report?.let{value->AlertDialog(onDismissRequest={report=null},title={Text("电池检测报告")},text={Column(Modifier.verticalScroll(rememberScrollState())){Text(value,fontSize=12.sp)}},
+        confirmButton={TextButton({context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,value),"分享电池报告"))}){Text("分享")}},
+        dismissButton={TextButton({report=null}){Text("关闭")}})}
+}

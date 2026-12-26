@@ -21,30 +21,38 @@ class BatteryPagesTest{
     @Test fun eachSingleTouchChangesVisiblePageAndAlarmCanJump(){
         compose.setContent{
             var page by remember{mutableIntStateOf(0)}
-            val scrolls=List(6){rememberScrollState()}
+            var log by remember{mutableIntStateOf(0)}
+            val scrolls=List(5){rememberScrollState()}
             MaterialTheme{
                 BatteryPages(Modifier.fillMaxSize(),"test",page,scrolls,Color.Black,{page=it}){selected->
                     Text("content-$selected")
-                    if(selected==4)TextButton(onClick={page=5}){Text("alarm-to-telemetry")}
+                    if(selected==4){
+                        BatterySectionTabs(listOf("BMS日志","报警历史","采样/事件"),log,"battery-log",Color.Black,{log=it})
+                        Text("log-$log")
+                        if(log==1)TextButton(onClick={log=2}){Text("alarm-to-telemetry")}
+                    }
                 }
             }
         }
         compose.onNodeWithText("content-0").assertIsDisplayed()
-        for(i in listOf(1,2,3,4,5,0,4)){
-            compose.onNodeWithTag("battery-tab-$i").performScrollTo().performTouchInput{click()}
+        for(i in listOf(1,2,3,4,0,4)){
+            compose.onNodeWithTag("battery-tab-$i").performTouchInput{click()}
             compose.onNodeWithTag("battery-tab-$i").assertIsSelected().assertIsDisplayed()
             compose.onNodeWithText("content-$i").assertIsDisplayed()
-            (0..5).filter{it!=i}.forEach{compose.onNodeWithText("content-$it").assertDoesNotExist()}
+            (0..4).filter{it!=i}.forEach{compose.onNodeWithText("content-$it").assertDoesNotExist()}
         }
+        compose.onNodeWithTag("battery-log-1").performTouchInput{click()}
+        compose.onNodeWithText("log-1").assertIsDisplayed()
         compose.onNodeWithText("alarm-to-telemetry").performTouchInput{click()}
-        compose.onNodeWithText("content-5").assertIsDisplayed()
-        compose.onNodeWithTag("battery-tab-5").assertIsSelected().assertIsDisplayed()
+        compose.onNodeWithText("log-2").assertIsDisplayed()
+        compose.onNodeWithTag("battery-tab-4").assertIsSelected().assertIsDisplayed()
+        compose.onNodeWithTag("battery-log-2").assertIsSelected().assertIsDisplayed()
     }
     @Test fun scrollingDoesNotHideTabsOrTransferToAnotherPage(){
         lateinit var scrolls:List<ScrollState>
         compose.setContent{
             var page by remember{mutableIntStateOf(0)}
-            val states=List(6){rememberScrollState()}
+            val states=List(5){rememberScrollState()}
             SideEffect{scrolls=states}
             MaterialTheme{
                 BatteryPages(Modifier.fillMaxSize(),"test",page,states,Color.Black,{page=it}){selected->
@@ -57,10 +65,10 @@ class BatteryPagesTest{
         var saved=0
         compose.runOnIdle{saved=scrolls[0].value;assertTrue(saved>0);assertEquals(0,scrolls[1].value)}
         compose.onNodeWithTag("battery-tab-bar").assertIsDisplayed()
-        compose.onNodeWithTag("battery-tab-1").performScrollTo().performTouchInput{click()}
+        compose.onNodeWithTag("battery-tab-1").performTouchInput{click()}
         compose.onNodeWithText("content-1").assertIsDisplayed()
         compose.runOnIdle{assertEquals(0,scrolls[1].value);assertEquals(saved,scrolls[0].value)}
-        compose.onNodeWithTag("battery-tab-0").performScrollTo().performTouchInput{click()}
+        compose.onNodeWithTag("battery-tab-0").performTouchInput{click()}
         compose.onNodeWithTag("battery-page-0").assertIsDisplayed()
         compose.runOnIdle{assertEquals(saved,scrolls[0].value)}
     }
