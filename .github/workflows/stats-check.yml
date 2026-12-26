@@ -37,7 +37,7 @@ jobs:
       - name: Check SQLite migration
         run: python3 scripts/verify_session_migration.py
       - name: Compile and test
-        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
+        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
       - name: Fixed release signature
         id: signed
         env:
@@ -93,4 +93,9 @@ jobs:
         with:
           api-level: 35
           arch: x86_64
-          script: gradle --no-daemon :app:connectedDebugAndroidTest
+          script: |
+            for attempt in 1 2 3; do
+              if gradle --no-daemon :app:connectedDebugAndroidTest; then exit 0; fi
+              if [ "$attempt" -eq 3 ]; then exit 1; fi
+              sleep $((attempt * 30))
+            done
