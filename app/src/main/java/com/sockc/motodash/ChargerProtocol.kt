@@ -85,7 +85,8 @@ internal class ChargerStatusAssembler {
 
 internal data class ChargerCaptureSession(
     val sessionMs:Long, val uniqueFrames:Int, val crcOk:Int, val rejected:Int,
-    val statusCount:Int, val recent:List<ChargerReading>
+    val statusCount:Int, val recent:List<ChargerReading>,
+    val handshake:ChargerHandshakeEvidence=ChargerHandshakeEvidence()
 )
 internal data class ChargerCaptureResult(val sessions:List<ChargerCaptureSession>,val duplicates:Int,val conflicts:Int,val malformed:Int)
 
@@ -134,17 +135,18 @@ internal object ChargerCaptureImport {
             map[key]=row
         }
         val sessions=map.entries.groupBy{it.key.session}.map{(session,items)->
-            var ok=0;var bad=0;val readings=mutableListOf<ChargerReading>()
+            var ok=0;var bad=0;var evidence=ChargerHandshakeEvidence();val readings=mutableListOf<ChargerReading>()
             items.groupBy{it.key.pid}.values.forEach{frames->
-                val assembly=ChargerStatusAssembler();var last=0;var lastElapsed=-1L
+                val assembly=ChargerStatusAssembler();val audit=ChargerHandshakeEvidenceTracker();var last=0;var lastElapsed=-1L
                 frames.sortedBy{it.key.seq}.forEach{(key,record)->
-                    if(key.seq!=last+1||record.elapsed<lastElapsed)assembly.gap()
+                    if(key.seq!=last+1||record.elapsed<lastElapsed){assembly.gap();audit.gap()}
                     last=key.seq;lastElapsed=record.elapsed
-                    if(record.rx)assembly.accept(record.body,record.wall)?.let{readings.add(it)}
+                    audit.accept(record.rx,record.body)
+                    if(record.rx)assembly.accept(record.body,record.wall)?.let{readings.add(it);audit.status()}
                 }
-                assembly.gap();ok+=assembly.crcOk;bad+=assembly.rejected
+                assembly.gap();ok+=assembly.crcOk;bad+=assembly.rejected;evidence+=audit.evidence
             }
-            ChargerCaptureSession(session,items.size,ok,bad,readings.size,readings.sortedBy{it.wallMs}.takeLast(30))
+            ChargerCaptureSession(session,items.size,ok,bad,readings.size,readings.sortedBy{it.wallMs}.takeLast(30),evidence)
         }.sortedByDescending{it.sessionMs}
         return ChargerCaptureResult(sessions,duplicates,conflict.size,malformed)
     }

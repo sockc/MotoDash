@@ -126,7 +126,7 @@ class ChargerDiagnosticActivity:ComponentActivity(){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 TextButton(onClick=onBack){Text("返回")}
                 Text("充电器诊断",fontSize=22.sp,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
-                Text("RC4",fontSize=12.sp,color=MaterialTheme.colorScheme.primary)
+                Text("RC5",fontSize=12.sp,color=MaterialTheme.colorScheme.primary)
             }
             Text("微信实时只读桥接",fontWeight=FontWeight.SemiBold)
             Text("依赖官方小程序与 BLE Capture 采集模块，非独立蓝牙连接。停止更新后自动标记历史，不写入统计。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -154,6 +154,17 @@ class ChargerDiagnosticActivity:ComponentActivity(){
                     }
                 }
                 result.sessions.find{it.sessionMs==selectedSession}?.let{session->
+                    Card(Modifier.fillMaxWidth()){
+                        Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                            val h=session.handshake
+                            Text("握手证据 · 历史记录",fontWeight=FontWeight.Bold)
+                            Text("首段 136 B：${h.firstCompleted}/${h.starts} 次")
+                            Text("官方客户端响应 100 B：${h.responseCompleted} 次")
+                            Text("后续 1 B 报文（含传输确认）：${h.followupCompleted} 次")
+                            Text("同一连续记录中后续有效状态：${h.statusAfterFollowup} 条")
+                            Text("只确认报文结构和顺序，不代表认证算法已知；不显示、保存或重放不透明载荷。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                     Text("唯一报文 ${session.uniqueFrames} · CRC通过 ${session.crcOk} · 拒绝/不完整 ${session.rejected}",fontSize=12.sp)
                     session.recent.lastOrNull()?.let{ChargerReadingCard(it,"历史快照 · 非实时")}
                         ?:Text("该会话没有通过校验的完整实时状态。")
@@ -188,7 +199,7 @@ class ChargerDiagnosticActivity:ComponentActivity(){
             if(!state.active){
                 Row(verticalAlignment=Alignment.CenterVertically){
                     Checkbox(ackMode,{ackMode=it},enabled=!state.scanning&&!bridgeEnabled)
-                    Text("握手传输确认（RC4，非认证）")
+                    Text("握手传输确认（非认证）")
                 }
                 if(ackMode)Text("先退出微信充电器小程序，确认充电器停止输出充电并保持通电。单次最多30秒，无自动重连，退出前台即停止。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(address,{address=it},label={Text("充电器 MAC（可空，按 MBJ_ 名称扫描）")},singleLine=true,modifier=Modifier.fillMaxWidth(),enabled=!state.scanning)
