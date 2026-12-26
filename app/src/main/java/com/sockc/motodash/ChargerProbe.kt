@@ -19,6 +19,7 @@ import java.util.UUID
 internal class ChargerProbe(private val context:Context){
     companion object{
         val SERVICE:UUID=UUID.fromString("0000ae30-0000-1000-8000-00805f9b34fb")
+        val TX:UUID=UUID.fromString("0000ae01-0000-1000-8000-00805f9b34fb")
         val RX:UUID=UUID.fromString("0000ae02-0000-1000-8000-00805f9b34fb")
         val CCCD:UUID=UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         val permissions:Array<String> get()=if(Build.VERSION.SDK_INT>=31)
@@ -33,6 +34,10 @@ internal class ChargerProbe(private val context:Context){
     private var target:ChargerDevice?=null
     private var log=ChargerDiagnosticLog()
     private var assembler=ChargerStatusAssembler()
+    private var handshake=ChargerHandshakeAck()
+    private var ackMode=false
+    private var ackPending=false
+    private var ackTx:BluetoothGattCharacteristic?=null
     private val retry=ChargerRetryPolicy()
     private var start=SystemClock.elapsedRealtime()
     private var connectedAt:Long?=null
@@ -52,7 +57,7 @@ internal class ChargerProbe(private val context:Context){
         state.value=state.value.copy(lines=log.recent(18))
     }
     private fun phase(message:String){state.value=state.value.copy(phase=message);event(message)}
-    fun report():String=log.report()+ "Summary: notifications="+state.value.notifications+" bytes="+state.value.bytes+" attempts="+state.value.attempt+" last_disconnect="+(state.value.lastDisconnect?:"none")+"\n"
+    fun report():String=log.report()+ "Summary: notifications="+state.value.notifications+" bytes="+state.value.bytes+" attempts="+state.value.attempt+" last_disconnect="+(state.value.lastDisconnect?:"none")+"\nHandshake mode="+state.value.ackMode+" payload_bytes="+state.value.handshakeBytes+" ack_submitted="+state.value.ackSubmitted+" ack_callbacks="+state.value.ackCallbacks+" complete="+state.value.handshakeComplete+"\n"
 
     private fun stopScan(){
         val old=scan;scan=null
@@ -87,18 +92,19 @@ internal class ChargerProbe(private val context:Context){
             handler.postDelayed({if(scan===callback){stopScan();phase("扫描结束，请选择设备")}},15000L)
         }catch(e:Exception){stopScan();phase("扫描异常 "+e.javaClass.simpleName)}
     }
-    fun connect(device:ChargerDevice,withRetry:Boolean){
+    fun connect(device:ChargerDevice,withRetry:Boolean,handshakeAck:Boolean=false){
         if(closed||wanted)return
         stopScan()
         if(!permitted()){phase("需要蓝牙权限");return}
         if(!BluetoothAdapter.checkBluetoothAddress(device.address)){phase("无效 MAC 地址");return}
-        retry.reset();autoRetry=withRetry;target=device;wanted=true;generation++
-        start=now();deadline=start+5*60*1000L;log=ChargerDiagnosticLog()
-        state.value=ChargerProbeState(phase="准备连接",target=device,active=true)
-        event("目标 "+device.name+" "+device.address+"; retry="+autoRetry+"; selected service="+SERVICE)
+        retry.reset();ackMode=handshakeAck;autoRetry=withRetry&&!ackMode;target=device;wanted=true;generation++
+        val limit=if(ackMode)30_000L else 5*60*1000L
+        start=now();deadline=start+limit;log=ChargerDiagnosticLog()
+        state.value=ChargerProbeState(phase="准备连接",target=device,active=true,ackMode=ackMode)
+        event("目标 "+device.name+" "+device.address+"; retry="+autoRetry+"; ack_mode="+ackMode+"; selected service="+SERVICE)
         val gen=generation
-        val end=Runnable{if(gen==generation&&wanted)stop("达到5分钟诊断时限")}
-        endTask=end;handler.postDelayed(end,5*60*1000L)
+        val end=Runnable{if(gen==generation&&wanted)stop("达到诊断时限")}
+        endTask=end;handler.postDelayed(end,limit)
         begin()
     }
     private fun clearTimeout(){timeout?.let{handler.removeCallbacks(it)};timeout=null}
@@ -121,6 +127,7 @@ internal class ChargerProbe(private val context:Context){
         if(a==null||!runCatching{a.isEnabled}.getOrDefault(false)){stop("蓝牙已关闭");return}
         connectedAt=null;subscribedAt=null
         assembler=ChargerStatusAssembler()
+        handshake=ChargerHandshakeAck();ackPending=false;ackTx=null
         state.value=state.value.copy(attempt=state.value.attempt+1,reading=null,crcOk=0,rejectedFrames=0)
         phase("连接尝试 "+state.value.attempt)
         val callback=object:BluetoothGattCallback(){
@@ -146,11 +153,18 @@ internal class ChargerProbe(private val context:Context){
                 if(rx==null||desc==null||(rx.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY)==0){
                     stop("不匹配 AE30/AE02 通知协议；未发送任何业务指令");return@post
                 }
+                if(ackMode){
+                    val tx=svc?.getCharacteristic(TX)
+                    if(tx==null||(tx.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE)==0){
+                        stop("不匹配 AE01 传输确认特征；未写入");return@post
+                    }
+                    ackTx=tx
+                }
                 event("verified service="+SERVICE+" characteristic="+RX+" cccd="+CCCD)
                 if(!runCatching{g.setCharacteristicNotification(rx,true)}.getOrDefault(false)){
                     lost(g,"本地通知注册失败");return@post
                 }
-                // Sole remote write: standardized CCCD subscription, never application data.
+                // Standard CCCD; explicit ACK mode additionally allows two fixed transport confirmations.
                 val ok=runCatching{
                     if(Build.VERSION.SDK_INT>=33)g.writeDescriptor(desc,BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)==0
                     else {desc.value=BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE;g.writeDescriptor(desc)}
@@ -161,8 +175,19 @@ internal class ChargerProbe(private val context:Context){
             override fun onDescriptorWrite(g:BluetoothGatt,descriptor:BluetoothGattDescriptor,status:Int){handler.post{
                 if(gatt!==g||!wanted||descriptor.uuid!=CCCD||descriptor.characteristic.uuid!=RX||descriptor.characteristic.service.uuid!=SERVICE)return@post
                 event("CCCD write status="+status)
-                if(status==BluetoothGatt.GATT_SUCCESS){clearTimeout();subscribedAt=now();phase("AE02 已订阅，等待原始数据")}
+                if(status==BluetoothGatt.GATT_SUCCESS){clearTimeout();subscribedAt=now();phase("AE02 已订阅，等待原始数据");if(ackMode)armTimeout(g,"握手首包",10000L)}
                 else lost(g,"CCCD status="+status)
+            }}
+            override fun onCharacteristicWrite(g:BluetoothGatt,c:BluetoothGattCharacteristic,status:Int){handler.post{
+                if(gatt!==g||!wanted||!ackMode||!ackPending||c.uuid!=TX||c.service.uuid!=SERVICE)return@post
+                ackPending=false
+                if(status!=BluetoothGatt.GATT_SUCCESS){stop("传输确认写入回调失败 status="+status);return@post}
+                state.value=state.value.copy(ackCallbacks=state.value.ackCallbacks+1)
+                event("ACK transport write callback success")
+                if(handshake.state==ChargerHandshakeAck.State.COMPLETE){
+                    clearTimeout()
+                    stop("握手首段接收完整；尚未完成独立认证")
+                }
             }}
             @Deprecated("Legacy Android callback")
             override fun onCharacteristicChanged(g:BluetoothGatt,c:BluetoothGattCharacteristic){
@@ -180,10 +205,42 @@ internal class ChargerProbe(private val context:Context){
     private fun received(g:BluetoothGatt,c:BluetoothGattCharacteristic,bytes:ByteArray){
         handler.post{
             if(gatt!==g||!wanted||c.uuid!=RX||c.service.uuid!=SERVICE)return@post
+            if(ackMode){receiveHandshake(g,bytes);return@post}
             val hex=ChargerDiagnosticLog.hex(bytes)
             val reading=assembler.accept(bytes,System.currentTimeMillis())
             state.value=state.value.copy(reading=reading?:state.value.reading,crcOk=assembler.crcOk,rejectedFrames=assembler.rejected,notifications=state.value.notifications+1,bytes=state.value.bytes+bytes.size,lastHex=hex,phase="收到 AE02 通知")
             event("RX AE02 len="+bytes.size+" "+hex)
+        }
+    }
+    private fun receiveHandshake(g:BluetoothGatt,bytes:ByteArray){
+        // No opaque handshake data in logs, exported report or UI in this mode.
+        val action=handshake.accept(bytes)
+        state.value=state.value.copy(notifications=state.value.notifications+1,bytes=state.value.bytes+bytes.size,
+            handshakeBytes=handshake.payloadBytes,handshakeComplete=handshake.state==ChargerHandshakeAck.State.COMPLETE,
+            lastHex="握手载荷已隐藏 · "+action.name)
+        event("handshake RX len="+bytes.size+" result="+action.name+" payload_bytes="+handshake.payloadBytes)
+        when(action){
+            ChargerHandshakeAck.Action.REJECT->stop("收到非预期握手分包；停止，不再写入")
+            ChargerHandshakeAck.Action.FRAGMENT->phase("接收握手首段 "+handshake.payloadBytes+"/136 字节")
+            ChargerHandshakeAck.Action.HEADER_ACK,ChargerHandshakeAck.Action.END_ACK->{
+                val limit=if(action==ChargerHandshakeAck.Action.HEADER_ACK)0 else 1
+                val tx=ackTx
+                if(tx==null||ackPending||state.value.ackSubmitted!=limit||subscribedAt==null){
+                    stop("传输确认条件不满足；停止");return
+                }
+                // The only non-CCCD write in this explicit mode is fixed 0x06.
+                val ack=byteArrayOf(0x06)
+                ackPending=true
+                val ok=runCatching{
+                    if(Build.VERSION.SDK_INT>=33)g.writeCharacteristic(tx,ack,BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)==0
+                    else{tx.writeType=BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE;tx.value=ack;g.writeCharacteristic(tx)}
+                }.getOrDefault(false)
+                if(!ok){ackPending=false;stop("传输确认提交失败");return}
+                state.value=state.value.copy(ackSubmitted=state.value.ackSubmitted+1)
+                event("ACK transport submitted "+state.value.ackSubmitted)
+                phase(if(limit==0)"已提交首包确认，等待分包" else "首段收齐，等待结束确认回调")
+                armTimeout(g,if(limit==0)"握手分包" else "结束确认回调",if(limit==0)8000L else 2000L)
+            }
         }
     }
     private fun lost(g:BluetoothGatt?,reason:String){
@@ -200,7 +257,7 @@ internal class ChargerProbe(private val context:Context){
         retryTask=r;handler.postDelayed(r,delay)
     }
     fun stop(reason:String="用户结束诊断"){
-        wanted=false;generation++
+        wanted=false;generation++;ackPending=false;ackTx=null
         stopScan();clearTimeout()
         retryTask?.let{handler.removeCallbacks(it)};retryTask=null
         endTask?.let{handler.removeCallbacks(it)};endTask=null

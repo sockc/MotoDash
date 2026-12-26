@@ -48,7 +48,7 @@ class ChargerDiagnosticActivity:ComponentActivity(){
     }
     // A brief app switch is intentional for observing the official client. Five-minute
     // diagnostic deadline still applies. No new foreground service or wake lock.
-    override fun onStop(){bridgeEnabled=false;rootReader.cancel();super.onStop()}
+    override fun onStop(){bridgeEnabled=false;rootReader.cancel();if(::probe.isInitialized&&probe.state.value.ackMode&&probe.state.value.active)probe.stop("握手测试离开前台，已停止");super.onStop()}
     override fun onDestroy(){rootReader.cancel();if(::probe.isInitialized)probe.close();super.onDestroy()}
 }
 
@@ -58,6 +58,7 @@ class ChargerDiagnosticActivity:ComponentActivity(){
     val scope=rememberCoroutineScope()
     var address by rememberSaveable{mutableStateOf("")}
     var retry by rememberSaveable{mutableStateOf(true)}
+    var ackMode by remember{mutableStateOf(false)}
     var pending by remember{mutableStateOf<String?>(null)}
     var imported by remember{mutableStateOf<ChargerCaptureResult?>(null)}
     var selectedSession by remember{mutableStateOf<Long?>(null)}
@@ -125,7 +126,7 @@ class ChargerDiagnosticActivity:ComponentActivity(){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 TextButton(onClick=onBack){Text("返回")}
                 Text("充电器诊断",fontSize=22.sp,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
-                Text("RC3",fontSize=12.sp,color=MaterialTheme.colorScheme.primary)
+                Text("RC4",fontSize=12.sp,color=MaterialTheme.colorScheme.primary)
             }
             Text("微信实时只读桥接",fontWeight=FontWeight.SemiBold)
             Text("依赖官方小程序与 BLE Capture 采集模块，非独立蓝牙连接。停止更新后自动标记历史，不写入统计。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -166,8 +167,8 @@ class ChargerDiagnosticActivity:ComponentActivity(){
                 TextButton(onClick={imported=null;selectedSession=null}){Text("清除导入结果")}
             }
             HorizontalDivider()
-            Text("只读连接诊断 · AE30 / AE02",fontWeight=FontWeight.SemiBold)
-            Text("仅启用标准通知订阅；不发送 AE01 或 AE10 业务指令，不修改充电参数。请停车操作。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("独立连接诊断 · AE30 / AE02",fontWeight=FontWeight.SemiBold)
+            Text("默认仅订阅通知。可显式选择握手传输确认测试，最多发送两次固定 ACK，不发送业务指令、认证数据或充电参数。请停车、停止充电后测试。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             Card(Modifier.fillMaxWidth()){
                 Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
                     Text(state.phase,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.primary)
@@ -177,33 +178,42 @@ class ChargerDiagnosticActivity:ComponentActivity(){
                         Column(Modifier.weight(1f)){Text(state.bytes.toString(),fontSize=24.sp);Text("接收字节",fontSize=11.sp)}
                         Column(Modifier.weight(1f)){Text(state.attempt.toString(),fontSize=24.sp);Text("连接尝试",fontSize=11.sp)}
                     }
+                    if(state.ackMode){
+                        Text("握手首段 ${state.handshakeBytes}/136 B · ACK 提交 ${state.ackSubmitted}/2 · 回调 ${state.ackCallbacks}",fontSize=13.sp)
+                        Text(if(state.handshakeComplete)"首段接收完整 · 独立认证尚未完成" else "首段尚未完整",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     state.lastDisconnect?.let{Text(it,fontSize=12.sp,color=MaterialTheme.colorScheme.error)}
                 }
             }
             if(!state.active){
+                Row(verticalAlignment=Alignment.CenterVertically){
+                    Checkbox(ackMode,{ackMode=it},enabled=!state.scanning&&!bridgeEnabled)
+                    Text("握手传输确认（RC4，非认证）")
+                }
+                if(ackMode)Text("先退出微信充电器小程序，确认充电器停止输出充电并保持通电。单次最多30秒，无自动重连，退出前台即停止。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(address,{address=it},label={Text("充电器 MAC（可空，按 MBJ_ 名称扫描）")},singleLine=true,modifier=Modifier.fillMaxWidth(),enabled=!state.scanning)
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
                     Button(onClick={withPermission{probe.scan(address)}},enabled=!state.scanning&&!bridgeEnabled,modifier=Modifier.weight(1f)){Text(if(state.scanning)"扫描中" else "扫描充电器")}
-                    OutlinedButton(onClick={withPermission{probe.connect(ChargerDevice("指定充电器",mac,null),retry)}},enabled=direct&&!state.scanning&&!bridgeEnabled,modifier=Modifier.weight(1f)){Text("按 MAC 连接")}
+                    OutlinedButton(onClick={withPermission{probe.connect(ChargerDevice("指定充电器",mac,null),retry,ackMode)}},enabled=direct&&!state.scanning&&!bridgeEnabled,modifier=Modifier.weight(1f)){Text(if(ackMode)"按 MAC 测试握手" else "按 MAC 连接")}
                 }
                 state.devices.forEach{device->
                     Card(Modifier.fillMaxWidth()){
                         Row(Modifier.padding(10.dp),verticalAlignment=Alignment.CenterVertically){
                             Column(Modifier.weight(1f)){Text(device.name,fontWeight=FontWeight.Bold);Text(device.address+" · "+(device.rssi?:"—")+" dBm",fontSize=12.sp)}
-                            TextButton(onClick={withPermission{probe.connect(device,retry)}},enabled=!bridgeEnabled){Text("连接")}
+                            TextButton(onClick={withPermission{probe.connect(device,retry,ackMode)}},enabled=!bridgeEnabled){Text(if(ackMode)"测试握手" else "连接")}
                         }
                     }
                 }
-                Row(verticalAlignment=Alignment.CenterVertically){Checkbox(retry,{retry=it});Text("断开后最多重连 3 次")}
+                Row(verticalAlignment=Alignment.CenterVertically){Checkbox(retry&&!ackMode,{retry=it},enabled=!ackMode);Text("断开后最多重连 3 次")}
                 if(state.scanning)OutlinedButton(onClick={probe.stop("用户停止扫描")}){Text("停止扫描")}
             }else{
                 Button(onClick={probe.stop()},modifier=Modifier.fillMaxWidth()){Text("停止诊断")}
-                Text("单次最多5分钟；可短暂切换微信观察。退出本页结束诊断。系统在后台可能暂停连接。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(if(state.ackMode)"握手测试最多30秒；退出前台立即结束。" else "单次最多5分钟；可短暂切换微信观察。退出本页结束诊断。系统在后台可能暂停连接。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
             state.reading?.let{ChargerReadingCard(it,"最近收到 · 不保证实时")}
             Text("本次连接完整CRC通过 ${state.crcOk} · 拒绝 ${state.rejectedFrames}",fontSize=12.sp)
             Text("独立握手尚未实现；没有有效状态时不显示估算值。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("最后一帧 · 原始十六进制",fontWeight=FontWeight.Bold)
+            Text(if(state.ackMode)"最后一帧 · 握手诊断摘要" else "最后一帧 · 原始十六进制",fontWeight=FontWeight.Bold)
             Text(state.lastHex.ifBlank{"尚未收到数据"},fontFamily=FontFamily.Monospace,fontSize=13.sp)
             OutlinedButton(onClick={pending=probe.report();export.launch("MotoDash-charger-"+System.currentTimeMillis()+".txt")},enabled=pending==null&&state.lines.isNotEmpty(),modifier=Modifier.fillMaxWidth()){Text("导出诊断报告")}
             Text("最近事件",fontWeight=FontWeight.Bold)
