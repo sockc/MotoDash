@@ -1,0 +1,72 @@
+name: BLE capture tool
+on:
+  push:
+    branches: [dev/ble-capture-v0.1.0]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Ensure SDK
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          sdkmanager=$(find "$ANDROID_HOME/cmdline-tools" -path "*/bin/sdkmanager" -type f | sort -V | tail -1)
+          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
+            "$sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          fi
+      - name: Compile and test
+        run: bash capture-tool/build.sh
+      - name: Sign independent diagnostic APK
+        env:
+          KEY_B64: ${{ secrets.MOTODASH_KEYSTORE_B64 }}
+          MOTODASH_KEYSTORE_PASSWORD: ${{ secrets.MOTODASH_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key="$RUNNER_TEMP/capture-key.p12"
+          trap 'rm -f "$key"' EXIT
+          test -n "$KEY_B64"
+          test -n "$MOTODASH_KEYSTORE_PASSWORD"
+          printf '%s' "$KEY_B64" | base64 --decode > "$key"
+          unset KEY_B64
+          mkdir -p dist
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          "$bt/apksigner" sign --ks "$key" --ks-key-alias motodash --ks-pass env:MOTODASH_KEYSTORE_PASSWORD --key-pass env:MOTODASH_KEYSTORE_PASSWORD --out dist/MotoDash-BLE-Capture-v0.1.0.apk capture-tool/out/aligned.apk
+          "$bt/apksigner" verify --print-certs dist/MotoDash-BLE-Capture-v0.1.0.apk > dist/signature.txt
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33' dist/signature.txt
+          (cd dist && sha256sum MotoDash-BLE-Capture-v0.1.0.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ble-capture-v0.1.0
+          path: dist/
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ble-capture-v0.1.0
+          path: dist
+      - name: Verify and publish prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum --check SHA256SUMS)
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33' dist/signature.txt
+          if gh release view ble-capture-v0.1.0 --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "Release already exists; not overwriting"; exit 0
+          fi
+          gh release create ble-capture-v0.1.0 dist/MotoDash-BLE-Capture-v0.1.0.apk dist/SHA256SUMS dist/signature.txt --repo "$GH_REPO" --target "$GITHUB_SHA" --prerelease --latest=false --title "MotoDash BLE Capture V0.1.0" --notes "独立 LSPosed 临时诊断模块，微信作用域及用户输入 MAC，10分钟限时，AE30 AE01/AE02 只观察。固定签名。需要实机验证 LSPosed 共享配置及回调兼容性；不替换 MotoDash。"

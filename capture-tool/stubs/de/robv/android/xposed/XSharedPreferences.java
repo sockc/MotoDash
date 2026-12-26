@@ -1,0 +1,1 @@
+package de.robv.android.xposed; public class XSharedPreferences { public XSharedPreferences(String p,String f){throw new AssertionError();} public void reload(){throw new AssertionError();} public String getString(String k,String d){throw new AssertionError();} public long getLong(String k,long d){throw new AssertionError();} }
