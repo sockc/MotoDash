@@ -13,7 +13,6 @@ android {
         release {
             if (System.getenv('MOTODASH_KEYSTORE')) {
                 storeFile file(System.getenv('MOTODASH_KEYSTORE'))
-                storeType 'PKCS12'
                 storePassword System.getenv('MOTODASH_KEYSTORE_PASSWORD')
                 keyAlias 'motodash'
                 keyPassword System.getenv('MOTODASH_KEYSTORE_PASSWORD')
