@@ -1,0 +1,40 @@
+name: MotoDash BLE V0.5 probe
+on:
+  push:
+    branches: [diagnostics/niu-ble-v0.5.0]
+    paths: ['tools/niu-ble-probe/**', '.github/workflows/niu-ble-probe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Verify decoder
+        run: |
+          cd tools/niu-ble-probe
+          mkdir -p "$RUNNER_TEMP/probe-test"
+          javac -d "$RUNNER_TEMP/probe-test" app/src/main/java/com/sockc/motodash/bleprobe/ProbeStats.java tests/ProbeStatsTest.java
+          java -cp "$RUNNER_TEMP/probe-test" com.sockc.motodash.bleprobe.ProbeStatsTest
+      - name: Compile isolated APK
+        run: |
+          set -euo pipefail
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          gradle --no-daemon -p tools/niu-ble-probe :app:lintDebug :app:assembleDebug
+          mkdir -p dist
+          cp tools/niu-ble-probe/app/build/outputs/apk/debug/app-debug.apk dist/MotoDash-BLE-Probe-V0.5.0.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs dist/*.apk > dist/signature.txt
+          (cd dist && sha256sum *.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MotoDash-BLE-Probe-V0.5.0
+          path: dist/
+          if-no-files-found: error
