@@ -2205,7 +2205,7 @@ private fun chargeDuration(sec:Double):String{
     trend.forEach{(date,v)->Row(verticalAlignment=Alignment.CenterVertically){
         Text(date.toString(),Modifier.width(80.dp),fontSize=10.sp)
         Box(Modifier.weight(1f).height(7.dp).background(panel)){if(v!=null)Box(Modifier.fillMaxWidth((v/max).toFloat().coerceIn(0f,1f)).fillMaxHeight().background(mint))}
-        Text(fmt(v,2)+" "+units[metricIndex],fontSize=11.sp)
+        Text(fmt(v,2)+" "+units[metric],fontSize=11.sp)
     }}
 }
 @Composable private fun ChargeLedgerSummary(rows:List<SessionRecord>,bills:Map<String,ChargeBill>,cycles:List<ChargeCycle>){
