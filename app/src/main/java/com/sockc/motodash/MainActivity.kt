@@ -738,7 +738,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                                 2->BatteryHealthPanel(b,pack)
                                 3->{Rc4RangePanel(d,prefs);CapacityPanel(b,pack,sessions,d.session,prefs)}
                                 4->AlarmHistoryPanel(pack,b){telemetryTarget=it;batteryTab=5}
-                                5->BatteryTelemetryPanel(pack,telemetryTarget)
+                                5->BatteryTelemetryPanel(pack,telemetryTarget){telemetryTarget=null}
                             }
                         }
                     }
@@ -1043,7 +1043,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     }
 }
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun BatteryTelemetryPanel(pack:String?,target:Long?=null){
+@Composable private fun BatteryTelemetryPanel(pack:String?,target:Long?=null,onTargetHandled:()->Unit={}){
     val context=LocalContext.current
     if(pack==null){Text("请选择电池",color=muted);return}
     val today=java.time.LocalDate.now().toString()
@@ -1066,7 +1066,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         4->HistoryWindow.dates(customStart,customEnd)
         else->focus?.let{HistoryWindow(it-1800000,it+1800000)}
     }
-    LaunchedEffect(target){if(target!=null){focus=target;period=5;page=0;selected=target}}
+    LaunchedEffect(target){if(target!=null){focus=target;period=5;page=0;selected=target;onTargetHandled()}}
     var zoomStart by remember(range){mutableFloatStateOf(0f)}
     var zoomEnd by remember(range){mutableFloatStateOf(1f)}
     val window=range?.let{r->HistoryWindow(r.from+((r.to-r.from)*zoomStart).toLong(),r.from+((r.to-r.from)*zoomEnd).toLong())}
@@ -1079,7 +1079,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     LaunchedEffect(pack,range,first,second,anchor){
         if(range!=null){val result=withContext(Dispatchers.IO){runCatching{BmsArchiveStore.traces(context,pack,range,metrics)}};trace=result.getOrNull();if(result.isFailure)error=true}
     }
-    Tabs(listOf("10分钟","1小时","24小时","7天","自定义","事件附近"),period){period=it;page=0;selected=null;anchor=System.currentTimeMillis();if(it==5)focus=target?:anchor}
+    Tabs(listOf("10分钟","1小时","24小时","7天","自定义","事件附近"),period){period=it;page=0;selected=null;anchor=System.currentTimeMillis();if(it==5)focus=focus?:anchor}
     if(period==4)Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
         DateField("开始",customStart,Modifier.weight(1f)){customStart=it;page=0}
         DateField("结束",customEnd,Modifier.weight(1f)){customEnd=it;page=0}
@@ -1270,10 +1270,10 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         var kind by rememberSaveable{mutableIntStateOf(0)}
         Text("电芯 #$cell · 匹配区间历史",fontWeight=FontWeight.Bold)
         Tabs(listOf("电压","相对均值","低压出现"),kind){kind=it}
-        val dots=matching.mapIndexed{i,row->HistoryDot(row.at,when(kind){1->row.cells[cell-1]-row.cells.average();2->if(row.delta>=5&&row.cells[cell-1]==row.cells.minOrNull())1.0 else 0.0;else->row.cells[cell-1]/1000.0},i>0&&row.at-matching[i-1].at>120000L)}
+        val dots=remember(matching,kind,cell){matching.mapIndexed{i,row->HistoryDot(row.at,when(kind){1->row.cells[cell-1]-row.cells.average();2->if(row.delta>=5&&row.cells[cell-1]==row.cells.minOrNull())1.0 else 0.0;else->row.cells[cell-1]/1000.0},i>0&&row.at-matching[i-1].at>120000L)}}
         HistoryChart("电芯 #$cell",if(kind==0)"V" else if(kind==1)"mV" else "次",if(kind==0)3 else if(kind==1)1 else 0,HistoryTrace(dots,dots.size,0),window,selected,{selected=it})
         Text("平均电压分布（相同SOC、低电流）",fontSize=12.sp,fontWeight=FontWeight.SemiBold)
-        val average=analysis.ranks.sortedBy{it.index}.map{IndexedValue(it.index-1,(matching.map{row->row.cells[it.index-1]}.average()).toInt())}
+        val average=remember(analysis,matching){analysis.ranks.sortedBy{it.index}.map{IndexedValue(it.index-1,kotlin.math.round(matching.map{row->row.cells[it.index-1]}.average()).toInt())}}
         CellVoltageChart(average,cell-1){cell=it+1}
     }
     UiHelp("只有整组压差 ≥5 mV 才计最高/最低出现次数；每日不少于5个样本。历史分组只使用同SOC及低电流真实样本，不根据排名判断电芯损坏。","分析口径")
@@ -1287,20 +1287,38 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     history.error?.let{Text(it,color=amber,fontSize=12.sp)}
     val summary=remember(history.rows,pack,active?.id){CapacityAnalysis.summarize(history.rows,pack,active?.id)}
     val range=remember(history.rows,pack,active?.id,b?.remaining,p){CapacityAnalysis.range(history.rows,pack,active?.id,b?.remaining,p)}
+    val context=LocalContext.current
+    val candidates=remember(history.rows,summary){history.rows.filter{r->summary.samples.any{it.id==r.id}}}
+    var anomalies by remember(pack,candidates){mutableStateOf<Set<String>?>(null)}
+    var evidenceFailed by remember(pack,candidates){mutableStateOf(false)}
+    LaunchedEffect(pack,candidates){
+        val result=withContext(Dispatchers.IO){runCatching{BmsArchiveStore.capacityAnomalies(context,pack,candidates)}}
+        anomalies=result.getOrNull();evidenceFailed=result.isFailure
+    }
+    val credible=summary.samples.filter{anomalies!=null&&it.id !in anomalies.orEmpty()}
+    val trustedMedian=if(credible.size>=3)CapacityAnalysis.median(credible.map{it.estimatedAh}) else null
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
         Metric("配置额定容量",fmt(p.ratedAh)+" Ah",Modifier.weight(1f))
         Metric("BMS 报告容量",fmt(b?.capacity)+" Ah",Modifier.weight(1f))
     }
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
         Metric("BMS 剩余容量",fmt(b?.remaining)+" Ah",Modifier.weight(1f))
-        Metric("SOC 充入外推",fmt(summary.medianAh)+" Ah",Modifier.weight(1f))
+        Metric("SOC 充入外推",fmt(trustedMedian)+" Ah",Modifier.weight(1f))
     }
     Text("最近合格充电段 "+summary.samples.size+"/10 · 至少 3 段显示中位估计",fontSize=12.sp,color=muted)
-    if(summary.medianAh!=null)Text("样本范围 "+fmt(summary.minAh)+"–"+fmt(summary.maxAh)+" Ah",fontSize=13.sp)
+    if(trustedMedian!=null)Text("未观察到跳变的样本范围 "+fmt(credible.minOf{it.estimatedAh})+"–"+fmt(credible.maxOf{it.estimatedAh})+" Ah",fontSize=13.sp)
+    if(evidenceFailed)Text("跳变证据读取失败，暂不显示合成估计",color=amber,fontSize=12.sp) else if(anomalies==null&&summary.samples.isNotEmpty())Text("正在核对跳变证据…",fontSize=12.sp,color=muted)
     UiHelp("仅用 SOC 上升 ≥30 个百分点、连续记录 ≥15 分钟、无明显放电的已留存充电段。按充入 Ah / SOC 增量外推，不能作为独立实测容量、SOH 或衰减结论。","容量外推规则")
     val df=remember{java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(java.time.ZoneId.systemDefault())}
+    if(summary.samples.isNotEmpty()){
+        val ordered=summary.samples.sortedBy{it.end}
+        val dots=ordered.map{HistoryDot(it.end,it.estimatedAh,true)}
+        var picked by rememberSaveable(pack){mutableStateOf<Long?>(null)}
+        HistoryChart("SOC外推样本趋势","Ah",2,HistoryTrace(dots,dots.size,0),HistoryWindow(ordered.first().end,ordered.last().end.coerceAtLeast(ordered.first().end+1)),picked,{picked=it})
+    }
     summary.samples.forEach{r->
-        Text(df.format(java.time.Instant.ofEpochMilli(r.end))+" · "+r.startSoc+"%→"+r.endSoc+"% · 充入 "+fmt(r.chargedAh)+" Ah · 外推 "+fmt(r.estimatedAh)+" Ah",fontSize=12.sp)
+        val warning=anomalies?.contains(r.id)==true
+        Text(df.format(java.time.Instant.ofEpochMilli(r.end))+" · "+r.startSoc+"%→"+r.endSoc+"% · 充入 "+fmt(r.chargedAh)+" Ah · 外推 "+fmt(r.estimatedAh)+" Ah"+if(warning)" · 跳变证据 / 可信度不足" else "",fontSize=12.sp,color=if(warning)amber else ink)
     }
     HorizontalDivider()
     Text("续航情景 · 历史电耗",fontWeight=FontWeight.Bold)
@@ -1350,7 +1368,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
         Metric("当前告警",observed?.count{it.startsWith("告警·")}?.toString()?:"未知",Modifier.weight(1f))
         Metric("当前保护",observed?.count{it.startsWith("保护·")}?.toString()?:"未知",Modifier.weight(1f))
-        Metric("今日确认触发",todayTriggers?.toString()?:"—",Modifier.weight(1f))
+        Metric("今日BMS触发",todayTriggers?.toString()?:"—",Modifier.weight(1f))
     }
     if(b==null)Text("BMS 离线 · 当前告警/保护未知",color=amber,fontSize=12.sp)
     observed?.takeIf{it.isNotEmpty()}?.let{Text(it.joinToString(" · "),color=amber,fontSize=12.sp)}
@@ -1381,7 +1399,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     if(events==null){Text("读取历史…",color=muted);return}
     val groups=remember(events,filter){BatteryHistoryEvents.groups(events.orEmpty().filter{filter==0||categories[filter]==BatteryHistoryEvents.type(it.event)})}
     val custom=remember(state.events,pack,window,filter){if(filter==0||filter==3)state.events.filter{it.pack==pack&&it.at in window.from..window.to} else emptyList()}
-    val items=(groups.map{it.first().at to (it to null)}+custom.map{it.at to (emptyList<BatteryLogPoint>() to it)}).sortedByDescending{it.first}
+    val items=remember(groups,custom){(groups.map{it.first().at to (it to null)}+custom.map{it.at to (emptyList<BatteryLogPoint>() to it)}).sortedByDescending{it.first}}
     val pages=((items.size+19)/20).coerceAtLeast(1);val current=page.coerceIn(0,pages-1)
     Text("${items.size} 组事件 · 首次观察不计新触发",fontSize=12.sp,color=muted)
     if(items.isEmpty())Text("暂无匹配报警记录",color=muted)

@@ -1,9 +1,7 @@
 package com.sockc.motodash
 
-import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
-import kotlin.math.abs
 
 data class HistoryWindow(val from:Long,val to:Long){
     init{require(from<=to)}
@@ -35,9 +33,9 @@ class BatteryTraceBuilder(private val window:HistoryWindow,private val metrics:L
     private val width=((window.to-window.from)/buckets.coerceAtLeast(1)+1).coerceAtLeast(1)
     private class State{
         var first:HistoryDot?=null;var last:HistoryDot?=null;var min:HistoryDot?=null;var max:HistoryDot?=null
-        var previousAt:Long?=null;var bucket:Long?=null;var count=0;var gaps=0;var missing=false
+        var previousAt:Long?=null;var bucket:Long?=null;var count=0;var gaps=0;var missing=false;var gapAt:Long?=null
         val out=mutableListOf<HistoryDot>()
-        fun flush(){listOfNotNull(first,min,max,last).distinctBy{it.at}.sortedBy{it.at}.forEach{out+=it};first=null;last=null;min=null;max=null;bucket=null}
+        fun flush(){listOfNotNull(first,min,max,last).distinctBy{it.at}.sortedBy{it.at}.forEach{dot->out+=if(gapAt?.let{dot.at>=it}==true)dot.copy(breakBefore=true) else dot};first=null;last=null;min=null;max=null;bucket=null;gapAt=null}
     }
     private val states=metrics.map{State()}
     private var lastAt:Long?=null
@@ -52,8 +50,8 @@ class BatteryTraceBuilder(private val window:HistoryWindow,private val metrics:L
             if(value==null){s.missing=true;return@forEachIndexed}
             val gap=s.previousAt?.let{p.at-it>45000L||s.missing||p.event=="连接/恢复"}==true||previous?.let{p.at-it>45000L}==true
             val bucket=(p.at-window.from)/width
-            if(s.bucket!=bucket||gap)s.flush()
-            if(gap)s.gaps++
+            if(s.bucket!=bucket)s.flush()
+            if(gap){s.gaps++;if(s.gapAt==null)s.gapAt=p.at}
             val dot=HistoryDot(p.at,value,gap)
             s.bucket=bucket;s.count++;s.previousAt=p.at;s.missing=false
             if(s.first==null)s.first=dot

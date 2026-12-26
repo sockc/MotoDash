@@ -94,6 +94,10 @@ object BmsArchiveStore{
             writer.appendLine(listOf(java.time.Instant.ofEpochMilli(r.at),r.at,r.voltage,r.current,r.power,r.soc,r.remaining,r.delta,r.temp,r.mos,r.speed,r.source,r.event,r.cells,r.cumIn,r.cumOut,r.ahChange,r.integratedAh).joinToString(","){csvCell(it)})
         }
     }
+    fun capacityAnomalies(context:Context,pack:String,records:List<SessionRecord>):Set<String>{
+        val d=db(context).readableDatabase
+        return records.filter{r->r.pack==pack&&d.rawQuery("SELECT 1 FROM telemetry WHERE pack=? AND at BETWEEN ? AND ? AND (event LIKE 'SOC%' OR event LIKE 'Ah%') LIMIT 1",arrayOf(pack,r.start.toString(),r.end.toString())).use{it.moveToFirst()}}.map{it.id}.toSet()
+    }
     fun chargeCounterCheck(context:Context,r:SessionRecord):Double?{
         val d=db(context).readableDatabase
         fun nearest(at:Long):Pair<Double,Long>?=d.rawQuery("SELECT cum_in,at FROM telemetry WHERE pack=? AND cum_in IS NOT NULL AND at BETWEEN ? AND ? ORDER BY ABS(at-?) LIMIT 1",arrayOf(r.pack,(at-5000).toString(),(at+5000).toString(),at.toString())).use{c->if(c.moveToFirst())c.getDouble(0) to c.getLong(1) else null}

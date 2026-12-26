@@ -43,4 +43,12 @@ class BatteryHistoryPresentationTest {
         assertNull(BatteryHistoryMetric.SPEED.value(p(1000,80.0)))
         assertEquals("\"a,\"\"b\"",csvCell("a,\"b"))
     }
+    @Test fun thinnedLongRangeIsBoundedEvenWithManyMissingSpeedIntervals(){
+        val builder=BatteryTraceBuilder(HistoryWindow(0,10000000),listOf(BatteryHistoryMetric.SPEED),10)
+        for(i in 0..9999)builder.accept(p(i*1000L,80.0,speed=if(i%2==0)20.0 else null))
+        val r=builder.result().traces.single()
+        assertEquals(5000,r.samples)
+        assertTrue(r.dots.size<=40)
+        assertTrue(r.dots.drop(1).all{it.breakBefore})
+    }
 }
