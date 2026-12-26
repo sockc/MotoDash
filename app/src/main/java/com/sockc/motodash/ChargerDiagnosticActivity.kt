@@ -54,6 +54,21 @@ class ChargerDiagnosticActivity:ComponentActivity(){
     var address by rememberSaveable{mutableStateOf("")}
     var retry by rememberSaveable{mutableStateOf(true)}
     var pending by remember{mutableStateOf<String?>(null)}
+    var imported by remember{mutableStateOf<ChargerCaptureResult?>(null)}
+    var selectedSession by remember{mutableStateOf<Long?>(null)}
+    var importing by remember{mutableStateOf(false)}
+    var importError by remember{mutableStateOf<String?>(null)}
+    val importCapture=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null)scope.launch{
+            importing=true;importError=null;imported=null;selectedSession=null
+            val result=withContext(Dispatchers.IO){
+                runCatching{context.contentResolver.openInputStream(uri)?.use{ChargerCaptureImport.read(it)}?:error("无法打开文件")}
+            }
+            result.onSuccess{value->imported=value;selectedSession=value.sessions.firstOrNull()?.sessionMs}
+                .onFailure{importError=if(it is IllegalArgumentException)it.message?:"文件格式错误" else "读取失败"}
+            importing=false
+        }
+    }
     val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()){
         if(!probe.permitted())Toast.makeText(context,"需要蓝牙权限才能诊断",Toast.LENGTH_SHORT).show()
     }
@@ -72,9 +87,35 @@ class ChargerDiagnosticActivity:ComponentActivity(){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 TextButton(onClick=onBack){Text("返回")}
                 Text("充电器诊断",fontSize=22.sp,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
-                Text("RC1",fontSize=12.sp,color=MaterialTheme.colorScheme.primary)
+                Text("RC2",fontSize=12.sp,color=MaterialTheme.colorScheme.primary)
             }
-            Text("只读诊断 · AE30 / AE02",fontWeight=FontWeight.SemiBold)
+            Text("充电器数据 · 抓包导入",fontWeight=FontWeight.SemiBold)
+            Text("MLC-CS2600-PFC 已验证电压、电流、累计充入Ah、双温度及阶段。导入结果为历史快照，不是实时连接；不会保存至骑行或充电统计。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            Button(onClick={importCapture.launch(arrayOf("*/*"))},enabled=!importing,modifier=Modifier.fillMaxWidth()){Text(if(importing)"解析中..." else "导入 BLE Capture 日志")}
+            importError?.let{Text(it,color=MaterialTheme.colorScheme.error)}
+            imported?.let{result->
+                Text("会话 ${result.sessions.size} · 重复 ${result.duplicates} · 冲突 ${result.conflicts} · 无效行 ${result.malformed}",fontSize=12.sp)
+                if(result.sessions.isEmpty())Text("未找到有效 BLE Capture 记录。",color=MaterialTheme.colorScheme.error)
+                result.sessions.take(20).forEach{session->
+                    TextButton(onClick={selectedSession=session.sessionMs}){
+                        Text((if(selectedSession==session.sessionMs)"✓ " else "")+chargerTime(session.sessionMs)+" · 状态 ${session.statusCount} 条")
+                    }
+                }
+                result.sessions.find{it.sessionMs==selectedSession}?.let{session->
+                    Text("唯一报文 ${session.uniqueFrames} · CRC通过 ${session.crcOk} · 拒绝/不完整 ${session.rejected}",fontSize=12.sp)
+                    session.recent.lastOrNull()?.let{ChargerReadingCard(it,"历史快照 · 非实时")}
+                        ?:Text("该会话没有通过校验的完整实时状态。")
+                    if(session.recent.isNotEmpty()){
+                        Text("最近 ${session.recent.size} 条状态",fontWeight=FontWeight.Bold)
+                        session.recent.asReversed().forEach{r->
+                            Text(chargerTime(r.wallMs)+"  "+chargerFormat(r.voltageV,2)+" V · "+chargerFormat(r.currentA,2)+" A · "+chargerFormat(r.chargedAh,2)+" Ah",fontSize=12.sp)
+                        }
+                    }
+                }
+                TextButton(onClick={imported=null;selectedSession=null}){Text("清除导入结果")}
+            }
+            HorizontalDivider()
+            Text("只读连接诊断 · AE30 / AE02",fontWeight=FontWeight.SemiBold)
             Text("仅启用标准通知订阅；不发送 AE01 或 AE10 业务指令，不修改充电参数。请停车操作。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             Card(Modifier.fillMaxWidth()){
                 Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
@@ -108,12 +149,35 @@ class ChargerDiagnosticActivity:ComponentActivity(){
                 Button(onClick={probe.stop()},modifier=Modifier.fillMaxWidth()){Text("停止诊断")}
                 Text("单次最多5分钟；可短暂切换微信观察。退出本页结束诊断。系统在后台可能暂停连接。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            state.reading?.let{ChargerReadingCard(it,"最近收到 · 不保证实时")}
+            Text("本次连接完整CRC通过 ${state.crcOk} · 拒绝 ${state.rejectedFrames}",fontSize=12.sp)
+            Text("独立握手尚未实现；没有有效状态时不显示估算值。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             Text("最后一帧 · 原始十六进制",fontWeight=FontWeight.Bold)
             Text(state.lastHex.ifBlank{"尚未收到数据"},fontFamily=FontFamily.Monospace,fontSize=13.sp)
             OutlinedButton(onClick={pending=probe.report();export.launch("MotoDash-charger-"+System.currentTimeMillis()+".txt")},enabled=pending==null&&state.lines.isNotEmpty(),modifier=Modifier.fillMaxWidth()){Text("导出诊断报告")}
             Text("最近事件",fontWeight=FontWeight.Bold)
             state.lines.asReversed().forEach{Text(it,fontSize=11.sp,fontFamily=FontFamily.Monospace)}
-            Text("报告只保留选中设备的地址、状态和原始通知，最多1500条记录；数据未解码，请勿公开分享。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("报告只保留选中设备的地址、状态和原始通知，最多1500条记录；包含原始协议数据，请勿公开分享。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+private fun chargerTime(ms:Long):String=java.text.SimpleDateFormat("MM-dd HH:mm:ss",Locale.ROOT).format(java.util.Date(ms))
+private fun chargerFormat(v:Double,digits:Int):String=String.format(Locale.ROOT,"%."+digits+"f",v)
+@Composable private fun ChargerReadingCard(r:ChargerReading,label:String){
+    Card(Modifier.fillMaxWidth()){
+        Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+            Text(label,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.primary)
+            Text(chargerTime(r.wallMs),fontSize=12.sp)
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                Column(Modifier.weight(1f)){Text("充电电压");Text(chargerFormat(r.voltageV,2)+" V",fontSize=24.sp,fontWeight=FontWeight.Bold)}
+                Column(Modifier.weight(1f)){Text("充电电流");Text(chargerFormat(r.currentA,2)+" A",fontSize=24.sp,fontWeight=FontWeight.Bold)}
+            }
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                Column(Modifier.weight(1f)){Text("计算功率");Text(chargerFormat(r.powerW,1)+" W",fontSize=20.sp)}
+                Column(Modifier.weight(1f)){Text("累计充入");Text(chargerFormat(r.chargedAh,2)+" Ah",fontSize=20.sp)}
+            }
+            Text("设备温度 ${r.temperature1}/${r.temperature2} °C · 阶段 ${r.phase}/${r.phases}",fontSize=14.sp)
         }
     }
 }

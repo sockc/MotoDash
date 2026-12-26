@@ -32,6 +32,7 @@ internal class ChargerProbe(private val context:Context){
     private var gatt:BluetoothGatt?=null
     private var target:ChargerDevice?=null
     private var log=ChargerDiagnosticLog()
+    private var assembler=ChargerStatusAssembler()
     private val retry=ChargerRetryPolicy()
     private var start=SystemClock.elapsedRealtime()
     private var connectedAt:Long?=null
@@ -119,7 +120,8 @@ internal class ChargerProbe(private val context:Context){
         val a=adapter
         if(a==null||!runCatching{a.isEnabled}.getOrDefault(false)){stop("蓝牙已关闭");return}
         connectedAt=null;subscribedAt=null
-        state.value=state.value.copy(attempt=state.value.attempt+1)
+        assembler=ChargerStatusAssembler()
+        state.value=state.value.copy(attempt=state.value.attempt+1,reading=null,crcOk=0,rejectedFrames=0)
         phase("连接尝试 "+state.value.attempt)
         val callback=object:BluetoothGattCallback(){
             override fun onConnectionStateChange(g:BluetoothGatt,status:Int,newState:Int){handler.post{
@@ -179,7 +181,8 @@ internal class ChargerProbe(private val context:Context){
         handler.post{
             if(gatt!==g||!wanted||c.uuid!=RX||c.service.uuid!=SERVICE)return@post
             val hex=ChargerDiagnosticLog.hex(bytes)
-            state.value=state.value.copy(notifications=state.value.notifications+1,bytes=state.value.bytes+bytes.size,lastHex=hex,phase="收到 AE02 通知")
+            val reading=assembler.accept(bytes,System.currentTimeMillis())
+            state.value=state.value.copy(reading=reading?:state.value.reading,crcOk=assembler.crcOk,rejectedFrames=assembler.rejected,notifications=state.value.notifications+1,bytes=state.value.bytes+bytes.size,lastHex=hex,phase="收到 AE02 通知")
             event("RX AE02 len="+bytes.size+" "+hex)
         }
     }

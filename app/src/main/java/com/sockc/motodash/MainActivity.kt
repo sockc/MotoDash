@@ -798,7 +798,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                             }
                         }
                         ConnectionPanel(d,onScan,onConnect,onStop,onReset,displayNow)
-                        OutlinedButton(onClick={context.startActivity(Intent(context,ChargerDiagnosticActivity::class.java))},modifier=Modifier.fillMaxWidth()){Text("充电器诊断 · RC1")}
+                        OutlinedButton(onClick={context.startActivity(Intent(context,ChargerDiagnosticActivity::class.java))},modifier=Modifier.fillMaxWidth()){Text("充电器诊断 · RC2")}
                         HorizontalDivider();VehiclePanel(vehicle,onVehicle)
                     }
                     4->SettingsPanel(settings,update,prefs,updatePrefs,pack,!d.active&&!vehicle.active,onDemo,openRelease,settingsPage,{settingsPage=it},phoneTheme,updateTheme)

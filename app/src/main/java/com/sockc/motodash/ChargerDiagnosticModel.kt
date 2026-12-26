@@ -6,7 +6,7 @@ import java.util.Locale
 internal data class ChargerDevice(val name:String,val address:String,val rssi:Int?)
 internal data class ChargerProbeState(val phase:String="未开始",val devices:List<ChargerDevice> = emptyList(),
     val target:ChargerDevice?=null,val active:Boolean=false,val scanning:Boolean=false,val attempt:Int=0,
-    val notifications:Int=0,val bytes:Long=0,val lastHex:String="",val lastDisconnect:String?=null,val lines:List<String> = emptyList())
+    val notifications:Int=0,val bytes:Long=0,val lastHex:String="",val lastDisconnect:String?=null,val lines:List<String> = emptyList(),val reading:ChargerReading?=null, val crcOk:Int=0,val rejectedFrames:Int=0)
 
 /** Diagnostic records contain only the selected charger, not unrelated scan results. */
 internal class ChargerDiagnosticLog(private val capacity:Int=1500){
