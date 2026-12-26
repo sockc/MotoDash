@@ -12,6 +12,7 @@ object RangeLearningStore{
     private var previous:EnergySample?=null
     private var dirty=false
     private var lastWrite=0L
+    fun invalidate(){previous=null;dirty=false;lastWrite=0;state.value=State()}
     private fun key(pack:String,source:SpeedSource)="range4_"+pack+"_"+source.name
     private fun prefs(c:Context)=c.getSharedPreferences("range_learning",Context.MODE_PRIVATE)
     private fun read(c:Context,pack:String,source:SpeedSource):RangeProfile=runCatching{
@@ -48,3 +49,4 @@ object RangeLearningStore{
         }
     }
 }
+

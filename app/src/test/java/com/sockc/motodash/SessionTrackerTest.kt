@@ -30,7 +30,7 @@ class SessionTrackerTest {
         assertTrue(SessionStats.csv(listOf(old)).lines()[1].endsWith(",,,,"))
         val measured=old.copy(id="new",dischargeAh=0.5,chargeAh=0.1)
         assertEquals(2.5,measured.kmPerAh!!,0.00001)
-        assertEquals(2.5,measured.copy(gpsMissing=true).kmPerAh!!,0.00001)
+        assertNull(measured.copy(gpsMissing=true).kmPerAh)
         assertTrue(measured.copy(gpsMissing=true).estimatedMetrics)
         assertNull(measured.copy(km=0.01).kmPerAh)
         assertNull(measured.copy(dischargeAh=0.1).kmPerAh)

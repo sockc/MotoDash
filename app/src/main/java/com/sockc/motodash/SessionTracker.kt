@@ -6,13 +6,15 @@ import java.util.Locale
 import java.util.UUID
 
 enum class SessionKind { RIDE, CHARGE }
-data class SessionSample(val pack:String,val elapsed:Long,val wall:Long,val speed:Double?,val power:Double,val current:Double,val soc:Int,val delta:Int,val temperature:Int,val speedSource:SpeedSource?=null)
+data class SessionSample(val pack:String,val elapsed:Long,val wall:Long,val speed:Double?,val power:Double,val current:Double,val soc:Int,val delta:Int,val temperature:Int,val speedSource:SpeedSource?=null,val cumIn:Double?=null,val cumOut:Double?=null,val voltage:Double?=null,val remaining:Double?=null)
 data class SessionRecord(
     val id:String,val pack:String,val kind:SessionKind,val start:Long,val end:Long,
     val seconds:Double=0.0,val km:Double=0.0,val dischargeWh:Double=0.0,val chargeWh:Double=0.0,val chargeAh:Double=0.0,
     val startSoc:Int,val endSoc:Int=startSoc,val maxDelta:Int,val maxTemp:Int,val maxSpeed:Double=0.0,val gpsMissing:Boolean=false,
     val dischargeAh:Double?=null,
-    val coveredSeconds:Double?=null,val movingSeconds:Double?=null,val pairedWh:Double?=null,val pairedAh:Double?=null,val estimatedSeconds:Double?=null
+    val coveredSeconds:Double?=null,val movingSeconds:Double?=null,val pairedWh:Double?=null,val pairedAh:Double?=null,val estimatedSeconds:Double?=null,
+    val startIn:Double?=null,val endIn:Double?=null,val startOut:Double?=null,val endOut:Double?=null,val gapEnd:Boolean=false,
+    val segments:List<String> = emptyList()
 ){
     val netWh get()=dischargeWh-chargeWh
     // NULL means a legacy record with no measured discharge capacity; never estimate it from Wh.
@@ -20,7 +22,7 @@ data class SessionRecord(
     val estimatedMetrics get()=gpsMissing||(estimatedSeconds?:0.0)>0
     // New rides use only matched speed/energy intervals. Old incomplete rows are
     // explicitly approximate: the original paired intervals cannot be recovered.
-    private val usable get()=kind==SessionKind.RIDE&&seconds>0&&
+    val usable get()=kind==SessionKind.RIDE&&seconds>0&& (coveredSeconds!=null||!gpsMissing)&&
         (coveredSeconds==null||coveredSeconds/seconds>=0.8)&&
         (coveredSeconds==null||end-start<=seconds*1000/0.8+2500)
     val kmPerAh get()=(pairedAh?:netAh)?.takeIf{usable&&km>=0.1&&it>=0.05}?.let{km/it}
@@ -29,7 +31,7 @@ data class SessionRecord(
     val qualified get()=when(kind){SessionKind.RIDE->seconds>=10&&km>=0.02;SessionKind.CHARGE->seconds>=30}
     val consumption get()=(pairedWh?:netWh).takeIf{usable&&km>=0.1&&it>0}?.let{it/km}
 }
-data class SessionPoint(val id:String,val second:Long,val delta:Int,val temp:Int)
+data class SessionPoint(val id:String,val second:Long,val delta:Int,val temp:Int,val at:Long?=null,val voltage:Double?=null,val current:Double?=null,val power:Double?=null,val speed:Double?=null,val soc:Int?=null,val remaining:Double?=null)
 data class SessionCheckpoint(val record:SessionRecord,val point:SessionPoint)
 
 /** One sample per ~second, only fresh BMS data, speed nullable. No GPS coordinates stored. */
@@ -45,11 +47,11 @@ class SessionTracker(private val ids:()->String={UUID.randomUUID().toString()}){
     private fun clearGap(){speedAnchor=null;gapWh=0.0;gapAh=0.0}
     val active get()=record?.takeIf{it.qualified}
     val liveRide get()=record?.takeIf{it.kind==SessionKind.RIDE}
-    private fun checkpoint(r:SessionRecord,s:SessionSample)=SessionCheckpoint(r,SessionPoint(r.id,r.seconds.toLong(),s.delta,s.temperature))
-    fun finish():SessionCheckpoint? {
+    private fun checkpoint(r:SessionRecord,s:SessionSample)=SessionCheckpoint(r,SessionPoint(r.id,r.seconds.toLong(),s.delta,s.temperature,s.wall,s.voltage,s.current,s.power,s.speed,s.soc,s.remaining))
+    fun finish(gap:Boolean=false):SessionCheckpoint? {
         val r=record;val s=lastObserved
         record=null;last=null;lastObserved=null;lastMoving=null;lastCheckpoint=0.0;clearGap()
-        return if(r!=null&&r.qualified&&s!=null)checkpoint(r,s) else null
+        return if(r!=null&&r.qualified&&s!=null)checkpoint(r.copy(gapEnd=gap&&r.kind==SessionKind.CHARGE),s) else null
     }
     fun step(input:SessionSample?,keepRide:Boolean=false):List<SessionCheckpoint>{
         val out=mutableListOf<SessionCheckpoint>()
@@ -71,11 +73,11 @@ class SessionTracker(private val ids:()->String={UUID.randomUUID().toString()}){
             kotlin.math.abs((s.wall-prev.wall)-(s.elapsed-prev.elapsed))>5000)
         if(hardBoundary){finish()?.let(out::add)}
         if(s==null){
-            if(keepRide&&record?.kind==SessionKind.RIDE)pause()else finish()?.let(out::add)
+            if(keepRide&&record?.kind==SessionKind.RIDE)pause()else finish(gap=true)?.let(out::add)
             return out
         }
         if(!hardBoundary&&prev!=null&&s.elapsed-prev.elapsed>2500){
-            if(keepRide&&record?.kind==SessionKind.RIDE)pause()else finish()?.let(out::add)
+            if(keepRide&&record?.kind==SessionKind.RIDE)pause()else finish(gap=true)?.let(out::add)
         }
         val moving=s.speed?.let{it>=2.0}==true
         if(moving)lastMoving=s.elapsed
@@ -95,7 +97,7 @@ class SessionTracker(private val ids:()->String={UUID.randomUUID().toString()}){
             finish()?.let(out::add)
             lastMoving=wasMoving
             if(kind!=null){
-                record=SessionRecord(ids(),s.pack,kind,s.wall,s.wall,startSoc=s.soc,maxDelta=s.delta,maxTemp=s.temperature,maxSpeed=if(kind==SessionKind.RIDE)s.speed?:0.0 else 0.0,gpsMissing=s.speed==null,dischargeAh=0.0,coveredSeconds=0.0,movingSeconds=0.0,pairedWh=0.0,pairedAh=0.0,estimatedSeconds=0.0)
+                record=SessionRecord(ids(),s.pack,kind,s.wall,s.wall,startSoc=s.soc,maxDelta=s.delta,maxTemp=s.temperature,maxSpeed=if(kind==SessionKind.RIDE)s.speed?:0.0 else 0.0,gpsMissing=s.speed==null,dischargeAh=0.0,coveredSeconds=0.0,movingSeconds=0.0,pairedWh=0.0,pairedAh=0.0,estimatedSeconds=0.0,startIn=s.cumIn,endIn=s.cumIn,startOut=s.cumOut,endOut=s.cumOut)
             }
         }else if(kind!=null){
             val r=record
@@ -129,13 +131,13 @@ class SessionTracker(private val ids:()->String={UUID.randomUUID().toString()}){
                     }
                 }
                 val updated=r.copy(end=s.wall,seconds=r.seconds+dt,km=r.km+km,dischargeWh=r.dischargeWh+discharge,chargeWh=r.chargeWh+charge,chargeAh=r.chargeAh+ah,dischargeAh=r.dischargeAh?.plus(outAh),endSoc=s.soc,maxDelta=maxOf(r.maxDelta,s.delta),maxTemp=maxOf(r.maxTemp,s.temperature),maxSpeed=maxOf(r.maxSpeed,if(kind==SessionKind.RIDE)s.speed?:0.0 else 0.0),gpsMissing=missing,
-                    coveredSeconds=(r.coveredSeconds?:0.0)+covered,movingSeconds=(r.movingSeconds?:0.0)+movingTime,pairedWh=(r.pairedWh?:0.0)+pairedWh,pairedAh=(r.pairedAh?:0.0)+pairedAh,estimatedSeconds=(r.estimatedSeconds?:0.0)+estimated)
+                    coveredSeconds=(r.coveredSeconds?:0.0)+covered,movingSeconds=(r.movingSeconds?:0.0)+movingTime,pairedWh=(r.pairedWh?:0.0)+pairedWh,pairedAh=(r.pairedAh?:0.0)+pairedAh,estimatedSeconds=(r.estimatedSeconds?:0.0)+estimated,endIn=s.cumIn?.takeIf{r.endIn!=null&&it>=r.endIn},endOut=s.cumOut?.takeIf{r.endOut!=null&&it>=r.endOut})
                 record=updated
                 if(updated.qualified&&(lastCheckpoint==0.0||updated.seconds-lastCheckpoint>=15.0)){
                     out+=checkpoint(updated,s);lastCheckpoint=updated.seconds
                 }
             }else if(r!=null){
-                record=r.copy(end=s.wall,endSoc=s.soc,maxDelta=maxOf(r.maxDelta,s.delta),
+                record=r.copy(end=s.wall,endSoc=s.soc,endIn=s.cumIn?.takeIf{r.endIn!=null&&it>=r.endIn},endOut=s.cumOut?.takeIf{r.endOut!=null&&it>=r.endOut},maxDelta=maxOf(r.maxDelta,s.delta),
                     maxTemp=maxOf(r.maxTemp,s.temperature),maxSpeed=maxOf(r.maxSpeed,if(kind==SessionKind.RIDE)s.speed?:0.0 else 0.0))
             }
         }
@@ -155,8 +157,8 @@ object SessionStats{
         (listOfNotNull(active)+rows).distinctBy{it.id}.sortedByDescending{it.start}
     fun totals(rows:List<SessionRecord>):SessionTotals {
         val r=rows.filter{it.kind==SessionKind.RIDE};val c=rows.filter{it.kind==SessionKind.CHARGE}
-        val complete=r.filterNot{it.gpsMissing}
-        return SessionTotals(rows.size,r.sumOf{it.km},r.sumOf{it.dischargeWh},r.sumOf{it.chargeWh},c.sumOf{it.chargeWh},c.sumOf{it.chargeAh},complete.sumOf{it.km},complete.sumOf{it.netWh})
+        val complete=r.filter{it.consumption?.let{v->v in 5.0..300.0}==true}
+        return SessionTotals(rows.size,r.sumOf{it.km},r.sumOf{it.dischargeWh},r.sumOf{it.chargeWh},c.sumOf{it.chargeWh},c.sumOf{it.chargeAh},complete.sumOf{it.km},complete.sumOf{it.pairedWh?:it.netWh})
     }
     fun day(rows:List<SessionRecord>,now:Long,month:Boolean,zone:ZoneId=ZoneId.systemDefault()):List<SessionRecord>{
         val today=Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
@@ -164,8 +166,8 @@ object SessionStats{
     }
     fun recentConsumption(rows:List<SessionRecord>,pack:String?):Double?{
         if(pack==null)return null
-        val chosen=rows.filter{it.pack==pack&&it.kind==SessionKind.RIDE&&it.qualified&&it.km>=0.1&&!it.gpsMissing}.sortedByDescending{it.start}.take(10)
-        val km=chosen.sumOf{it.km};val wh=chosen.sumOf{it.netWh}
+        val chosen=rows.filter{it.pack==pack&&it.kind==SessionKind.RIDE&&it.qualified&&it.km>=0.1&&it.consumption?.let{v->v in 5.0..300.0}==true}.sortedByDescending{it.start}.take(10)
+        val km=chosen.sumOf{it.km};val wh=chosen.sumOf{it.pairedWh?:it.netWh}
         return if(km>=3.0&&wh>0)(wh/km).takeIf{it.isFinite()&&it in 5.0..300.0} else null
     }
     fun range(remaining:Double?,consumption:Double?,nominalV:Double=72.0,reserve:Int=10):Double? =

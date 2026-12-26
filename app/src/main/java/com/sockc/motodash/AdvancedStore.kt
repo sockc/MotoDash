@@ -13,6 +13,7 @@ object AdvancedStore{
     private val last=mutableMapOf<String,MeasureSample>()
     private val persisted=mutableMapOf<String,Long>()
     private var activePack:String?=null
+    @Synchronized fun invalidate(){state.value=emptyMap();last.clear();persisted.clear();activePack=null}
     private fun prefs(c:Context)=c.getSharedPreferences("motodash_advanced_v1",Context.MODE_PRIVATE)
     private fun JSONObject.n(k:String)=if(isNull(k))null else optDouble(k).takeIf{it.isFinite()}
     private fun runJson(r:CapacityRun)=JSONObject().apply{
@@ -52,7 +53,7 @@ object AdvancedStore{
     }
     @Synchronized fun finish(c:Context,k:String){
         val s=load(c,k);val r=s.run?:return
-        val n=s.copy(run=null,reports=(listOf(r.copy(finished=true))+s.reports).take(30))
+        val n=s.copy(run=null,reports=(listOf(r.copy(finished=true))+s.reports))
         state.value=state.value+(k to n);save(c,k,n)
     }
     @Synchronized fun pause(c:Context){

@@ -16,8 +16,8 @@ object LocalBackup{
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private const val MAX_BYTES=32*1024*1024
     private data class Table(val name:String,val cols:List<String>,val types:String)
-    private val sessions=Table("sessions","id pack kind start end seconds km discharge charge ah soc0 soc1 delta temp speed gps_missing discharge_ah covered_seconds moving_seconds paired_wh paired_ah estimated_seconds".split(" "),"SSSIIRRRRRIIIIRINNNQQN")
-    private val points=Table("points","id second delta temp".split(" "),"SIII")
+    private val sessions=Table("sessions","id pack kind start end seconds km discharge charge ah soc0 soc1 delta temp speed gps_missing discharge_ah covered_seconds moving_seconds paired_wh paired_ah estimated_seconds start_in end_in start_out end_out gap_end".split(" "),"SSSIIRRRRRIIIIRINNNQQNNNNNI")
+    private val points=Table("points","id second delta temp at voltage current power speed soc remaining".split(" "),"SIIINNQQNNN")
     private val logs=Table("logs","pack fingerprint idx event runtime snapshot captured".split(" "),"SSIIISI")
     private val cells=Table("cells","pack at soc current voltages".split(" "),"SIIRS")
     private val telemetry=Table("telemetry","pack at voltage current power soc remaining delta temp mos cells event speed source cum_in cum_out ah_change integrated_ah".split(" "),"SIRRIIRIIISSNSNNQQ")
@@ -34,25 +34,121 @@ object LocalBackup{
             if(importing){SessionStore.load(app);BmsArchiveStore.refreshAfterRestore()}
         }
     }
-    private fun dump(db:SQLiteDatabase,table:Table):JSONArray{
-        val out=JSONArray()
-        db.rawQuery("SELECT "+table.cols.joinToString(",")+" FROM "+table.name,null).use{c->
-            while(c.moveToNext()){
-                require(out.length()<250000)
-                val row=JSONArray()
-                table.types.forEachIndexed{i,t->row.put(when(t){'S'->c.getString(i);'I'->c.getLong(i);'N','Q'->if(c.isNull(i))JSONObject.NULL else c.getDouble(i);else->c.getDouble(i)})}
-                out.put(row)
-            }
-        }
-        return out
+    private val models=listOf("motodash_advanced_v1","range_learning","motodash_alarm_history")
+    private fun modelKey(file:String,key:String)=when(file){
+        "motodash_advanced_v1"->packPattern.matches(key)
+        "range_learning"->Regex("range4_[0-9a-f]{64}_(GPS|FUSED|VEHICLE)").matches(key)
+        "motodash_alarm_history"->key=="events"
+        else->false
     }
+    private fun digest()=java.security.MessageDigest.getInstance("SHA-256")
+    private fun hex(bytes:ByteArray)=bytes.joinToString(""){"%02x".format(java.util.Locale.ROOT,it.toInt() and 255)}
     private fun export(context:Context,uri:Uri):String{
-        val root=JSONObject().put("format","MotoDashHistory").put("version",4).put("exported_at",System.currentTimeMillis())
-        SessionStore.backupAccess(context){d->root.put("sessions",dump(d,sessions));root.put("points",dump(d,points))}
-        BmsArchiveStore.backupAccess(context){d->root.put("logs",dump(d,logs));root.put("cells",dump(d,cells));root.put("telemetry",dump(d,telemetry))}
-        val bytes=root.toString().toByteArray(Charsets.UTF_8);require(bytes.size<=MAX_BYTES)
-        context.contentResolver.openOutputStream(uri,"wt")!!.use{it.write(bytes)}
-        return "已备份全部 5 张历史表 · "+bytes.size+" 字节"
+        val md=digest();var count=0L
+        context.contentResolver.openOutputStream(uri,"wt")!!.bufferedWriter(Charsets.UTF_8).use{w->
+            fun line(obj:JSONObject){val s=obj.toString()+"\n";md.update(s.toByteArray(Charsets.UTF_8));w.write(s)}
+            line(JSONObject().put("format","MotoDashStream").put("version",5))
+            fun table(d:SQLiteDatabase,t:Table){
+                d.rawQuery("SELECT "+t.cols.joinToString(",")+" FROM "+t.name,null).use{c->
+                    while(c.moveToNext()){
+                        val row=JSONArray();t.types.forEachIndexed{i,type->row.put(when(type){'S'->c.getString(i);'I'->c.getLong(i);'N','Q'->if(c.isNull(i))JSONObject.NULL else c.getDouble(i);else->c.getDouble(i)})}
+                        line(JSONObject().put("table",t.name).put("row",row));count++
+                    }
+                }
+            }
+            SessionStore.backupAccess(context){d->listOf(sessions,points).forEach{table(d,it)}}
+            BmsArchiveStore.backupAccess(context){d->listOf(logs,cells,telemetry).forEach{table(d,it)}}
+            models.forEach{f->context.getSharedPreferences(f,Context.MODE_PRIVATE).all.forEach{(k,v)->
+                if(modelKey(f,k)&&v is String){line(JSONObject().put("model",f).put("key",k).put("value",v));count++}
+            }}
+            w.write(JSONObject().put("end",count).put("sha256",hex(md.digest())).toString()+"\n")
+        }
+        return "备份完成 · $count 行及模型 · SHA-256 校验"
+    }
+    private fun restore(context:Context,uri:Uri):String{
+        // Copy to private storage, validate complete stream before writing anything.
+        val temp=java.io.File.createTempFile("motodash-restore-",".tmp",context.cacheDir)
+        try{
+            context.contentResolver.openInputStream(uri)!!.use{input->temp.outputStream().use{input.copyTo(it)}}
+            val header=temp.bufferedReader(Charsets.UTF_8).use{it.readLine()}?:error("空文件")
+            val h=runCatching{JSONObject(header)}.getOrNull()
+            if(h?.optString("format")!="MotoDashStream")return restoreLegacy(context,Uri.fromFile(temp))
+            require(requireNotNull(h).getInt("version")==5)
+            val md=digest();var count=0L;var ended=false
+            val ids=HashSet<String>()
+            fun validateModel(o:JSONObject){
+                val f=o.getString("model");val k=o.getString("key");require(modelKey(f,k))
+                val v=o.getString("value")
+                when(f){
+                    "motodash_alarm_history"->{val a=JSONArray(v);for(i in 0 until a.length()){val e=a.getJSONObject(i);require(packPattern.matches(e.getString("pack"))&&e.getLong("at")>0);Reminder.valueOf(e.getString("kind"));e.getInt("value");e.getInt("threshold")}}
+                    "motodash_advanced_v1"->{val j=JSONObject(v);val reports=j.optJSONArray("reports")?:JSONArray();fun run(r:JSONObject){require(r.getLong("start")>0&&r.getLong("end")>=r.getLong("start"));r.getBoolean("charge");require(r.getDouble("rated") in 1.0..1000.0);listOf("outAh","inAh","outWh","inWh","sec").forEach{require(r.getDouble(it).let{n->n.isFinite()&&n>=0})}}
+                        j.optJSONObject("run")?.let(::run);for(i in 0 until reports.length())run(reports.getJSONObject(i))
+                        val bins=j.optJSONObject("bins")?:JSONObject();bins.keys().forEach{k->require(k.toInt() in 0..21);val a=bins.getJSONArray(k);require(a.length()==4&&a.getDouble(0)>=0&&a.getDouble(1).isFinite()&&a.getDouble(2)>=0&&a.getLong(3)>=0)}}
+                    else->{val j=JSONObject(v);require(j.optJSONArray("bins")!=null&&j.optJSONArray("recent")!=null)}
+                }
+            }
+            temp.bufferedReader(Charsets.UTF_8).useLines{lines->lines.forEachIndexed{i,l->
+                require(!ended)
+                val o=JSONObject(l)
+                if(i==0){require(o.getString("format")=="MotoDashStream")}
+                else if(o.has("end")){
+                    require(o.getLong("end")==count&&o.getString("sha256")==hex(md.digest()));ended=true;return@forEachIndexed
+                }else if(o.has("table")){
+                    val t=tables.single{it.name==o.getString("table")};val v=values(t,o.getJSONArray("row"),5)
+                    if(t==sessions)require(ids.add(v.getAsString("id")))
+                    if(t==points)require(v.getAsString("id") in ids)
+                    count++
+                }else{validateModel(o);count++}
+                md.update((l+"\n").toByteArray(Charsets.UTF_8))
+            }}
+            require(ended&&stopped())
+            var added=0L;var skipped=0L
+            fun restoreTables(d:SQLiteDatabase,allowed:List<Table>){
+                d.beginTransaction()
+                try{
+                    val inserted=HashSet<String>()
+                    temp.bufferedReader(Charsets.UTF_8).useLines{lines->lines.drop(1).forEach{l->
+                        val o=JSONObject(l);val t=allowed.firstOrNull{it.name==o.optString("table")}?:return@forEach
+                        val v=values(t,o.getJSONArray("row"),5)
+                        if(t==points&&v.getAsString("id") !in inserted){skipped++;return@forEach}
+                        if(d.insertWithOnConflict(t.name,null,v,SQLiteDatabase.CONFLICT_IGNORE)!=-1L){
+                            added++;if(t==sessions)inserted.add(v.getAsString("id"))
+                        }else skipped++
+                    }}
+                    d.setTransactionSuccessful()
+                }finally{d.endTransaction()}
+            }
+            SessionStore.backupAccess(context){restoreTables(it,listOf(sessions,points))}
+            BmsArchiveStore.backupAccess(context){restoreTables(it,listOf(logs,cells,telemetry))}
+            temp.bufferedReader(Charsets.UTF_8).useLines{lines->lines.drop(1).forEach{l->
+                val o=JSONObject(l);if(!o.has("model"))return@forEach
+                val f=o.getString("model");val k=o.getString("key");val v=o.getString("value")
+                val p=context.getSharedPreferences(f,Context.MODE_PRIVATE);val old=p.getString(k,null)
+                if(old==null){check(p.edit().putString(k,v).commit());added++}
+                else if(old==v)skipped++
+                else if(f=="motodash_alarm_history"){
+                    val a=JSONArray(old);val b=JSONArray(v)
+                    val combined=(List(a.length()){a.getJSONObject(it)}+List(b.length()){b.getJSONObject(it)})
+                        .distinctBy{listOf(it.getString("pack"),it.getLong("at"),it.getString("kind"),it.getInt("value"),it.getInt("threshold"))}.sortedBy{it.getLong("at")}
+                    val merged=JSONArray();combined.forEach{merged.put(it)};check(p.edit().putString(k,merged.toString()).commit());added++
+                }else if(f=="motodash_advanced_v1"){
+                    val a=JSONObject(old);val b=JSONObject(v)
+                    val ar=a.optJSONArray("reports")?:JSONArray();val br=b.optJSONArray("reports")?:JSONArray()
+                    val combined=(List(ar.length()){ar.getJSONObject(it)}+List(br.length()){br.getJSONObject(it)})
+                        .distinctBy{it.getLong("start") to it.getBoolean("charge")}.sortedByDescending{it.getLong("start")}
+                    val merged=JSONArray();combined.forEach{merged.put(it)};a.put("reports",merged)
+                    // Same speed bins are cumulative and may overlap. Only restore absent bins.
+                    val bins=a.optJSONObject("bins")?:JSONObject();val incoming=b.optJSONObject("bins")?:JSONObject()
+                    incoming.keys().forEach{key->if(!bins.has(key))bins.put(key,incoming.getJSONArray(key))}
+                    a.put("bins",bins)
+                    val run=b.optJSONObject("run")
+                    if(a.isNull("run")&&run!=null&&combined.none{it.getLong("start")==run.getLong("start")&&it.getBoolean("charge")==run.getBoolean("charge")})a.put("run",run)
+                    check(p.edit().putString(k,a.toString()).commit());added++
+                }else skipped++ // Range aggregates may overlap; retain existing model. 
+            }}
+            AdvancedStore.invalidate();RangeLearningStore.invalidate();AlarmHistory.invalidate()
+            return "恢复完成 · 新增 $added · 跳过 $skipped（已有模型不覆盖）"
+        }finally{temp.delete()}
     }
     private fun read(context:Context,uri:Uri):JSONObject{
         val bytes=context.contentResolver.openInputStream(uri)!!.use{input->
@@ -65,12 +161,12 @@ object LocalBackup{
     private val packPattern=Regex("[0-9a-f]{64}")
     private val idPattern=Regex("[0-9a-fA-F-]{36}")
     private fun values(t:Table,row:JSONArray,version:Int):ContentValues{
-        val count=if(t==sessions)when(version){1->16;2->17;else->t.cols.size}else if(t==telemetry&&version<4)14 else t.cols.size
+        val count=if(t==sessions)when(version){1->16;2->17;3,4->22;else->t.cols.size}else if(t==points&&version<5)4 else if(t==telemetry&&version<4)14 else t.cols.size
         require(row.length()==count)
         val v=ContentValues()
         t.types.forEachIndexed{i,type->
             val name=t.cols[i]
-            val x=if(i>=count)JSONObject.NULL else row.get(i)
+            val x=if(i>=count){if(name=="gap_end")0 else JSONObject.NULL} else row.get(i)
             when(type){
                 'S'->{require(x is String&&x.length<=8192);v.put(name,x)}
                 'I'->{require(x is Number&&x.toDouble().isFinite()&&x.toDouble()==x.toLong().toDouble());v.put(name,x.toLong())}
@@ -106,7 +202,7 @@ object LocalBackup{
         }
         return v
     }
-    private fun restore(context:Context,uri:Uri):String{
+    private fun restoreLegacy(context:Context,uri:Uri):String{
         val root=read(context,uri)
         val all=tables.associateWith{t->val a=if(t==telemetry&&root.getInt("version")<3)JSONArray() else root.getJSONArray(t.name);require(a.length()<=250000);List(a.length()){i->values(t,a.getJSONArray(i),root.getInt("version"))}}
         val ids=all.getValue(sessions).map{it.getAsString("id")}.toSet()

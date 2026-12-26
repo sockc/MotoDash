@@ -35,7 +35,7 @@ object VehicleDiagnostics {
     }
     fun append(frames:List<VehicleFrame>,frame:VehicleFrame)=(frames+frame).takeLast(MAX_FRAMES)
     fun report(state:VehicleState):String=buildString {
-        appendLine("MotoDash vehicle diagnostics V0.15.4")
+        appendLine("MotoDash vehicle diagnostics V0.15.5")
         appendLine("Vehicle speed decoder: FX low-speed field user-verified (0–25 km/h); higher speeds experimental; selected source may use this reading")
         appendLine("Vehicle device identifiers omitted. Raw payloads may contain private data; inspect before sharing.")
         appendLine("State: "+state.status)

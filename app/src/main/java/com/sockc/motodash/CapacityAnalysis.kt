@@ -36,7 +36,7 @@ object CapacityAnalysis {
     /** Historical scenarios only: one vote per qualifying past ride; no asserted forecast interval. */
     fun range(rows:List<SessionRecord>,pack:String?,activeId:String?,remaining:Double?,prefs:RidePreferences):RangeScenarios{
         val picked=if(pack==null)emptyList() else rows.distinctBy{it.id}.filter{
-            it.pack==pack&&it.id!=activeId&&it.kind==SessionKind.RIDE&&!it.gpsMissing&&it.qualified&&it.km.isFinite()&&it.km>=3.0
+            it.pack==pack&&it.id!=activeId&&it.kind==SessionKind.RIDE&&it.qualified&&it.km.isFinite()&&it.km>=3.0
         }.sortedByDescending{it.end}.mapNotNull{it.consumption?.takeIf{v->v.isFinite()&&v in 5.0..300.0}}.take(10)
         if(picked.size<3)return RangeScenarios(picked.size,null,null,null,null,null,null)
         val mid=median(picked)
@@ -53,3 +53,4 @@ object CapacityAnalysis {
             }
     }
 }
+

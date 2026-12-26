@@ -85,11 +85,11 @@ private object AaMode{
     val diag by SurfaceProbeDiagnostics.state.collectAsState()
     val saved by SurfaceProbeDiagnostics.saved.collectAsState()
     LaunchedEffect(context){SurfaceProbeDiagnostics.load(context)}
-    Text("原生车机诊断 · V0.15.4",fontWeight=FontWeight.Bold)
+    Text("原生车机诊断 · V0.15.5",fontWeight=FontWeight.Bold)
     Text(diag.report(),fontSize=12.sp)
     Text(saved.report(),fontSize=12.sp)
     OutlinedButton(onClick={
-        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("MotoDash Surface V0.15.4",diag.report()+"\n\n"+saved.report()))
+        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("MotoDash Surface V0.15.5",diag.report()+"\n\n"+saved.report()))
     },modifier=Modifier.fillMaxWidth()){Text("复制全部车机诊断")}
 }
 
