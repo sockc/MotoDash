@@ -14,7 +14,12 @@ jar cf "$OUT/xposed-compile-only.jar" -C "$OUT/stubs" .
 javac --release 8 -cp "$ANDROID:$OUT/xposed-compile-only.jar" -d "$OUT/classes" $(find src -name '*.java')
 jar cf "$OUT/app.jar" -C "$OUT/classes" .
 "$BT/d8" --min-api 26 --lib "$ANDROID" --classpath "$OUT/xposed-compile-only.jar" --output "$OUT/dex" "$OUT/app.jar"
-"$BT/aapt2" link -I "$ANDROID" --manifest AndroidManifest.xml -A assets -o "$OUT/unsigned.apk"
+"$BT/aapt2" compile --dir res -o "$OUT/resources.zip"
+"$BT/aapt2" link -I "$ANDROID" --manifest AndroidManifest.xml -A assets -R "$OUT/resources.zip" -o "$OUT/unsigned.apk"
+[[ "$(unzip -p "$OUT/unsigned.apk" assets/xposed_init)" == "com.sockc.motodash.capture.Bootstrap" ]]
+"$BT/aapt2" dump xmltree "$OUT/unsigned.apk" --file AndroidManifest.xml > "$OUT/manifest.txt"
+grep -Fq xposedscope "$OUT/manifest.txt"
+echo "PASS: Xposed entry asset and recommended scope packaged"
 (cd "$OUT/dex" && zip -q -j "$OUT/unsigned.apk" classes.dex)
 "$BT/zipalign" -f 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
 "$BT/dexdump" "$OUT/dex/classes.dex" > "$OUT/dexdump.txt"

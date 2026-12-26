@@ -15,12 +15,21 @@ public final class CaptureHook implements IXposedHookLoadPackage {
     private final ThreadLocal<Integer> rxDepth=ThreadLocal.withInitial(()->0);
     private long refreshed=-1000L, start, stop;
     private String mac="";
+    private long reportedStart=-1L;
+    private boolean reportedActive=false;
+    private int txCount=0,rxCount=0;
+    private void diagnostic(String message){
+        Log.i(Policy.TAG,message);
+        try{XposedBridge.log("MotoDashBleCapture "+message);}catch(Throwable ignored){}
+    }
     @Override public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lp) {
-        if(!Policy.WECHAT.equals(lp.packageName) ||
-           !(Policy.WECHAT.equals(lp.processName)||lp.processName.startsWith(Policy.WECHAT+":")))return;
+        if(!Policy.WECHAT.equals(lp.packageName))return;
+        if(lp.processName==null || !(Policy.WECHAT.equals(lp.processName)||lp.processName.startsWith(Policy.WECHAT+":")))return;
+        diagnostic("ENTRY v0.1.1 process="+lp.processName+" pid="+android.os.Process.myPid());
         try {
             prefs=new XSharedPreferences(Policy.PACKAGE,Policy.PREF);
-            XposedBridge.hookAllMethods(BluetoothGatt.class,"writeCharacteristic",new XC_MethodHook(){
+            refreshConfig();
+            int writeHooks=XposedBridge.hookAllMethods(BluetoothGatt.class,"writeCharacteristic",new XC_MethodHook(){
                 @Override protected void beforeHookedMethod(MethodHookParam p){
                     int depth=txDepth.get();txDepth.set(depth+1);
                     if(depth!=0)return;
@@ -42,26 +51,35 @@ public final class CaptureHook implements IXposedHookLoadPackage {
                     }catch(Throwable ignored){}
                     finally{txDepth.set(Math.max(0,txDepth.get()-1));}
                 }
-            });
-            XposedBridge.hookAllMethods(BluetoothDevice.class,"connectGatt",new XC_MethodHook(){
+            }).size();
+            int connectHooks=XposedBridge.hookAllMethods(BluetoothDevice.class,"connectGatt",new XC_MethodHook(){
                 @Override protected void beforeHookedMethod(MethodHookParam p){
                     try{
                         BluetoothDevice device=(BluetoothDevice)p.thisObject;
                         if(!active(device.getAddress()))return;
+                        diagnostic("TARGET_CONNECT session="+start);
                         for(Object a:p.args)if(a instanceof BluetoothGattCallback)installCallbacks(a.getClass());
                     }catch(Throwable ignored){}
                 }
-            });
-            Log.i(Policy.TAG,"Hook installed; capture only if target + time window configured");
-        }catch(Throwable e){Log.w(Policy.TAG,"Install failed: "+e.getClass().getSimpleName());}
+            }).size();
+            diagnostic("READY writeHooks="+writeHooks+" connectHooks="+connectHooks);
+        }catch(Throwable e){diagnostic("ERROR install="+e.getClass().getName());}
     }
-    private synchronized boolean active(String addr){
+    private synchronized void refreshConfig(){
         long elapsed=SystemClock.elapsedRealtime();
         if(elapsed-refreshed>=1000L){
             refreshed=elapsed;
             try {prefs.reload();mac=Policy.normalize(prefs.getString("mac",""));start=prefs.getLong("start",0L);stop=prefs.getLong("stop",0L);}
             catch(Throwable ignored){mac="";start=stop=0;}
+            boolean enabled=Policy.allowed(mac,start,stop,System.currentTimeMillis(),mac);
+            if(reportedStart!=start || reportedActive!=enabled){
+                reportedStart=start;reportedActive=enabled;
+                diagnostic("PREF session="+start+" validMac="+Policy.validMac(mac)+" active="+enabled);
+            }
         }
+    }
+    private synchronized boolean active(String addr){
+        refreshConfig();
         return Policy.allowed(mac,start,stop,System.currentTimeMillis(),addr);
     }
     private boolean match(BluetoothGatt g,BluetoothGattCharacteristic c,boolean tx){
@@ -94,7 +112,10 @@ public final class CaptureHook implements IXposedHookLoadPackage {
                 }catch(Throwable ignored){}
             }
         }
-        if(!hooks.isEmpty())Log.i(Policy.TAG,"Target callback hooks ready");
+        diagnostic("CALLBACK hooks="+hooks.size()+" session="+start);
     }
-    private void emit(String line){Log.i(Policy.TAG,"elapsed="+SystemClock.elapsedRealtime()+" "+line);}
+    private synchronized void emit(String line){
+        if(line.startsWith("TX "))txCount++;else if(line.startsWith("RX "))rxCount++;
+        Log.i(Policy.TAG,"session="+start+" elapsed="+SystemClock.elapsedRealtime()+" "+line);
+    }
 }

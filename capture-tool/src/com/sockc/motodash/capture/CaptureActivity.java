@@ -6,12 +6,18 @@ import android.content.SharedPreferences;
 import android.widget.*;
 import android.text.InputType;
 import android.view.View;
+import android.util.Log;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.util.concurrent.TimeUnit;
 public class CaptureActivity extends Activity {
     private SharedPreferences prefs;
     private EditText mac;
     private TextView status;
+    private TextView diagnosticStatus;
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
+        Log.i(Policy.TAG,"UI_OPEN v0.1.1");
         ScrollView scroll=new ScrollView(this);
         LinearLayout l=new LinearLayout(this); l.setOrientation(1); l.setPadding(40,40,40,40); scroll.addView(l); setContentView(scroll);
         TextView title=new TextView(this);title.setText("充电器 BLE 诊断");title.setTextSize(25);l.addView(title);
@@ -20,6 +26,9 @@ public class CaptureActivity extends Activity {
         status=new TextView(this);l.addView(status);
         Button start=new Button(this);start.setText("开始10分钟采集");l.addView(start);
         Button stop=new Button(this);stop.setText("停止采集");l.addView(stop);
+        diagnosticStatus=new TextView(this);diagnosticStatus.setText("尚未检查微信 Hook 状态");l.addView(diagnosticStatus);
+        Button check=new Button(this);check.setText("检查 Hook / 收发计数（Root）");l.addView(check);
+        check.setOnClickListener(v->checkLog(check));
         TextView export=new TextView(this);export.setText("采集结束后在 Termux 导出 MotoDashBleCapture 标签日志。日志可能含设备协议数据，请仅向可信人员分享。");l.addView(export);
         try {
             prefs=getSharedPreferences(Policy.PREF,Context.MODE_WORLD_READABLE);
@@ -34,9 +43,53 @@ public class CaptureActivity extends Activity {
             if(!Policy.validMac(a)){mac.setError("请输入完整 MAC");return;}
             long now=System.currentTimeMillis();
             boolean ok=prefs.edit().putString("mac",a).putLong("start",now).putLong("stop",now+Policy.WINDOW_MS).commit();
-            if(ok)showState();else status.setText("配置保存失败，未确认开启。");
+            if(ok){Log.i(Policy.TAG,"UI_START session="+now);showState();diagnosticStatus.setText("等待微信重启并连接后检查");}else status.setText("配置保存失败，未确认开启。");
         });
         stop.setOnClickListener(v->{if(prefs.edit().putLong("stop",0L).commit())showState();else status.setText("保存失败；采集最多10分钟后自动停止。");});
+    }
+    private void checkLog(Button check){
+        if(prefs==null){diagnosticStatus.setText("配置不可用");return;}
+        long session=prefs.getLong("start",0L);
+        if(session<=0){diagnosticStatus.setText("请先开始采集");return;}
+        check.setEnabled(false); diagnosticStatus.setText("读取本模块日志，请允许 Root（仅 logcat）");
+        new Thread(()->{
+            String result;
+            Process proc=null;
+            try{
+                proc=new ProcessBuilder("su","-c","logcat -b all -d -v epoch -s MotoDashBleCapture:V '*:S'").redirectErrorStream(true).start();
+                final Process child=proc;
+                new android.os.Handler(getMainLooper()).postDelayed(()->{if(child.isAlive())child.destroyForcibly();},10000L);
+                int ui=0,boot=0,entry=0,ready=0,config=0,target=0,callback=0,tx=0,rx=0,error=0;
+                try(BufferedReader br=new BufferedReader(new InputStreamReader(proc.getInputStream()))){
+                    String line;
+                    while((line=br.readLine())!=null){
+                        line=line.trim();
+                        if(!line.contains("MotoDashBleCapture"))continue;
+                        int pos=line.indexOf(' ');
+                        if(pos<=0)continue;
+                        try{if(Double.parseDouble(line.substring(0,pos))*1000+5<session)continue;}catch(NumberFormatException e){continue;}
+                        if(line.contains("UI_START session="+session))ui++;
+                        if(line.contains("BOOT v0.1.1"))boot++;
+                        if(line.contains("ENTRY v0.1.1"))entry++;
+                        if(line.contains("READY writeHooks="))ready++;
+                        if(line.contains("PREF session="+session) && line.contains("active=true"))config++;
+                        if(line.contains("TARGET_CONNECT session="+session))target++;
+                        if(line.contains("CALLBACK hooks=")&&line.contains("session="+session))callback++;
+                        if(line.contains("ERROR install="))error++;
+                        if(line.contains("session="+session+" elapsed=")){
+                            if(line.contains(" TX "))tx++;
+                            if(line.contains(" RX "))rx++;
+                        }
+                    }
+                }
+                boolean done=proc.waitFor(1,TimeUnit.SECONDS);
+                if(!done||proc.exitValue()!=0)result="Root 日志读取失败或超时，请检查授权。";
+                else if(prefs.getLong("start",0L)!=session)result="采集窗口已变化，请重新检查。";
+                else result="本工具日志："+ui+"\nLSPosed 注入："+boot+"\n微信进程入口："+entry+"\nHook 就绪："+ready+"\n配置读取："+config+"\n目标连接："+target+"\n回调准备："+callback+"\n发送 TX："+tx+" / 接收 RX："+rx+"\n安装错误："+error+(entry==0?"\n未观察到本次微信注入，检查 LSPosed 作用域和进程重启。":"");
+            }catch(Throwable e){result="读取失败："+e.getClass().getSimpleName();}
+            finally{if(proc!=null&&proc.isAlive())proc.destroyForcibly();}
+            final String report=result;runOnUiThread(()->{if(!isFinishing()){diagnosticStatus.setText(report);check.setEnabled(true);}});
+        },"capture-diagnostics").start();
     }
     private void showState(){
         long now=System.currentTimeMillis(), start=prefs.getLong("start",0), stop=prefs.getLong("stop",0);
