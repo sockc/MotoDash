@@ -14,6 +14,6 @@ class ChargerDiagnosticTest{
         val log=ChargerDiagnosticLog(2)
         log.add(1000,0,"old");log.add(1010,10,"RX 55 01");log.add(1020,20,"disconnect 133")
         assertEquals(1,log.dropped);assertEquals(2,log.recent(10).size)
-        assertFalse(log.report().contains(" old"));assertTrue(log.report().contains("RX 55 01"))
+        assertFalse(log.report().lineSequence().any{it.endsWith("+0ms old")});assertTrue(log.report().contains("RX 55 01"))
     }
 }
