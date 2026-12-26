@@ -1,4 +1,4 @@
-name: Android RC1 verification
+name: Android V0.15.7 RC5 verification
 on:
   push:
     branches: [dev/v0.15.7-rc1-ride-metrics]
@@ -64,12 +64,12 @@ jobs:
           actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' dist/signature.txt | tr '[:upper:]' '[:lower:]')
           [[ "$actual" == "$EXPECTED" ]]
           [[ "$actual" == "28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33" ]]
-          cp "$apk" dist/MotoDash-v0.15.7-rc1.apk
-          (cd dist && sha256sum MotoDash-v0.15.7-rc1.apk > SHA256SUMS)
+          cp "$apk" dist/MotoDash-v0.15.7.apk
+          (cd dist && sha256sum MotoDash-v0.15.7.apk > SHA256SUMS)
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: steps.signed.outputs.signed == 'true'
         with:
-          name: MotoDash-v0.15.7-rc1-fixed-signed
+          name: MotoDash-v0.15.7-fixed-signed
           path: dist/
           if-no-files-found: error

@@ -159,18 +159,29 @@ import java.util.Locale
     fun fmt(n:Double?,digits:Int=0)=n?.let{String.format(Locale.ROOT,"%."+digits+"f",it)}?:"—"
     fun range(consumption:Double?)=SessionStats.range(b?.remaining,consumption,prefs.nominalV,prefs.reserve)
     val combined=SessionStats.recentConsumption(SessionStats.combined(history.rows,d.session),d.pack)
-    Text("智能续航预测",fontWeight=FontWeight.Bold)
-    Text("综合 "+fmt(range(combined))+" km · 动态 "+fmt(range(profile?.recentConsumption))+" km")
-    Text("近10km移动电耗 "+fmt(profile?.recentConsumption,1)+" Wh/km · 有效里程 "+fmt(profile?.recentKm,1)+" km",fontSize=12.sp)
-    UiHelp("定速模型 · "+model.source.label+" · 5km有效加权样本起算","定速模型说明")
+    Text("续航预测",fontWeight=FontWeight.Bold)
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        listOf("综合续航" to combined,"动态续航" to profile?.recentConsumption).forEach{(label,consumption)->
+            Card(Modifier.weight(1f)){Column(Modifier.padding(10.dp)){
+                Text(label,fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(fmt(range(consumption))+" km",fontSize=24.sp,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.primary)
+                Text(fmt(consumption,1)+" Wh/km · 估算",fontSize=11.sp)
+            }}
+        }
+    }
+    Text("剩余能量 "+fmt(b?.remaining?.times(prefs.nominalV)?.div(1000),2)+" kWh · 预留 "+prefs.reserve+"% · 动态有效 "+fmt(profile?.recentKm,1)+" km",fontSize=12.sp)
+    Text("定速续航 · "+model.source.label,fontWeight=FontWeight.SemiBold)
+    Row(Modifier.fillMaxWidth()){Text("时速",Modifier.weight(1f),fontSize=11.sp);Text("电耗 / 学习",Modifier.weight(1.5f),fontSize=11.sp);Text("预测",Modifier.weight(1f),fontSize=11.sp)}
     for(n in 20..80 step 10){
         val bin=profile?.bin(n,System.currentTimeMillis())
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+        Row(Modifier.fillMaxWidth().padding(vertical=2.dp),horizontalArrangement=Arrangement.SpaceBetween){
             Text("$n km/h",modifier=Modifier.weight(1f))
-            Text(if(bin?.consumption==null)"学习中 "+fmt(bin?.km?:0.0,1)+" km" else fmt(bin.consumption,1)+" Wh/km",modifier=Modifier.weight(1.5f))
+            Column(Modifier.weight(1.5f)){
+                Text(if(bin?.consumption==null)"学习 "+fmt(bin?.km?:0.0,1)+" / 5 km" else fmt(bin.consumption,1)+" Wh/km",fontSize=12.sp)
+                LinearProgressIndicator(progress={((bin?.km?:0.0)/5).toFloat().coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth().padding(end=10.dp))
+            }
             Text(fmt(range(bin?.consumption))+" km",modifier=Modifier.weight(1f))
         }
     }
-    Text("剩余能量按剩余 Ah × 标称电压估算，续航按预留比例扣减；不保证实际行驶距离。",fontSize=12.sp)
+    UiHelp("剩余能量为剩余Ah × 标称电压估算，续航按预留比例扣减。定速模型 5km有效加权样本起算；不保证实际行驶距离。","预测口径")
 }
-

@@ -29,7 +29,8 @@ class BatteryLogSampler{
             integratedAh=old?.let{-(b.current+it.current)/2*dt})
         val event=if(old==null)"连接/恢复" else if(abs(p.soc-old.soc)>=2&&abs(p.remaining-old.remaining)>0.1&&
             abs(p.remaining-old.remaining)>abs((p.current+old.current)/2*dt)+0.2)"SOC/Ah 跳变"
-        else if(abs(p.soc-old.soc)>=2)"SOC 跳变" else ""
+        else if(abs(p.soc-old.soc)>=2)"SOC 跳变"
+        else if(p.ahChange!=null&&p.integratedAh!=null&&abs(p.ahChange-p.integratedAh)>0.2&&abs(p.ahChange)>0.1)"Ah 异常" else ""
         previous=p;previousAt=elapsed
         while(recent.isNotEmpty()&&wall-recent.first().at>60000)recent.removeFirst()
         val out=mutableListOf<BatteryLogPoint>()
@@ -38,7 +39,7 @@ class BatteryLogSampler{
         (currentAlarms-(prior?:emptySet())).forEach{out+=p.copy(event="BMS "+(if(prior==null)"首次观察 " else "触发 ")+it)}
         if(prior!=null)(prior-currentAlarms).forEach{out+=p.copy(event="BMS 恢复 "+it)}
         alarms=currentAlarms
-        if(event.startsWith("SOC")){
+        if(event.startsWith("SOC")||event.startsWith("Ah")){
             out+=recent.map{it.copy(event="跳变前")}
             eventUntil=elapsed+60000
         }
@@ -50,3 +51,4 @@ class BatteryLogSampler{
         return out
     }
 }
+
