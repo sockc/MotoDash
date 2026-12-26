@@ -77,10 +77,12 @@ public final class NiuHook implements IXposedHookLoadPackage {
         networkSampleAt=now;networkSample=readNetwork();
         return networkSample;
     }
+    @android.annotation.SuppressLint("MissingPermission") // The injected process uses its own checked permission, not the module manifest.
     private static String readNetwork() {
         try {
             Context c=appContext;
             if(c==null)return "unknown";
+            if(c.checkSelfPermission(android.Manifest.permission.ACCESS_NETWORK_STATE)!=android.content.pm.PackageManager.PERMISSION_GRANTED)return "unknown_permission";
             ConnectivityManager m=(ConnectivityManager)c.getSystemService(Context.CONNECTIVITY_SERVICE);
             if(m==null)return "unknown";
             Network n=m.getActiveNetwork();
