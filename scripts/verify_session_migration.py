@@ -13,7 +13,7 @@ fresh=sqlite3.connect(":memory:")
 fresh.execute(new)
 oldpoints=points.replace(",at REAL,voltage REAL,current REAL,power REAL,speed REAL,soc REAL,remaining REAL","")
 point_alters=[x for x in s if x.startswith("ALTER TABLE points")]
-for version in (1,2,3):
+for version in (1,2,3,4):
     db=sqlite3.connect(":memory:")
     db.execute(old)
     db.execute(oldpoints)
@@ -22,16 +22,21 @@ for version in (1,2,3):
     if version>=2:
         db.execute(alters[0])
         db.execute("UPDATE sessions SET discharge_ah=0.5")
-    if version==3:
+    if version>=3:
         for alter in alters[1:6]: db.execute(alter)
-    for alter in alters[(0 if version==1 else 1 if version==2 else 6):]: db.execute(alter)
-    for alter in point_alters: db.execute(alter)
-    assert db.execute("SELECT * FROM sessions").fetchone()==row+((0.5 if version>=2 else None),)+(None,)*9+(0,)
+    if version==4:
+        for alter in alters[6:-1]: db.execute(alter)
+        for alter in point_alters: db.execute(alter)
+        db.execute(alters[-1])
+    else:
+        for alter in alters[(0 if version==1 else 1 if version==2 else 6):]: db.execute(alter)
+        for alter in point_alters: db.execute(alter)
+    assert db.execute("SELECT * FROM sessions").fetchone()==row+((0.5 if version>=2 else None),)+(None,)*9+(0,None)
     assert db.execute("SELECT * FROM points").fetchone()==("id",15,8,24)+(None,)*7
     assert db.execute("PRAGMA table_info(sessions)").fetchall()==fresh.execute("PRAGMA table_info(sessions)").fetchall()
 cols,types=re.search(r'val sessions=Table\("sessions","([^"]+)"\.split\(" "\),"([^"]+)"\)',(base/"LocalBackup.kt").read_text()).groups()
 assert cols.split()==[r[1] for r in fresh.execute("PRAGMA table_info(sessions)")]
-assert len(types)==27
+assert len(types)==28
 fresh.execute(points)
 assert db.execute("PRAGMA table_info(points)").fetchall()==fresh.execute("PRAGMA table_info(points)").fetchall()
 pc,pt=re.search(r'val points=Table\("points","([^"]+)"\.split\(" "\),"([^"]+)"\)',(base/"LocalBackup.kt").read_text()).groups()
@@ -53,4 +58,4 @@ assert t.execute("PRAGMA table_info(telemetry)").fetchall()==a.execute("PRAGMA t
 cols,types=re.search(r'val telemetry=Table\("telemetry","([^"]+)"\.split\(" "\),"([^"]+)"\)',(base/"LocalBackup.kt").read_text()).groups()
 assert cols.split()==[r[1] for r in a.execute("PRAGMA table_info(telemetry)")]
 assert len(types)==len(cols.split())
-print("PASS SQLite v1/v2/v3 -> v4 ride/curve preservation and telemetry backup schema")
+print("PASS SQLite v1/v2/v3/v4 -> v5 ride/curve preservation and telemetry backup schema")
