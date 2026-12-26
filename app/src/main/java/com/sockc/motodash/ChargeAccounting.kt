@@ -1,23 +1,34 @@
 package com.sockc.motodash
 
 /** A user confirmation is distinct from an inferred BMS charge segment. */
-data class ChargeBill(val gridKwh:Double?,val paid:Double?,val rate:Double?){
+data class ChargeBill(val gridKwh:Double?,val paid:Double?,val rate:Double?,val electricityFee:Double?=null,val serviceFee:Double?=null){
     init {require(gridKwh==null||gridKwh.isFinite()&&gridKwh>0&&gridKwh<=10000)
         require(paid==null||paid.isFinite()&&paid in 0.0..1000000.0)
-        require(rate==null||rate.isFinite()&&rate in 0.0..10000.0)}
-    val estimatedFee get()=if(paid==null&&gridKwh!=null&&rate!=null)gridKwh*rate else null
-    fun encode()=listOf(gridKwh,paid,rate).joinToString("|"){it?.toString()?:""}
+        require(rate==null||rate.isFinite()&&rate in 0.0..10000.0)
+        require(listOf(electricityFee,serviceFee).all{it==null||it.isFinite()&&it in 0.0..1000000.0})}
+    val actualPaid get()=paid?:if(electricityFee!=null&&serviceFee!=null)electricityFee+serviceFee else null
+    val actualRate get()=if(actualPaid!=null&&gridKwh!=null)actualPaid!!/gridKwh else null
+    val estimatedFee get()=if(actualPaid==null&&gridKwh!=null&&rate!=null)gridKwh*rate else null
+    fun encode()=listOf(gridKwh,paid,rate,electricityFee,serviceFee).joinToString("|"){it?.toString()?:""}
     companion object{
-        fun decode(s:String):ChargeBill{require(s.length<=128);val p=s.split("|");require(p.size==3);fun value(i:Int)=p[i].takeIf{it.isNotEmpty()}?.toDouble()
-            return ChargeBill(value(0),value(1),value(2))}
+        fun decode(s:String):ChargeBill{require(s.length<=128);val p=s.split("|");require(p.size in listOf(3,5));fun value(i:Int)=p.getOrNull(i)?.takeIf{it.isNotEmpty()}?.toDouble()
+            return ChargeBill(value(0),value(1),value(2),value(3),value(4))}
     }
 }
 data class ChargeCycle(val endingId:String,val previousEnd:Long,val end:Long,val km:Double,val netAh:Double?,val netWh:Double,val rideCount:Int,val unconfirmed:Boolean,val actualCostPer100:Double?)
 object ChargeAccounting{
+    fun csv(rows:List<SessionRecord>,raw:List<SessionRecord>,bills:Map<String,ChargeBill>):String=buildString{
+        appendLine("id,pack,start_iso,end_iso,raw_ids,confirmed_external,measured_seconds,wall_seconds,missing_seconds,gaps,measured_in_Ah,measured_in_kWh,measured_net_in_Ah,measured_net_in_kWh,counter_gap_Ah,bms_charge_seconds,bms_gap_charge_seconds,soc_start,soc_end,first_voltage,last_voltage,grid_kWh,paid,electricity_fee,service_fee,actual_rate,estimated_fee,efficiency_pct")
+        rows.filter{it.kind==SessionKind.CHARGE}.forEach{r->
+            val d=ChargeContinuity.breakdown(r,raw);val b=bills[r.id]
+            appendLine(listOf(r.id,r.pack.takeLast(8),java.time.Instant.ofEpochMilli(r.start),java.time.Instant.ofEpochMilli(r.end),ChargeContinuity.rawIds(r).joinToString("|"),b!=null,
+                d.measuredSeconds,d.wallSeconds,d.missingSeconds,d.gapCount,r.chargeAh,r.chargeWh/1000,r.netAh?.let{-it},-r.netWh/1000,d.counterGapAh,d.bmsChargeSeconds,d.gapChargeSeconds,r.startSoc,r.endSoc,r.evidence?.firstV,r.evidence?.lastV,b?.gridKwh,b?.actualPaid,b?.electricityFee,b?.serviceFee,b?.actualRate,b?.estimatedFee,b?.let{efficiency(r,it)}).joinToString(","){csvCell(it)})
+        }
+    }
     fun efficiency(r:SessionRecord,b:ChargeBill):Double?{
         val grid=b.gridKwh?:return null
         val wall=(r.end-r.start)/1000.0
-        if(r.kind!=SessionKind.CHARGE||wall<=0||r.seconds/wall<0.8||r.gapEnd||r.segments.size>1)return null
+        if(r.kind!=SessionKind.CHARGE||wall<=0||r.seconds/wall<0.98||r.gapEnd)return null
         val net=(r.chargeWh-r.dischargeWh)/1000
         return (net/grid*100).takeIf{it in 0.0..100.0}
     }
@@ -35,7 +46,7 @@ object ChargeAccounting{
                 val net=rides.mapNotNull{it.netAh}.takeIf{it.size==rides.size&&it.isNotEmpty()}?.sum()
                 // A fill-to-fill comparison only with similar final SOC, no other recorded charging,
                 // all rides high-confidence, and actual paid fee. Not proof against off-device charging.
-                val cost=bills[b.id]?.paid?.takeIf{km>0&&rides.isNotEmpty()&&!unknown&&rides.all{it.usable}&&kotlin.math.abs(a.endSoc-b.endSoc)<=2}
+                val cost=bills[b.id]?.actualPaid?.takeIf{km>0&&rides.isNotEmpty()&&!unknown&&rides.all{it.usable}&&kotlin.math.abs(a.endSoc-b.endSoc)<=2}
                     ?.let{it*100/km}
                 out+=ChargeCycle(b.id,a.end,b.end,km,net,wh,rides.size,unknown,cost)
             }

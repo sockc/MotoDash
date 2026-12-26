@@ -11,7 +11,7 @@ object StatsReports{
     fun day(r:SessionRecord,zone:ZoneId=ZoneId.systemDefault())=Instant.ofEpochMilli(r.start).atZone(zone).toLocalDate()
     fun totals(rows:List<SessionRecord>,bills:Map<String,ChargeBill>):ReportTotals{
         val rides=rows.filter{it.kind==SessionKind.RIDE};val charges=rows.filter{it.kind==SessionKind.CHARGE}
-        val ah=rides.mapNotNull{it.netAh};val fees=charges.mapNotNull{bills[it.id]?.paid}
+        val ah=rides.mapNotNull{it.netAh};val fees=charges.mapNotNull{bills[it.id]?.actualPaid}
         return ReportTotals(rides.size,rides.sumOf{it.km},rides.sumOf{it.netWh},ah.takeIf{it.isNotEmpty()}?.sum(),ah.size,
             SessionStats.totals(rides).whPerKm,RideStatistics.summarize(rides).high.kmAh.value,rides.sumOf{it.seconds},charges.sumOf{it.chargeWh},charges.count{it.id in bills},fees.takeIf{it.isNotEmpty()}?.sum(),fees.size)
     }

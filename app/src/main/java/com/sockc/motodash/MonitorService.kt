@@ -130,7 +130,7 @@ class MonitorService:Service(){
             // Recording modes affect rides only; charge and battery health remain independent.
             val historySpeed=speed?.takeIf{it.source!=SpeedSource.VEHICLE||t-it.at<=1500}
             if(b!=null&&k!=null)AdvancedStore.sample(this@MonitorService,k,MeasureSample(d.batteryAt,wall-(t-d.batteryAt),b,historySpeed,allow))else AdvancedStore.pause(this@MonitorService)
-            val sample=if(b!=null&&k!=null&&(allow||charging||tracker.active?.kind==SessionKind.CHARGE))SessionSample(k,t,wall,historySpeed?.kmh,b.power.toDouble(),b.current,b.soc,b.delta,(b.temperatures+listOf(b.mos,b.balanceTemp)).maxOrNull()?:b.mos,historySpeed?.source,b.counters.chargeAh,b.counters.dischargeAh,b.voltage,b.remaining,routeFix?.takeIf{routeEnabled&&allow&&t-routeFixElapsed in 0..2999}) else null
+            val sample=if(b!=null&&k!=null&&(allow||charging||tracker.active?.kind==SessionKind.CHARGE))SessionSample(k,t,wall,historySpeed?.kmh,b.power.toDouble(),b.current,b.soc,b.delta,(b.temperatures+listOf(b.mos,b.balanceTemp)).maxOrNull()?:b.mos,historySpeed?.source,b.counters.chargeAh,b.counters.dischargeAh,b.voltage,b.remaining,routeFix?.takeIf{routeEnabled&&allow&&t-routeFixElapsed in 0..2999},b.counters.chargeSeconds) else null
             if(b!=null&&k!=null)BmsArchiveStore.saveTelemetry(this@MonitorService,k,batteryLog.step(k,d.batteryAt,wall-(t-d.batteryAt),b,historySpeed,allow))else batteryLog.reset()
             val energy=if(allow&&historySpeed!=null&&k!=null&&b!=null)EnergySample(k,historySpeed.source,t,historySpeed.kmh,b.power.toDouble()) else null
             val priorTrip=tracker.liveRide
@@ -272,7 +272,7 @@ class MonitorService:Service(){
     private fun stopLogs(message:String){logIndex=null;logSentAt=0;data.update{it.copy(logs=it.logs.stop(message))}}
     private fun finishSession(reason:String="监控停止"){
         val wasRide=tracker.liveRide!=null||rideGate.admitted
-        tracker.finish(gap=reason=="连接中断")?.let{SessionStore.save(this,it)}
+        tracker.finish(gap=true)?.let{SessionStore.save(this,it)}
         rideGate.reset(reason);lastEnergy=null;RangeLearningStore.step(this,null,System.currentTimeMillis())
         packKey=null;reminders.reset()
         data.update{it.copy(session=null,tripLive=null,recording=false,reminders=emptySet(),rideEndReason=if(wasRide)reason else it.rideEndReason)}

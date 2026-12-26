@@ -6,7 +6,7 @@ import java.util.Locale
 import java.util.UUID
 
 enum class SessionKind { RIDE, CHARGE }
-data class SessionSample(val pack:String,val elapsed:Long,val wall:Long,val speed:Double?,val power:Double,val current:Double,val soc:Int,val delta:Int,val temperature:Int,val speedSource:SpeedSource?=null,val cumIn:Double?=null,val cumOut:Double?=null,val voltage:Double?=null,val remaining:Double?=null,val fix:RouteFix?=null)
+data class SessionSample(val pack:String,val elapsed:Long,val wall:Long,val speed:Double?,val power:Double,val current:Double,val soc:Int,val delta:Int,val temperature:Int,val speedSource:SpeedSource?=null,val cumIn:Double?=null,val cumOut:Double?=null,val voltage:Double?=null,val remaining:Double?=null,val fix:RouteFix?=null,val chargeCounterSeconds:Long?=null)
 data class SessionRecord(
     val id:String,val pack:String,val kind:SessionKind,val start:Long,val end:Long,
     val seconds:Double=0.0,val km:Double=0.0,val dischargeWh:Double=0.0,val chargeWh:Double=0.0,val chargeAh:Double=0.0,
@@ -99,8 +99,8 @@ class SessionTracker(private val ids:()->String={UUID.randomUUID().toString()}){
         }
         val moving=s.speed?.let{it>=2.0}==true
         if(moving)lastMoving=s.elapsed
-        val charging=s.power< -100&&s.current< -1
         val prevKind=record?.kind
+        val charging=(s.power< -100&&s.current< -1)||(prevKind==SessionKind.CHARGE&&s.power< -10&&s.current< -0.1)
         // Motion takes precedence (including regenerative braking). Stationary ride pauses up to five minutes.
         val kind=when{
             keepRide&&prevKind==SessionKind.RIDE->SessionKind.RIDE
@@ -153,7 +153,7 @@ class SessionTracker(private val ids:()->String={UUID.randomUUID().toString()}){
                     coveredSeconds=(r.coveredSeconds?:0.0)+covered,movingSeconds=(r.movingSeconds?:0.0)+movingTime,pairedWh=(r.pairedWh?:0.0)+pairedWh,pairedAh=(r.pairedAh?:0.0)+pairedAh,estimatedSeconds=(r.estimatedSeconds?:0.0)+estimated,endIn=s.cumIn?.takeIf{r.endIn!=null&&it>=r.endIn},endOut=s.cumOut?.takeIf{r.endOut!=null&&it>=r.endOut})
                 record=updated
                 if(updated.qualified&&(lastCheckpoint==0.0||updated.seconds-lastCheckpoint>=15.0)){
-                    out+=checkpoint(updated,s);lastCheckpoint=updated.seconds
+                    out+=checkpoint(if(updated.kind==SessionKind.CHARGE)updated.copy(gapEnd=true)else updated,s);lastCheckpoint=updated.seconds
                 }
             }else if(r!=null){
                 record=r.copy(evidence=r.evidence?.sample(if(kind==SessionKind.RIDE)s else s.copy(fix=null),null,r.km,r.pairedWh?:0.0,true),end=s.wall,endSoc=s.soc,endIn=s.cumIn?.takeIf{r.endIn!=null&&it>=r.endIn},endOut=s.cumOut?.takeIf{r.endOut!=null&&it>=r.endOut},maxDelta=maxOf(r.maxDelta,s.delta),

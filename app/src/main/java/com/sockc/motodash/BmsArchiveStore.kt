@@ -88,6 +88,16 @@ object BmsArchiveStore{
         visitTelemetry(context,pack,HistoryWindow((window.from-2500L).coerceAtLeast(0L),window.to)){builder.accept(it)}
         return builder.result()
     }
+    fun chargePauseEvidence(context:Context,pack:String,parts:List<SessionRecord>):PauseResult{
+        val gaps=parts.sortedBy{it.start}.zipWithNext().mapNotNull{(a,b)->(a.end to b.start).takeIf{b.start>a.end}}
+        var pause=0.0;var observed=0.0
+        for(gap in gaps){
+            val builder=ChargePauseEvidence(listOf(gap))
+            visitTelemetry(context,pack,HistoryWindow(gap.first,gap.second)){builder.accept(it)}
+            val result=builder.result();pause+=result.pauseSeconds;observed+=result.observedGapSeconds
+        }
+        return PauseResult(pause,observed)
+    }
     fun traces(context:Context,pack:String,window:HistoryWindow,metrics:List<BatteryHistoryMetric>):BatteryTraceResult{
         val builder=BatteryTraceBuilder(window,metrics)
         visitTelemetry(context,pack,window){builder.accept(it)}

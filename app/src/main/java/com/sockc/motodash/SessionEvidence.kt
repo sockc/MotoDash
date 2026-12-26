@@ -17,14 +17,16 @@ data class SessionEvidence(
     val bins:Map<Int,RideBin> = emptyMap(),val outW:Double=0.0,val inW:Double=0.0,val outA:Double=0.0,val inA:Double=0.0,
     val minV:Double?=null,val firstAh:Double?=null,val lastAh:Double?=null,
     val sources:Set<String> = emptySet(),val sourceSwitches:Int=0,val lastSource:String?=null,val socJumps:Int=0,
-    val route:List<RouteDot> = emptyList(),val routeTruncated:Boolean=false,val routeBroken:Boolean=false
+    val route:List<RouteDot> = emptyList(),val routeTruncated:Boolean=false,val routeBroken:Boolean=false,
+    val firstV:Double?=null,val lastV:Double?=null,val firstChargeSeconds:Long?=null,val lastChargeSeconds:Long?=null
 ){
     fun sample(s:SessionSample,previous:SessionSample?,km:Double,netWh:Double,routeGap:Boolean=false):SessionEvidence{
         val source=s.speedSource?.name?.takeIf{s.speed!=null}
         val volt=s.voltage?.takeIf{it.isFinite()&&it>0}
         val next=copy(outW=maxOf(outW,s.power),inW=maxOf(inW,-s.power),outA=maxOf(outA,s.current),inA=maxOf(inA,-s.current),
             minV=if(volt==null)minV else minV?.let{minOf(it,volt)}?:volt,
-            lastAh=s.remaining?.takeIf{it.isFinite()&&it>=0},sources=if(source==null)sources else sources+source,
+            lastAh=s.remaining?.takeIf{it.isFinite()&&it>=0},lastV=volt,
+            lastChargeSeconds=s.chargeCounterSeconds?.takeIf{lastChargeSeconds!=null&&it>=lastChargeSeconds},sources=if(source==null)sources else sources+source,
             sourceSwitches=sourceSwitches+if(source!=null&&lastSource!=null&&source!=lastSource)1 else 0,lastSource=source?:lastSource,
             socJumps=socJumps+if(previous!=null&&kotlin.math.abs(s.soc-previous.soc)>2)1 else 0,
             routeBroken=routeBroken||routeGap||s.fix==null)
@@ -46,9 +48,9 @@ data class SessionEvidence(
     fun merge(b:SessionEvidence):SessionEvidence=copy(
         outW=maxOf(outW,b.outW),inW=maxOf(inW,b.inW),outA=maxOf(outA,b.outA),inA=maxOf(inA,b.inA),
         minV=listOfNotNull(minV,b.minV).minOrNull(),lastAh=b.lastAh,sources=sources+b.sources,sourceSwitches=sourceSwitches+b.sourceSwitches,
-        socJumps=socJumps+b.socJumps,route=emptyList(),routeTruncated=false,routeBroken=true)
+        socJumps=socJumps+b.socJumps,lastV=b.lastV,lastChargeSeconds=b.lastChargeSeconds?.takeIf{lastChargeSeconds!=null&&b.firstChargeSeconds!=null&&b.firstChargeSeconds>=lastChargeSeconds},route=emptyList(),routeTruncated=false,routeBroken=true)
     companion object{
-        fun start(s:SessionSample)=SessionEvidence(firstAh=s.remaining?.takeIf{it.isFinite()&&it>=0}).sample(s,null,0.0,0.0)
+        fun start(s:SessionSample)=SessionEvidence(firstAh=s.remaining?.takeIf{it.isFinite()&&it>=0},firstV=s.voltage?.takeIf{it.isFinite()&&it>0},firstChargeSeconds=s.chargeCounterSeconds?.takeIf{it>=0},lastChargeSeconds=s.chargeCounterSeconds?.takeIf{it>=0}).sample(s,null,0.0,0.0)
         fun bins(rows:List<SessionRecord>):Map<Int,RideBin>{
             val out=sortedMapOf<Int,RideBin>()
             rows.filter{it.kind==SessionKind.RIDE}.forEach{r->r.evidence?.bins?.forEach{(i,b)->out[i]=(out[i]?:RideBin())+b}}
@@ -60,17 +62,17 @@ data class SessionEvidence(
 /** Compact versioned text, strict parser also used by backup import. No Android dependency. */
 object EvidenceCodec{
     private fun d(v:Double?)=v?.toString()?:""
-    fun encode(e:SessionEvidence):String=listOf("1",
-        listOf(d(e.outW),d(e.inW),d(e.outA),d(e.inA),d(e.minV),d(e.firstAh),d(e.lastAh),e.sourceSwitches,e.socJumps,e.sources.sorted().joinToString("+"),e.lastSource?:"",if(e.routeTruncated)1 else 0).joinToString(","),
+    fun encode(e:SessionEvidence):String=listOf("2",
+        listOf(d(e.outW),d(e.inW),d(e.outA),d(e.inA),d(e.minV),d(e.firstAh),d(e.lastAh),e.sourceSwitches,e.socJumps,e.sources.sorted().joinToString("+"),e.lastSource?:"",if(e.routeTruncated)1 else 0,d(e.firstV),d(e.lastV),e.firstChargeSeconds?.toString()?:"",e.lastChargeSeconds?.toString()?:"").joinToString(","),
         e.bins.toSortedMap().entries.joinToString(";"){(i,b)->listOf(i,b.km,b.seconds,b.outWh,b.inWh,b.outAh,b.inAh,b.count).joinToString(",")},
         e.route.joinToString(";"){p->listOf(p.at,p.latitude,p.longitude,p.km,p.netWh,if(p.gap)1 else 0).joinToString(",")}).joinToString("|")
     fun decode(s:String):SessionEvidence{
         require(s.length<=200000)
-        val parts=s.split("|");require(parts.size==4&&parts[0]=="1")
+        val parts=s.split("|");require(parts.size==4&&parts[0] in listOf("1","2"))
         fun num(v:String)=v.toDouble().also{require(it.isFinite())}
         fun positive(v:String)=num(v).also{require(it>=0)}
         fun optional(v:String)=v.takeIf{it.isNotEmpty()}?.let(::positive)
-        val a=parts[1].split(",");require(a.size==12)
+        val a=parts[1].split(",");require(a.size==if(parts[0]=="1")12 else 16)
         val sources=a[9].split("+").filter{it.isNotEmpty()}.toSet()
         require(sources.all{it in setOf("GPS","FUSED","VEHICLE")})
         require(a[10].isEmpty()||a[10] in sources)
@@ -85,6 +87,6 @@ object EvidenceCodec{
         }
         require(route.size<=1024&&route.zipWithNext().all{(x,y)->y.at>x.at&&y.km>=x.km}&&a[11] in setOf("0","1"))
         return SessionEvidence(bins,positive(a[0]),positive(a[1]),positive(a[2]),positive(a[3]),optional(a[4]),optional(a[5]),optional(a[6]),sources,
-            a[7].toInt().also{require(it>=0)},a[10].takeIf{it.isNotEmpty()},a[8].toInt().also{require(it>=0)},route,a[11]=="1")
+            a[7].toInt().also{require(it>=0)},a[10].takeIf{it.isNotEmpty()},a[8].toInt().also{require(it>=0)},route,a[11]=="1",firstV=a.getOrNull(12)?.let(::optional),lastV=a.getOrNull(13)?.let(::optional),firstChargeSeconds=a.getOrNull(14)?.takeIf{it.isNotEmpty()}?.toLong()?.also{require(it>=0)},lastChargeSeconds=a.getOrNull(15)?.takeIf{it.isNotEmpty()}?.toLong()?.also{require(it>=0)})
     }
 }
