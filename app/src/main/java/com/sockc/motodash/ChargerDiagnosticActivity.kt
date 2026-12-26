@@ -24,12 +24,16 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
 class ChargerDiagnosticActivity:ComponentActivity(){
     private lateinit var probe:ChargerProbe
+    private val rootReader=ChargerRootLogReader()
+    private var bridgeEnabled by mutableStateOf(false)
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         probe=ChargerProbe(applicationContext)
@@ -38,16 +42,17 @@ class ChargerDiagnosticActivity:ComponentActivity(){
             val theme=getSharedPreferences("motodash",Context.MODE_PRIVATE).getString("phone_theme","auto")
             val dark=when(theme){"day"->false;"night"->true;else->isSystemInDarkTheme()}
             MaterialTheme(colorScheme=if(dark)darkColorScheme()else lightColorScheme()){
-                Surface(Modifier.fillMaxSize()){ChargerDiagnosticScreen(probe){finish()}}
+                Surface(Modifier.fillMaxSize()){ChargerDiagnosticScreen(probe,rootReader,bridgeEnabled,{bridgeEnabled=it;if(!it)rootReader.cancel()}){finish()}}
             }
         }
     }
     // A brief app switch is intentional for observing the official client. Five-minute
     // diagnostic deadline still applies. No new foreground service or wake lock.
-    override fun onDestroy(){if(::probe.isInitialized)probe.close();super.onDestroy()}
+    override fun onStop(){bridgeEnabled=false;rootReader.cancel();super.onStop()}
+    override fun onDestroy(){rootReader.cancel();if(::probe.isInitialized)probe.close();super.onDestroy()}
 }
 
-@Composable private fun ChargerDiagnosticScreen(probe:ChargerProbe,onBack:()->Unit){
+@Composable private fun ChargerDiagnosticScreen(probe:ChargerProbe,rootReader:ChargerRootLogReader,bridgeEnabled:Boolean,onBridge:(Boolean)->Unit,onBack:()->Unit){
     val state by probe.state.collectAsState()
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
@@ -58,6 +63,39 @@ class ChargerDiagnosticActivity:ComponentActivity(){
     var selectedSession by remember{mutableStateOf<Long?>(null)}
     var importing by remember{mutableStateOf(false)}
     var importError by remember{mutableStateOf<String?>(null)}
+    var bridgeSnapshot by remember{mutableStateOf<ChargerBridgeStatus.Snapshot?>(null)}
+    var bridgeError by remember{mutableStateOf<String?>(null)}
+    var bridgeNow by remember{mutableLongStateOf(System.currentTimeMillis())}
+    var lastPollOk by remember{mutableStateOf(false)}
+    var bridgeConfirm by remember{mutableStateOf(false)}
+    LaunchedEffect(bridgeEnabled){
+        bridgeSnapshot=null;bridgeError=null;lastPollOk=false
+        if(bridgeEnabled){
+            val start=android.os.SystemClock.elapsedRealtime()
+            while(android.os.SystemClock.elapsedRealtime()-start<600_000L){
+                try{
+                    val value=withContext(Dispatchers.IO){
+                        val raw=rootReader.poll()
+                        ChargerBridgeStatus.parse(raw,System.currentTimeMillis())
+                    }
+                    bridgeSnapshot=value;bridgeError=null;lastPollOk=true
+                }catch(e:CancellationException){throw e}
+                catch(e:Exception){bridgeError="读取失败：检查 Root 授权与 LSPosed 日志";lastPollOk=false}
+                delay(3000)
+            }
+            onBridge(false)
+        }
+    }
+    LaunchedEffect(bridgeEnabled){
+        while(bridgeEnabled){bridgeNow=System.currentTimeMillis();delay(1000)}
+    }
+    if(bridgeConfirm)AlertDialog(
+        onDismissRequest={bridgeConfirm=false},
+        title={Text("开启临时微信只读桥接？")},
+        text={Text("需要 Root，仅筛选现有 BLE Capture 模块日志，不读取聊天内容、不发送充电指令。退出本页或切到后台即停止，最长10分钟。请先在采集模块开启本次会话并让官方小程序正常连接。")},
+        confirmButton={TextButton(onClick={bridgeConfirm=false;onBridge(true)}){Text("开启")}},
+        dismissButton={TextButton(onClick={bridgeConfirm=false}){Text("取消")}}
+    )
     val importCapture=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri!=null)scope.launch{
             importing=true;importError=null;imported=null;selectedSession=null
@@ -87,8 +125,21 @@ class ChargerDiagnosticActivity:ComponentActivity(){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 TextButton(onClick=onBack){Text("返回")}
                 Text("充电器诊断",fontSize=22.sp,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
-                Text("RC2",fontSize=12.sp,color=MaterialTheme.colorScheme.primary)
+                Text("RC3",fontSize=12.sp,color=MaterialTheme.colorScheme.primary)
             }
+            Text("微信实时只读桥接",fontWeight=FontWeight.SemiBold)
+            Text("依赖官方小程序与 BLE Capture 采集模块，非独立蓝牙连接。停止更新后自动标记历史，不写入统计。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            if(bridgeEnabled){
+                OutlinedButton(onClick={onBridge(false)},modifier=Modifier.fillMaxWidth()){Text("停止桥接")}
+                val fresh=lastPollOk&&ChargerBridgeStatus.isFresh(bridgeSnapshot,bridgeNow)
+                bridgeError?.let{Text(it,color=MaterialTheme.colorScheme.error,fontSize=12.sp)}
+                Text(if(fresh)"实时 · 微信桥接" else "等待新状态 / 已停止更新",fontWeight=FontWeight.Bold)
+                bridgeSnapshot?.reading?.let{r->ChargerReadingCard(r,if(fresh)"实时 · 微信桥接" else "最后快照 · 非实时")}
+                bridgeSnapshot?.let{Text("当前日志窗口有效状态 ${it.count} 条",fontSize=12.sp)}
+            }else{
+                Button(onClick={bridgeConfirm=true},enabled=!state.active&&!state.scanning,modifier=Modifier.fillMaxWidth()){Text("启动微信只读桥接（Root）")}
+            }
+            HorizontalDivider()
             Text("充电器数据 · 抓包导入",fontWeight=FontWeight.SemiBold)
             Text("MLC-CS2600-PFC 已验证电压、电流、累计充入Ah、双温度及阶段。导入结果为历史快照，不是实时连接；不会保存至骑行或充电统计。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             Button(onClick={importCapture.launch(arrayOf("*/*"))},enabled=!importing,modifier=Modifier.fillMaxWidth()){Text(if(importing)"解析中..." else "导入 BLE Capture 日志")}
@@ -132,14 +183,14 @@ class ChargerDiagnosticActivity:ComponentActivity(){
             if(!state.active){
                 OutlinedTextField(address,{address=it},label={Text("充电器 MAC（可空，按 MBJ_ 名称扫描）")},singleLine=true,modifier=Modifier.fillMaxWidth(),enabled=!state.scanning)
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                    Button(onClick={withPermission{probe.scan(address)}},enabled=!state.scanning,modifier=Modifier.weight(1f)){Text(if(state.scanning)"扫描中" else "扫描充电器")}
-                    OutlinedButton(onClick={withPermission{probe.connect(ChargerDevice("指定充电器",mac,null),retry)}},enabled=direct&&!state.scanning,modifier=Modifier.weight(1f)){Text("按 MAC 连接")}
+                    Button(onClick={withPermission{probe.scan(address)}},enabled=!state.scanning&&!bridgeEnabled,modifier=Modifier.weight(1f)){Text(if(state.scanning)"扫描中" else "扫描充电器")}
+                    OutlinedButton(onClick={withPermission{probe.connect(ChargerDevice("指定充电器",mac,null),retry)}},enabled=direct&&!state.scanning&&!bridgeEnabled,modifier=Modifier.weight(1f)){Text("按 MAC 连接")}
                 }
                 state.devices.forEach{device->
                     Card(Modifier.fillMaxWidth()){
                         Row(Modifier.padding(10.dp),verticalAlignment=Alignment.CenterVertically){
                             Column(Modifier.weight(1f)){Text(device.name,fontWeight=FontWeight.Bold);Text(device.address+" · "+(device.rssi?:"—")+" dBm",fontSize=12.sp)}
-                            TextButton(onClick={withPermission{probe.connect(device,retry)}}){Text("连接")}
+                            TextButton(onClick={withPermission{probe.connect(device,retry)}},enabled=!bridgeEnabled){Text("连接")}
                         }
                     }
                 }

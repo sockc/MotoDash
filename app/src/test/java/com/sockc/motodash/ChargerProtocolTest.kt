@@ -69,4 +69,21 @@ class ChargerProtocolTest{
         val tx=ChargerCaptureImport.parse(f.mapIndexed{i,b->record(10000,i+1,b,false)}.joinToString("\n"))
         assertEquals(0,tx.sessions.single().statusCount)
     }
+    @Test fun liveBridgeRejectsStaleAndNewEmptySession(){
+        val rows=split(status()).mapIndexed{i,b->record(10000,i+1,b)}
+        val snapshot=ChargerBridgeStatus.parse(rows.joinToString("\n"),10010)
+        assertEquals(1,snapshot.count)
+        assertTrue(ChargerBridgeStatus.isFresh(snapshot,10010))
+        assertFalse(ChargerBridgeStatus.isFresh(snapshot,26000))
+        assertFalse(ChargerBridgeStatus.isFresh(snapshot,10000))
+        val next=ChargerBridgeStatus.parse((rows+"MotoDashBleCapture ts=11000 PREF session=11000 validMac=true active=true").joinToString("\n"),11001)
+        assertEquals(11000L,next.sessionMs)
+        assertNull(next.reading)
+        assertFalse(ChargerBridgeStatus.isFresh(next,11001))
+        assertNull(ChargerBridgeStatus.parse(rows.joinToString("\n"),610001).reading)
+        val missing=ChargerBridgeStatus.parse(rows.filterIndexed{i,_->i!=2}.joinToString("\n"),10010)
+        assertNull(missing.reading)
+        val duplicate=ChargerBridgeStatus.parse((rows+rows).joinToString("\n"),10010)
+        assertEquals(1,duplicate.count)
+    }
 }
