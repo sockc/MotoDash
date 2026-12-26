@@ -40,6 +40,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -211,6 +212,7 @@ class MainActivity:ComponentActivity(){
     override fun onStop(){MonitorService.phoneVisible.value=false;super.onStop()}
 }
 private fun fmt(v:Double?,digits:Int=1)=v?.let{String.format(Locale.US,"%."+digits+"f",it)}?:"—"
+private fun formatBatteryTime(at:Long,pattern:String="MM-dd HH:mm:ss")=java.time.format.DateTimeFormatter.ofPattern(pattern).withZone(java.time.ZoneId.systemDefault()).format(java.time.Instant.ofEpochMilli(at))
 private fun batteryMode(b:Battery?)=when {
     b==null -> "未连接"
     b.power< -20 -> "充电"
@@ -318,46 +320,98 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     if(b!=null && b.protection!=0L)Text("BMS 报告保护状态，请停车核对原始设备信息",color=amber,fontSize=13.sp)
     UiHelp(if(m.range==null)"同一电池需累计至少 3 km 有效骑行数据才能估算续航。" else "历史电耗估算 · "+fmt(m.prefs.nominalV,0)+"V 标称 · 预留 "+m.prefs.reserve+"% · 仅供参考",if(m.range==null)"续航学习中" else "续航 · 估算")
 }
-@Composable private fun BatteryPanel(b:Battery?,wide:Boolean){
-    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-        Metric("最高单体",b?.cells?.maxOrNull()?.let{fmt(it/1000.0,3)+" V"}?:"—",Modifier.weight(1f))
-        Metric("最低单体",b?.cells?.minOrNull()?.let{fmt(it/1000.0,3)+" V"}?:"—",Modifier.weight(1f))
-        Metric("压差",b?.let{it.delta.toString()+" mV"}?:"—",Modifier.weight(1f),mint)
-    }
+@Composable private fun BatteryPanel(b:Battery?,wide:Boolean,live:Boolean=true,speed:Double?=null){
     if(b==null){Text("暂无电池数据，请连接保护板。",color=muted);return}
     BatteryStrip(b)
-    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){Metric("总电压",fmt(b.voltage,2)+" V",Modifier.weight(1f));Metric("电池温度",(b.temperatures.maxOrNull()?.toString()?:"—")+" °C",Modifier.weight(1f));Metric("MOS 温度",b.mos.toString()+" °C",Modifier.weight(1f))}
-    CellVoltageChart(b)
-    val cols=4
-    b.cells.chunked(cols).forEachIndexed{row,cells->
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            cells.forEachIndexed{col,mv->Metric("#"+(row*cols+col+1),fmt(mv/1000.0,3)+" V",Modifier.weight(1f),if(mv==b.cells.minOrNull())amber else if(mv==b.cells.maxOrNull())mint else ink)}
-            repeat(cols-cells.size){Spacer(Modifier.weight(1f))}
-        }
+    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        Metric("总电压",fmt(b.voltage,2)+" V",Modifier.weight(1f))
+        Metric(if(b.current<0)"充入电流" else "放电电流",fmt(b.current,2)+" A",Modifier.weight(1f))
+        Metric(if(b.power<0)"充入功率" else "放电功率",fmt(b.power/1000.0,2)+" kW",Modifier.weight(1f))
     }
-    Text("MOS "+b.mos+"°C · 均衡 "+b.balanceTemp+"°C")
-    Text(b.temperatures.mapIndexed{i,v->"T"+(i+1)+" "+v+"°C"}.joinToString(" · "))
-    Text("MOS 状态 · 充电 "+mosLabel(b.chargeMos)+" / 放电 "+mosLabel(b.dischargeMos),fontSize=13.sp)
-    UiHelp("保护位：0x"+b.protection.toULong().toString(16)+" · 告警位：0x"+b.warning.toULong().toString(16)+" · 充电MOS "+b.chargeMos+" · 放电MOS "+b.dischargeMos,"原始 BMS 状态")
+    if(live)ChargingPanel(b,speed,showSoc=false)
+    val min=b.cells.minOrNull();val max=b.cells.maxOrNull()
+    fun ids(v:Int?)=if(min==max)"全部" else b.cells.mapIndexedNotNull{i,mv->if(mv==v)i+1 else null}.joinToString("/")
+    if(b.cells.isNotEmpty()){
+        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            Metric("最低 "+(if(min==max)"" else "#")+ids(min),fmt(min?.div(1000.0),3)+" V",Modifier.weight(1f),if(min!=max)amber else ink)
+            Metric("最高 "+(if(min==max)"" else "#")+ids(max),fmt(max?.div(1000.0),3)+" V",Modifier.weight(1f),if(min!=max)mint else ink)
+        }
+        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            Metric("平均单体",fmt(b.cells.average()/1000,3)+" V",Modifier.weight(1f))
+            Metric("电芯压差",b.delta.toString()+" mV",Modifier.weight(1f))
+        }
+        var sorted by rememberSaveable{mutableStateOf(false)}
+        var picked by rememberSaveable{mutableIntStateOf(-1)}
+        Row(verticalAlignment=Alignment.CenterVertically){Text("电芯 · ${b.cells.size} 串",fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
+            FilterChip(!sorted,{sorted=false},label={Text("编号")});Spacer(Modifier.width(4.dp));FilterChip(sorted,{sorted=true},label={Text("电压")})}
+        val cells=b.cells.withIndex().let{if(sorted)it.sortedWith(compareBy<IndexedValue<Int>>{it.value}.thenBy{it.index}) else it.toList()}
+        CellVoltageChart(cells,picked){picked=it}
+        BoxWithConstraints(Modifier.fillMaxWidth()){
+            val cols=if(maxWidth.value/LocalDensity.current.fontScale>=390)5 else if(maxWidth.value/LocalDensity.current.fontScale>=300)4 else 3
+            Column(verticalArrangement=Arrangement.spacedBy(4.dp)){
+                cells.chunked(cols).forEach{row->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                    row.forEach{cell->val color=if(min==max)ink else if(cell.value==min)amber else if(cell.value==max)mint else ink
+                        Surface(Modifier.weight(1f).clickable{picked=cell.index},shape=RoundedCornerShape(8.dp),color=if(picked==cell.index)color.copy(alpha=.15f) else panel){
+                            Column(Modifier.padding(6.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                                Text("#${cell.index+1}",fontSize=11.sp,color=muted)
+                                Text(fmt(cell.value/1000.0,3)+" V",fontSize=12.sp,color=color,fontWeight=FontWeight.SemiBold)
+                            }
+                        }
+                    };repeat(cols-row.size){Spacer(Modifier.weight(1f))}
+                }}
+            }
+        }
+        if(picked in b.cells.indices)Text("电芯 #${picked+1} · "+fmt(b.cells[picked]/1000.0,3)+" V · 相对平均 "+fmt(b.cells[picked]-b.cells.average(),1)+" mV",fontSize=12.sp,color=muted)
+    }
+    Text("温度",fontWeight=FontWeight.Bold)
+    val temperatures=b.temperatures.mapIndexed{i,v->"T${i+1}" to v}+listOf("MOS" to b.mos,"均衡" to b.balanceTemp)
+    temperatures.chunked(3).forEach{row->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+        row.forEach{(label,value)->Metric(label,"$value °C",Modifier.weight(1f))};repeat(3-row.size){Spacer(Modifier.weight(1f))}
+    }}
+    Text("最高温度 ${temperatures.maxOf{it.second}} °C",fontSize=12.sp,color=muted)
+    Text("BMS 状态",fontWeight=FontWeight.Bold)
+    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        Metric("充电 MOS",mosLabel(b.chargeMos),Modifier.weight(1f))
+        Metric("放电 MOS",mosLabel(b.dischargeMos),Modifier.weight(1f))
+    }
+    val observed=BmsFlags.alarms(b)
+    val alarms=observed.filter{it.startsWith("告警·")}
+    val protections=observed.filter{it.startsWith("保护·")}
+    val running=BmsFlags.labels(b.warning and BmsFlags.alarmMask.inv())
+    Text("运行状态 · "+running.joinToString(" · ").ifEmpty{"无报告"},fontSize=12.sp,color=muted)
+    Text("告警 · "+alarms.joinToString(" · "){it.substringAfter("·")}.ifEmpty{"未观测"},fontSize=12.sp,color=if(alarms.isNotEmpty())amber else muted)
+    Text("保护 · "+protections.joinToString(" · "){it.substringAfter("·")}.ifEmpty{"未观测"},fontSize=12.sp,color=if(protections.isNotEmpty())amber else muted)
+    if(live&&observed.isNotEmpty())Text("请停车核对保护板告警或保护状态。",color=amber,fontSize=12.sp)
+    AdvancedBatteryDetails(b)
 }
 private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
-@Composable private fun CellVoltageChart(b:Battery){
-    if(b.cells.isEmpty())return
-    val low=b.cells.minOrNull()?:return
-    val high=b.cells.maxOrNull()?:return
-    val normal=blue;val minColor=amber;val maxColor=mint
+@Composable private fun CellVoltageChart(cells:List<IndexedValue<Int>>,picked:Int,onPick:(Int)->Unit){
+    if(cells.isEmpty())return
+    val low=cells.minOf{it.value};val high=cells.maxOf{it.value}
+    val floor=(low-5).coerceAtLeast(0);val ceil=high+5
+    val normal=blue;val minColor=amber;val maxColor=mint;val gridColor=muted.copy(alpha=.26f)
     Card(colors=CardDefaults.cardColors(containerColor=panel)){
         Column(Modifier.fillMaxWidth().padding(8.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
-            Text("电芯电压 · ${b.cells.size} 串",fontSize=13.sp,fontWeight=FontWeight.SemiBold)
-            Canvas(Modifier.fillMaxWidth().height(60.dp)){
-                val cell=size.width/b.cells.size
-                val floor=(low-5).coerceAtLeast(0);val scale=(high+5-floor).coerceAtLeast(1)
-                b.cells.forEachIndexed{i,mv->
-                    val height=(size.height*(mv-floor)/scale).coerceIn(1f,size.height)
-                    drawRect(if(mv==low&&low!=high)minColor else if(mv==high&&low!=high)maxColor else normal,Offset(i*cell+cell*.14f,size.height-height),Size(cell*.72f,height))
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                Column(Modifier.height(94.dp),verticalArrangement=Arrangement.SpaceBetween){
+                    Text(fmt(ceil/1000.0,3),fontSize=10.sp,color=muted)
+                    Text(fmt((ceil+floor)/2000.0,3),fontSize=10.sp,color=muted)
+                    Text(fmt(floor/1000.0,3),fontSize=10.sp,color=muted)
+                }
+                Canvas(Modifier.weight(1f).height(94.dp).pointerInput(cells){detectTapGestures{pt->
+                    onPick(cells[(pt.x/size.width.coerceAtLeast(1)*cells.size).toInt().coerceIn(cells.indices)].index)
+                }}){
+                    val width=size.width/cells.size;val scale=(ceil-floor).coerceAtLeast(1)
+                    repeat(3){i->val y=size.height*i/2;drawLine(gridColor,Offset(0f,y),Offset(size.width,y),1.dp.toPx())}
+                    cells.forEachIndexed{i,cell->
+                        val h=(size.height*(cell.value-floor)/scale).coerceIn(1f,size.height)
+                        val color=if(low==high)normal else if(cell.value==low)minColor else if(cell.value==high)maxColor else normal
+                        drawRect(color,Offset(i*width+width*.14f,size.height-h),Size(width*.72f,h))
+                        if(picked==cell.index)drawRect(maxColor,Offset(i*width+width*.09f,0f),Size(width*.82f,size.height),style=Stroke(1.dp.toPx()))
+                    }
                 }
             }
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text("#1",fontSize=10.sp,color=muted);Text(fmt((low-5).coerceAtLeast(0)/1000.0,3)+"–"+fmt((high+5)/1000.0,3)+" V · 非零基线",fontSize=10.sp,color=muted);Text("#${b.cells.size}",fontSize=10.sp,color=muted)}
+            Text("V · 非零基线 · 点选柱或电芯查看数值",fontSize=10.sp,color=muted)
         }
     }
 }
@@ -625,6 +679,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun DashboardScreen(d:Dashboard,vehicle:VehicleState,sessions:SessionHistory,settings:DashboardSettings,update:(DashboardSettings)->Unit,prefs:RidePreferences,updatePrefs:(RidePreferences)->Unit,phoneTheme:String,updateTheme:(String)->Unit,onDemo:()->Unit,onOverlay:()->Unit,onScan:()->Unit,onConnect:(String,AntChannel)->Unit,onStop:()->Unit,onReset:()->Unit,onReadLogs:(Int,Int)->Unit,onStopLogs:()->Unit,onVehicle:(String,String?)->Unit,openRelease:()->Unit){
     var now by remember{mutableLongStateOf(SystemClock.elapsedRealtime())}
     LaunchedEffect(Unit){while(true){now=SystemClock.elapsedRealtime();delay(500)}}
@@ -650,6 +705,8 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     var historyTab by rememberSaveable{mutableStateOf(false)}
     var chargeTab by rememberSaveable{mutableStateOf(false)}
     var batteryTab by rememberSaveable{mutableIntStateOf(0)}
+    val batteryState=rememberSaveableStateHolder()
+    var telemetryTarget by rememberSaveable(pack){mutableStateOf<Long?>(null)}
     var settingsPage by rememberSaveable{mutableStateOf("")}
     BackHandler(tab==4&&settingsPage.isNotEmpty()){settingsPage=""}
     val scroll=rememberScrollState()
@@ -659,7 +716,34 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     }}){inset->
         Row(Modifier.fillMaxSize().padding(inset)){
             if(wide)NavigationRail(containerColor=panel){labels.forEachIndexed{i,label->NavigationRailItem(selected=tab==i,onClick={tab=i},icon={NavGlyph(i,tab==i)},label={Text(label,fontSize=10.sp)})}}
-            Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal=10.dp,vertical=6.dp).verticalScroll(scroll),verticalArrangement=Arrangement.spacedBy(6.dp)){
+            if(tab==1){
+                Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal=10.dp,vertical=6.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        Column(Modifier.weight(1f)){
+                            Text("电池 "+(pack?.takeLast(8)?:"未选择"),fontSize=19.sp,fontWeight=FontWeight.Bold)
+                            val stamp=if(b!=null)System.currentTimeMillis()-(displayNow-d.batteryAt).coerceAtLeast(0L) else cachedBattery?.capturedAt
+                            Text(stamp?.let{"更新 "+formatBatteryTime(it)}?:"尚无读取记录",fontSize=11.sp,color=muted)
+                        }
+                        StatusLabel(if(b!=null)"BMS 在线" else if(cachedBattery!=null)"历史快照" else "BMS 离线",b!=null)
+                    }
+                    val pages=listOf("详情","BMS日志","电芯分析","容量续航","报警历史","采样日志")
+                    ScrollableTabRow(selectedTabIndex=batteryTab.coerceIn(pages.indices),containerColor=bg,edgePadding=0.dp){
+                        pages.forEachIndexed{i,name->Tab(selected=batteryTab==i,onClick={batteryTab=i},text={Text(name,fontSize=12.sp)})}
+                    }
+                    batteryState.SaveableStateProvider((pack?:"none")+":"+batteryTab){
+                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                            when(batteryTab){
+                                0->BatteryPanel(b?:cachedBattery?.battery,wide,b!=null,speed)
+                                1->AntLogPanel(d.logs,b!=null,pack,onReadLogs,onStopLogs)
+                                2->BatteryHealthPanel(b,pack)
+                                3->{Rc4RangePanel(d,prefs);CapacityPanel(b,pack,sessions,d.session,prefs)}
+                                4->AlarmHistoryPanel(pack,b){telemetryTarget=it;batteryTab=5}
+                                5->BatteryTelemetryPanel(pack,telemetryTarget){telemetryTarget=null}
+                            }
+                        }
+                    }
+                }
+            }else Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal=10.dp,vertical=6.dp).verticalScroll(scroll),verticalArrangement=Arrangement.spacedBy(6.dp)){
                 if(tab!=4||settingsPage.isEmpty())Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
                     Text(if(tab==4)"设置" else labels[tab],fontSize=20.sp,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
                     if(tab!=4)StatusLabel(if(b!=null)"BMS 在线 · "+batteryMode(b) else d.status,b!=null)
@@ -677,24 +761,6 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                         ChargingPanel(b,speed)
                         TextButton(onClick={tab=2;chargeTab=true;historyTab=false}){Text("充电记录")}
                         
-                    }
-                    1->{
-                        Tabs(listOf("电池详情","BMS 日志","电芯分析","容量 / 续航","报警历史","采样日志"),batteryTab){batteryTab=it}
-                        when(batteryTab){
-                            0->{
-                                if(cachedBattery!=null){
-                                    val at=java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(java.time.ZoneId.systemDefault()).format(java.time.Instant.ofEpochMilli(cachedBattery.capturedAt))
-                                    Text("离线缓存 · 最后读取 $at",color=amber,fontSize=12.sp,fontWeight=FontWeight.SemiBold)
-                                    Text("以下为历史快照，并非实时电池状态。",color=muted,fontSize=11.sp)
-                                }
-                                BatteryPanel(b?:cachedBattery?.battery,wide);AdvancedBatteryDetails(b?:cachedBattery?.battery);ChargingPanel(b,speed)
-                            }
-                            1->AntLogPanel(d.logs,b!=null,pack,onReadLogs,onStopLogs)
-                            2->BatteryHealthPanel(b,pack)
-                            3->{Rc4RangePanel(d,prefs);CapacityPanel(b,pack,sessions,d.session,prefs)}
-                            5->BatteryTelemetryPanel(pack)
-                            else->AlarmHistoryPanel(pack)
-                        }
                     }
                     2->{
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
@@ -729,30 +795,33 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     var count by rememberSaveable{mutableIntStateOf(20)}
     val storage by BmsArchiveStore.state.collectAsState()
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-        FilterChip(selected=!showArchive,onClick={showArchive=false},label={Text("同步记录")})
-        FilterChip(selected=showArchive,onClick={showArchive=true},label={Text("历史记录")})
+        FilterChip(selected=!showArchive,onClick={showArchive=false},label={Text("板内同步")})
+        FilterChip(selected=showArchive,onClick={showArchive=true},label={Text("本地归档")})
     }
     storage.error?.let{Text(it,color=amber,fontSize=12.sp)}
+    val contextPack=pack
+    val summary by produceState<Pair<Int,Long?>?>(null,contextPack,storage.revision){
+        value=if(contextPack==null)null else withContext(Dispatchers.IO){runCatching{BmsArchiveStore.logs(context,contextPack,0).total to BmsArchiveStore.latestLogTime(context,contextPack)}.getOrNull()}
+    }
+    Text("归档 "+(summary?.first?.toString()?:"—")+" 条 · 上次同步 "+(summary?.second?.let{formatBatteryTime(it)}?:"—"),fontSize=12.sp,color=muted)
     if(showArchive){ArchivePanel(pack,storage.revision);return}
     var indexText by rememberSaveable{mutableStateOf("1")}
     val index=indexText.toIntOrNull()?.takeIf{it in 1..65535}
-    Text("同步 BMS 日志",fontWeight=FontWeight.Bold)
-    Text("停车后读取，按 BMS 序号同步至本地。事件时间为累计运行时间。",fontSize=12.sp,color=muted)
-    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-        FilterChip(selected=count==20,onClick={count=20},enabled=!page.running,label={Text("20 条")})
-        FilterChip(selected=count==100,onClick={count=100},enabled=!page.running,label={Text("批量 100 条")})
-    }
-    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-        OutlinedTextField(value=indexText,onValueChange={if(it.length<=5&&it.all{c->c.isDigit()})indexText=it},label={Text("起始序号")},singleLine=true,enabled=!page.running,modifier=Modifier.weight(1f))
-        if(page.running)OutlinedButton(onClick=stop){Text("停止")}
-        else Button(onClick={index?.let{read(it,count)}},enabled=online&&index!=null){Text("读取")}
-    }
-    Text(page.status+" · 已读取 "+page.rows.size+" / "+(page.limit-page.start+1),fontSize=12.sp,color=if(page.running)mint else muted)
-    if(!online)Text("尚无实时连接，当前页面只显示已读取记录。",fontSize=12.sp,color=amber)
-    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-        OutlinedButton(onClick={val n=(page.start-page.batchSize).coerceAtLeast(1);indexText=n.toString();read(n,count)},enabled=online&&!page.running&&page.start>1,modifier=Modifier.weight(1f)){Text("上一页")}
+    if(!online)Text("BMS 离线 · 仅查看已读取资料",color=amber,fontSize=12.sp)
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        if(page.running)OutlinedButton(onClick=stop,modifier=Modifier.weight(1f)){Text("停止")}
+        else Button(onClick={index?.let{read(it,count)}},enabled=online&&index!=null,modifier=Modifier.weight(1f)){Text("读取")}
         OutlinedButton(onClick={indexText=page.next.toString();read(page.next,count)},enabled=online&&!page.running&&page.rows.isNotEmpty()&&page.next<=65535,modifier=Modifier.weight(1f)){Text("继续读取")}
     }
+    DetailDisclosure("高级读取选项"){
+        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            FilterChip(selected=count==20,onClick={count=20},enabled=!page.running,label={Text("20 条")})
+            FilterChip(selected=count==100,onClick={count=100},enabled=!page.running,label={Text("100 条")})
+        }
+        OutlinedTextField(value=indexText,onValueChange={if(it.length<=5&&it.all{c->c.isDigit()})indexText=it},label={Text("起始序号")},singleLine=true,enabled=!page.running,modifier=Modifier.fillMaxWidth())
+        OutlinedButton(onClick={val n=(page.start-page.batchSize).coerceAtLeast(1);indexText=n.toString();read(n,count)},enabled=online&&!page.running&&page.start>1){Text("上一批")}
+    }
+    Text(page.status+" · 已读取 "+page.rows.size+" / "+(page.limit-page.start+1),fontSize=12.sp,color=if(page.running)mint else muted)
     if(page.rows.isNotEmpty()){
         OutlinedButton(onClick={
             val clip=ClipData.newPlainText("MotoDash BMS 历史",page.rows.joinToString("\n\n"){it.report()})
@@ -767,12 +836,12 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
             Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
                 Text("#"+log.index+"  "+log.title,fontWeight=FontWeight.SemiBold)
                 Text("运行 "+log.runtime+" · 事件 "+log.event,fontSize=11.sp,color=muted)
-                log.values.chunked(2).forEach{pair->
+                DetailDisclosure("事件数值"){log.values.chunked(2).forEach{pair->
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                         pair.forEach{v->Text(v.label+" "+v.display(),modifier=Modifier.weight(1f),fontSize=13.sp)}
                         if(pair.size==1)Spacer(Modifier.weight(1f))
                     }
-                }
+                }}
             }
         }
     }
@@ -865,7 +934,8 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                 Text(if(r.kind==SessionKind.RIDE)fmt(r.km,2)+" km · "+fmt(r.dischargeWh/1000,3)+" kWh 放电 · "+fmt(r.consumption,1)+" Wh/km" else fmt(r.chargeWh/1000,3)+" kWh · "+fmt(r.chargeAh,2)+" Ah",fontSize=16.sp,fontWeight=FontWeight.SemiBold)
                 if(r.kind==SessionKind.RIDE)Text("净耗 "+fmt(r.netAh,2)+" Ah · 电效 "+fmt(r.kmPerAh,2)+" km/Ah · 回充 "+fmt(r.chargeAh,2)+" Ah",fontSize=12.sp,color=if(r.estimatedMetrics)amber else muted)
                 Text(fmt(r.seconds/60,1)+" min 实测 · SOC "+r.startSoc+"% → "+r.endSoc+"% · 电池 "+r.pack.takeLast(8),fontSize=11.sp,color=muted)
-                if(r.estimatedMetrics)StatusLabel("含估算 / 缺失")
+                r.samplingLabel?.let{StatusLabel(it)}
+                if(r.kind==SessionKind.CHARGE&&r.estimatedMetrics)StatusLabel("含估算 / 缺失")
                 if(r.segments.size>1)Text("合并 "+r.segments.size+" 段 · 未观测 "+fmt(((r.end-r.start)/1000.0-r.seconds).coerceAtLeast(0.0)/60,1)+" min · 计数差 "+fmt(ChargeContinuity.counterGap(r),3)+" Ah",fontSize=12.sp,color=amber)
                 TextButton(onClick={selected=if(selected==r.id)null else r.id}){Text(if(selected==r.id)"收起曲线" else "行程详情 / 曲线")}
                 if(selected==r.id){Text("最大压差 "+r.maxDelta+" mV · 最高温度 "+r.maxTemp+" °C",fontSize=12.sp,color=muted);if(r.kind==SessionKind.RIDE){
@@ -926,86 +996,191 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     }
 }
 
-@Composable private fun BatteryTelemetryPanel(pack:String?){
+@Composable private fun CsvExportButton(filename:String,label:String="导出 CSV",write:(java.io.Writer)->Unit){
+    val context=LocalContext.current;val scope=rememberCoroutineScope()
+    var busy by remember{mutableStateOf(false)}
+    // Freeze the selected pack/range at the time the picker opens.
+    var pending by remember{mutableStateOf<((java.io.Writer)->Unit)?>(null)}
+    val launcher=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")){uri->
+        val job=pending;pending=null
+        if(uri!=null&&job!=null)scope.launch{
+            busy=true
+            val result=withContext(Dispatchers.IO){runCatching{context.contentResolver.openOutputStream(uri,"wt")?.bufferedWriter(Charsets.UTF_8)?.use{job(it)}?:error("无法打开文件")}}
+            busy=false;Toast.makeText(context,if(result.isSuccess)"导出完成" else "导出失败",Toast.LENGTH_SHORT).show()
+        }
+    }
+    TextButton(onClick={pending=write;launcher.launch(filename)},enabled=!busy&&pending==null){Text(if(busy)"导出中" else label)}
+}
+@Composable private fun HistoryChart(title:String,unit:String,digits:Int,trace:HistoryTrace,window:HistoryWindow,selected:Long?,onSelect:(Long)->Unit,expanded:Boolean=false){
+    val c=blue;val grid=muted.copy(alpha=.28f);val accent=mint
+    val dots=remember(trace,window){trace.dots.filter{it.at in window.from..window.to}}
+    val min=dots.minOfOrNull{it.value};val max=dots.maxOfOrNull{it.value}
+    val point=selected?.let{at->dots.minByOrNull{kotlin.math.abs(it.at-at)}}?.takeIf{selected!=null&&kotlin.math.abs(it.at-selected)<=maxOf(45000L,(window.to-window.from)/100)}
+    Text(title+" · "+if(min!=null&&max!=null)fmt(min,digits)+"–"+fmt(max,digits)+" "+unit else "暂无数据",fontSize=13.sp,fontWeight=FontWeight.SemiBold)
+    Text(point?.let{formatBatteryTime(it.at)+" · "+fmt(it.value,digits)+" "+unit}?: "点选或长按滑动查看真实采样",fontSize=11.sp,color=muted)
+    if(min==null||max==null)return
+    val range=(max-min).coerceAtLeast(if(digits==0)1.0 else Math.pow(10.0,-digits.toDouble()))
+    val span=(window.to-window.from).coerceAtLeast(1)
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+        Column(Modifier.height(if(expanded)250.dp else 150.dp),verticalArrangement=Arrangement.SpaceBetween){
+            Text(fmt(max,digits),fontSize=10.sp,color=muted);Text(fmt((max+min)/2,digits),fontSize=10.sp,color=muted);Text(fmt(min,digits),fontSize=10.sp,color=muted)
+        }
+        Canvas(Modifier.weight(1f).height(if(expanded)250.dp else 150.dp)
+            .pointerInput(window){detectTapGestures{pt->onSelect(window.from+(pt.x/size.width.coerceAtLeast(1)*span).toLong().coerceIn(0,span))}}
+            .pointerInput(window){detectDragGesturesAfterLongPress{change,_->change.consume();onSelect(window.from+(change.position.x/size.width.coerceAtLeast(1)*span).toLong().coerceIn(0,span))}}){
+            fun pos(p:HistoryDot)=Offset(((p.at-window.from).toDouble()/span*size.width).toFloat().coerceIn(0f,size.width),(size.height*(1-(p.value-min)/range)).toFloat().coerceIn(0f,size.height))
+            repeat(3){i->val y=size.height*i/2;drawLine(grid,Offset(0f,y),Offset(size.width,y),1.dp.toPx())}
+            dots.zipWithNext().forEach{(a,b)->if(!b.breakBefore)drawLine(c,pos(a),pos(b),1.6.dp.toPx())}
+            dots.forEachIndexed{i,p->if(i==0||p.breakBefore||i==dots.lastIndex)drawCircle(c,2.dp.toPx(),pos(p))}
+            selected?.takeIf{it in window.from..window.to}?.let{at->val x=((at-window.from).toDouble()/span*size.width).toFloat();drawLine(accent,Offset(x,0f),Offset(x,size.height),1.dp.toPx())}
+            point?.let{drawCircle(accent,4.dp.toPx(),pos(it))}
+        }
+    }
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+        Text(formatBatteryTime(window.from,"MM-dd HH:mm"),fontSize=10.sp,color=muted)
+        Text(unit,fontSize=10.sp,color=muted)
+        Text(formatBatteryTime(window.to,"MM-dd HH:mm"),fontSize=10.sp,color=muted)
+    }
+}
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable private fun BatteryTelemetryPanel(pack:String?,target:Long?=null,onTargetHandled:()->Unit={}){
     val context=LocalContext.current
-    var page by remember(pack){mutableIntStateOf(0)}
-    var events by remember(pack){mutableStateOf(false)}
-    var refresh by remember{mutableIntStateOf(0)}
-    var rows by remember(pack,page,events){mutableStateOf<List<BatteryLogPoint>>(emptyList())}
-    var error by remember{mutableStateOf(false)}
     if(pack==null){Text("请选择电池",color=muted);return}
-    LaunchedEffect(pack,page,events,refresh){
-        val r=withContext(Dispatchers.IO){runCatching{BmsArchiveStore.telemetry(context,pack,page,events)}}
-        rows=r.getOrDefault(emptyList());error=r.isFailure
+    val today=java.time.LocalDate.now().toString()
+    var period by rememberSaveable{mutableIntStateOf(1)}
+    var customStart by rememberSaveable{mutableStateOf(today)}
+    var customEnd by rememberSaveable{mutableStateOf(today)}
+    var anchor by rememberSaveable{mutableLongStateOf(System.currentTimeMillis())}
+    var focus by rememberSaveable{mutableStateOf<Long?>(null)}
+    var eventOnly by rememberSaveable{mutableStateOf(false)}
+    var page by rememberSaveable{mutableIntStateOf(0)}
+    var first by rememberSaveable{mutableStateOf(BatteryHistoryMetric.VOLTAGE.name)}
+    var second by rememberSaveable{mutableStateOf("")}
+    val metric=BatteryHistoryMetric.valueOf(first)
+    val metrics=listOfNotNull(metric,BatteryHistoryMetric.entries.firstOrNull{it.name==second&&it!=metric})
+    var selected by rememberSaveable{mutableStateOf<Long?>(null)}
+    var expanded by rememberSaveable{mutableStateOf(false)}
+    val range=when(period){
+        0->HistoryWindow(anchor-600000,anchor);1->HistoryWindow(anchor-3600000,anchor)
+        2->HistoryWindow(anchor-86400000,anchor);3->HistoryWindow(anchor-7*86400000L,anchor)
+        4->HistoryWindow.dates(customStart,customEnd)
+        else->focus?.let{HistoryWindow(it-1800000,it+1800000)}
     }
-    Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
-        FilterChip(selected=!events,onClick={events=false;page=0},label={Text("全部")})
-        FilterChip(selected=events,onClick={events=true;page=0},label={Text("SOC 跳变")})
-        TextButton(onClick={refresh++}){Text("刷新")}
-        TextButton(onClick={
-            val csv=buildString{
-                appendLine("time_ms,V,A,W,SOC,Ah,delta_mV,temp_C,MOS_C,speed_kmh,source,event,cells_mV,cumulative_charge_Ah,cumulative_discharge_Ah,remaining_change_Ah,integrated_change_Ah")
-                rows.asReversed().forEach{r->appendLine(listOf(r.at,r.voltage,r.current,r.power,r.soc,r.remaining,r.delta,r.temp,r.mos,r.speed?:"",r.source,r.event,r.cells.replace(",",";"),r.cumIn?:"",r.cumOut?:"",r.ahChange?:"",r.integratedAh?:"").joinToString(","))}
-            }
-            context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("BMS CSV",csv))
-        }){Text("复制 CSV")}
+    LaunchedEffect(target){if(target!=null){focus=target;period=5;page=0;selected=target;onTargetHandled()}}
+    var zoomStart by remember(range){mutableFloatStateOf(0f)}
+    var zoomEnd by remember(range){mutableFloatStateOf(1f)}
+    val window=range?.let{r->HistoryWindow(r.from+((r.to-r.from)*zoomStart).toLong(),r.from+((r.to-r.from)*zoomEnd).toLong())}
+    var rows by remember(pack,range,page,eventOnly){mutableStateOf<List<BatteryLogPoint>?>(null)}
+    var trace by remember(pack,range,first,second){mutableStateOf<BatteryTraceResult?>(null)}
+    var error by remember(pack,range,page,first,second){mutableStateOf(false)}
+    LaunchedEffect(pack,range,page,eventOnly,anchor){
+        if(range!=null){val result=withContext(Dispatchers.IO){runCatching{BmsArchiveStore.telemetry(context,pack,page,eventOnly,window=range)}};rows=result.getOrNull();error=result.isFailure}
     }
-    Text("仅记录实际收到的数据 · 常规明细约 30 天，跳变证据保留。离线没有采样。",fontSize=11.sp,color=muted)
-    if(error)Text("读取失败",color=amber)
-    if(rows.isEmpty())Text("暂无采样",color=muted)
-    val ordered=rows.asReversed()
-    if(ordered.isNotEmpty()){
-        val start=ordered.first().at
-        fun chartPoints(value:(BatteryLogPoint)->Double)=ordered.map{r->SessionPoint("",(r.at-start)/1000,(value(r)*100).toInt(),0)}
-        SessionChart("总电压","V",chartPoints{it.voltage},{it.delta/100.0},blue)
-        SessionChart("剩余容量","Ah",chartPoints{it.remaining},{it.delta/100.0},mint)
-        SessionChart("压差","mV",chartPoints{it.delta.toDouble()},{it.delta/100.0},amber)
-        SessionChart("温度","°C",chartPoints{it.temp.toDouble()},{it.delta/100.0},amber)
-        SessionChart("SOC","%",chartPoints{it.soc.toDouble()},{it.delta/100.0},mint)
+    LaunchedEffect(pack,range,first,second,anchor){
+        if(range!=null){val result=withContext(Dispatchers.IO){runCatching{BmsArchiveStore.traces(context,pack,range,metrics)}};trace=result.getOrNull();if(result.isFailure)error=true}
     }
+    Tabs(listOf("10分钟","1小时","24小时","7天","自定义","事件附近"),period){period=it;page=0;selected=null;anchor=System.currentTimeMillis();if(it==5)focus=focus?:anchor}
+    if(period==4)Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        DateField("开始",customStart,Modifier.weight(1f)){customStart=it;page=0}
+        DateField("结束",customEnd,Modifier.weight(1f)){customEnd=it;page=0}
+    }
+    val exportOnly=eventOnly
+    Row(verticalAlignment=Alignment.CenterVertically){
+        Text("时间范围内真实采样",Modifier.weight(1f),fontSize=12.sp,color=muted)
+        TextButton(onClick={anchor=System.currentTimeMillis();page=0}){Text("刷新")}
+        if(range!=null)CsvExportButton("MotoDash-sampling.csv"){BmsArchiveStore.exportTelemetry(context,pack,range,exportOnly,it)}
+    }
+    if(range==null||window==null){Text("请核对开始和结束日期",color=amber);return}
+    Tabs(BatteryHistoryMetric.entries.map{it.label},metric.ordinal){first=BatteryHistoryMetric.entries[it].name}
+    DetailDisclosure("双指标对比"){
+        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+            FilterChip(second.isEmpty(),{second=""},label={Text("单图")})
+            BatteryHistoryMetric.entries.filter{it!=metric}.forEach{m->FilterChip(second==m.name,{second=m.name},label={Text(m.label)})}
+        }
+    }
+    val result=trace
+    if(result==null)Text("读取时间范围曲线…",color=muted) else{
+        Text("${result.sampleCount} 个采样 · 断线/缺失不连线",fontSize=11.sp,color=muted)
+        Row(verticalAlignment=Alignment.CenterVertically){
+            TextButton(onClick={expanded=!expanded}){Text(if(expanded)"缩小图表" else "放大图表")}
+            TextButton(onClick={zoomStart=0f;zoomEnd=1f},enabled=zoomStart>0f||zoomEnd<1f){Text("重置缩放")}
+        }
+        RangeSlider(value=zoomStart..zoomEnd,onValueChange={if(it.endInclusive-it.start>=.01f){zoomStart=it.start;zoomEnd=it.endInclusive}})
+        result.traces.zip(metrics).forEach{(series,m)->
+            HistoryChart(m.label,m.unit,m.digits,series,window,selected,{selected=it},expanded)
+            Text("有效 ${series.samples} · 曲线断点 ${series.gaps}",fontSize=11.sp,color=muted)
+        }
+    }
+    HorizontalDivider()
+    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){
+        FilterChip(!eventOnly,{eventOnly=false;page=0},label={Text("全部明细")})
+        FilterChip(eventOnly,{eventOnly=true;page=0},label={Text("SOC/Ah事件")})
+    }
+    if(error)Text("读取失败，请刷新",color=amber)
+    val data=rows.orEmpty()
+    if(rows==null)Text("读取明细…",color=muted) else if(data.isEmpty())Text("暂无采样",color=muted)
     Row(verticalAlignment=Alignment.CenterVertically){
         TextButton(onClick={page--},enabled=page>0){Text("上一页")}
         Text("第 "+(page+1)+" 页",fontSize=12.sp)
-        TextButton(onClick={page++},enabled=rows.size==100){Text("下一页")}
+        TextButton(onClick={page++},enabled=data.size==100){Text("下一页")}
+        Text("明细分页与图表独立",fontSize=10.sp,color=muted)
     }
-    rows.forEach{r->
-        val stamp=java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm:ss").withZone(java.time.ZoneId.systemDefault()).format(java.time.Instant.ofEpochMilli(r.at))
-        Text("$stamp · "+r.event,fontSize=11.sp,color=if(r.event.startsWith("SOC"))amber else muted)
-        Text("${r.soc}% · "+fmt(r.voltage,2)+" V · "+fmt(r.remaining,2)+" Ah · "+fmt(r.current,1)+" A",fontSize=14.sp)
-        Text("${r.delta} mV · ${r.temp} °C · MOS ${r.mos} °C · ${r.power} W · "+fmt(r.speed,0)+" km/h",fontSize=11.sp,color=muted)
-        Text("累计充入/放出 "+fmt(r.cumIn,2)+" / "+fmt(r.cumOut,2)+" Ah",fontSize=11.sp,color=muted)
-        if(r.event.startsWith("SOC"))Text("剩余变化 "+fmt(r.ahChange,3)+" Ah · 电流积分 "+fmt(r.integratedAh,3)+" Ah",fontSize=11.sp,color=amber)
+    data.forEach{r->
+        Text(formatBatteryTime(r.at)+" · "+r.event,fontSize=11.sp,color=if(r.event.startsWith("SOC")||r.event.startsWith("Ah"))amber else muted)
+        Text("${r.soc}% · "+fmt(r.voltage,2)+" V · "+fmt(r.remaining,3)+" Ah · "+fmt(r.current,2)+" A",fontSize=14.sp)
+        Text("${r.delta} mV · ${r.temp} °C · MOS ${r.mos} °C · ${r.power} W · "+fmt(r.speed,1)+" km/h",fontSize=11.sp,color=muted)
+        DetailDisclosure("采样详情"){
+            Text("累计充入/放出 "+fmt(r.cumIn,3)+" / "+fmt(r.cumOut,3)+" Ah",fontSize=12.sp)
+            Text("剩余变化 "+fmt(r.ahChange,3)+" Ah · 电流积分 "+fmt(r.integratedAh,3)+" Ah",fontSize=12.sp)
+            Text("电芯 "+r.cells,fontSize=11.sp,color=muted)
+        }
         HorizontalDivider()
     }
+    UiHelp("常规采样保留约30天；事件证据保留。图表从时间范围读取，长范围保留真实极值，不补造缺失，CSV导出全部匹配原始记录。","采样说明")
 }
 @Composable private fun ArchivePanel(pack:String?,revision:Long){
     val context=LocalContext.current
-    var page by rememberSaveable(pack){mutableIntStateOf(0)}
-    var result by remember(pack,page){mutableStateOf<ArchivePage?>(null)}
-    var failed by remember(pack,page){mutableStateOf(false)}
     if(pack==null){Text("请先连接或选择已保存的保护板。",color=muted);return}
-    LaunchedEffect(pack,page,revision){
-        val r=withContext(Dispatchers.IO){runCatching{BmsArchiveStore.logs(context,pack,page)}}
-        result=r.getOrNull();failed=r.isFailure
+    var page by rememberSaveable(pack){mutableIntStateOf(0)}
+    var index by rememberSaveable(pack){mutableStateOf("")}
+    var event by rememberSaveable(pack){mutableStateOf("")}
+    val today=java.time.LocalDate.now().toString()
+    var start by rememberSaveable(pack){mutableStateOf(today)}
+    var end by rememberSaveable(pack){mutableStateOf(today)}
+    var byDate by rememberSaveable(pack){mutableStateOf(false)}
+    val window=if(byDate)HistoryWindow.dates(start,end) else null
+    val idx=index.toIntOrNull();val code=event.toIntOrNull()
+    val valid=(!byDate||window!=null)&&(index.isEmpty()||idx!=null)&&(event.isEmpty()||code!=null)
+    var result by remember(pack,page,idx,code,window){mutableStateOf<ArchivePage?>(null)}
+    var failed by remember(pack,page){mutableStateOf(false)}
+    DetailDisclosure("筛选序号 / 事件 / 同步日期"){
+        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            OutlinedTextField(index,{if(it.length<=5&&it.all(Char::isDigit)){index=it;page=0}},label={Text("序号")},singleLine=true,modifier=Modifier.weight(1f))
+            OutlinedTextField(event,{if(it.length<=5&&it.all(Char::isDigit)){event=it;page=0}},label={Text("事件编号")},singleLine=true,modifier=Modifier.weight(1f))
+        }
+        FilterChip(byDate,{byDate=!byDate;page=0},label={Text("同步日期范围")})
+        if(byDate)Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            DateField("开始",start,Modifier.weight(1f)){start=it;page=0}
+            DateField("结束",end,Modifier.weight(1f)){end=it;page=0}
+        }
     }
+    LaunchedEffect(pack,page,revision,idx,code,window,valid){
+        if(valid){val r=withContext(Dispatchers.IO){runCatching{BmsArchiveStore.logs(context,pack,page,idx,code,window)}};result=r.getOrNull();failed=r.isFailure}
+    }
+    if(!valid){Text("请核对筛选条件",color=amber);return}
     val data=result
     if(failed){Text("本地归档读取失败",color=amber);return}
     if(data==null){Text("正在读取本地归档",color=muted);return}
-    Text("本地归档 · "+data.total+" 条 · 电池 "+pack.takeLast(8),fontWeight=FontWeight.Bold)
-    Text("按首次同步时间倒序；同一序号内容变化时保留新旧记录。",fontSize=11.sp,color=muted)
-    if(data.rows.isEmpty())Text("暂无归档，连接保护板后手动读取。",color=muted,fontSize=12.sp)
-    if(data.rows.isNotEmpty())OutlinedButton(onClick={
-        val clip=ClipData.newPlainText("MotoDash BMS 归档",data.rows.joinToString("\n\n"){it.log.report()})
-        if(Build.VERSION.SDK_INT>=33)clip.description.extras=PersistableBundle().apply{putBoolean(ClipDescription.EXTRA_IS_SENSITIVE,true)}
-        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
-    },modifier=Modifier.fillMaxWidth()){Text("复制当前归档页")}
-    val date=remember{java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm:ss").withZone(java.time.ZoneId.systemDefault())}
+    Row(verticalAlignment=Alignment.CenterVertically){Text("匹配 "+data.total+" 条",Modifier.weight(1f),fontWeight=FontWeight.Bold)
+        CsvExportButton("MotoDash-BMS-archive.csv"){BmsArchiveStore.exportLogs(context,pack,idx,code,window,it)}}
+    if(data.rows.isEmpty())Text("暂无匹配归档",color=muted,fontSize=12.sp)
     data.rows.forEach{r->
         Card(colors=CardDefaults.cardColors(containerColor=panel)){
-            Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+            Column(Modifier.fillMaxWidth().padding(9.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
                 Text("#"+r.log.index+"  "+r.log.title+" · 事件 "+r.log.event,fontWeight=FontWeight.SemiBold)
-                Text("运行 "+r.log.runtime+" · 同步 "+date.format(java.time.Instant.ofEpochMilli(r.capturedAt)),fontSize=11.sp,color=muted)
-                Text(r.log.values.joinToString(" · "){it.label+" "+it.display()},fontSize=12.sp)
+                Text("板内累计运行 "+r.log.runtime,fontSize=11.sp,color=muted)
+                Text("手机同步 "+formatBatteryTime(r.capturedAt),fontSize=11.sp,color=muted)
+                DetailDisclosure("完整事件数值"){Text(r.log.values.joinToString(" · "){it.label+" "+it.display()},fontSize=12.sp)}
             }
         }
     }
@@ -1014,15 +1189,16 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         Text("${page+1} / ${(data.total+29)/30}",fontSize=12.sp)
         TextButton(onClick={page++},enabled=(page+1)*30<data.total){Text("下一页")}
     }
+    UiHelp("相同序号但内容不同仍分别归档。累计运行时间不等同真实发生日期，不推算板内事件时间。","归档说明")
 }
 @Composable private fun BatteryHealthPanel(b:Battery?,pack:String?){
     val context=LocalContext.current
     val storage by BmsArchiveStore.state.collectAsState()
     val c=b?.counters
-    Text("BMS 累计数据",fontWeight=FontWeight.Bold)
+    DetailDisclosure("BMS累计数据 · 报告 SOH "+(c?.soh?.let{"$it%"}?:"—")){
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
         Metric("BMS 报告 SOH",c?.soh?.let{"$it%"}?:"—",Modifier.weight(1f))
-        Metric("循环累计容量",fmt(c?.cycleAh,2)+" Ah",Modifier.weight(1f))
+        Metric("累计循环 Ah",fmt(c?.cycleAh,2)+" Ah",Modifier.weight(1f))
     }
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
         Metric("累计充入",fmt(c?.chargeAh,2)+" Ah",Modifier.weight(1f))
@@ -1033,6 +1209,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         Metric("累计放电",fmt(c?.dischargeSeconds?.div(3600.0),1)+" h",Modifier.weight(1f))
     }
     Text("以上按新版协议解释原始字段，缺失显示 —；SOH 是 BMS 报告值，并非实测可用容量。旧固件字段待核对。",fontSize=11.sp,color=muted)
+    }
     HorizontalDivider()
     Text("低电流电芯一致性 · 最近 7 天",fontWeight=FontWeight.Bold)
     storage.error?.let{Text(it,color=amber,fontSize=12.sp)}
@@ -1048,12 +1225,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     var bandOverride by rememberSaveable(pack){mutableIntStateOf(-1)}
     val band=if(bandOverride in 0..4)bandOverride else defaultBand
     UiHelp("选择相近 SOC 区间比较；仅采集 |电流| ≤ 2 A 的实时电芯，约每分钟一次。","低电流样本")
-    Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
-        (0..2).forEach{i->FilterChip(selected=band==i,onClick={bandOverride=i},label={Text("${i*20}–${(i+1)*20}%")})}
-    }
-    Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
-        (3..4).forEach{i->FilterChip(selected=band==i,onClick={bandOverride=i},label={Text("${i*20}–${(i+1)*20}%")})}
-    }
+    Tabs((0..4).map{"${it*20}–${(it+1)*20}%"},band){bandOverride=it}
     if(failed){Text("电芯历史读取失败",color=amber);return}
     if(rows==null){Text("读取中…",color=muted);return}
     val analysis=remember(rows,cellCount,band){BatteryHealth.analyze(rows.orEmpty(),cellCount,band)}
@@ -1063,53 +1235,90 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     }
     if(analysis.samples<5){Text("至少 5 个同区间低电流样本后显示排名；继续连接采集。",color=muted,fontSize=12.sp);return}
     val daily=remember(rows,cellCount,band){CapacityAnalysis.dailyCells(rows.orEmpty(),cellCount,band)}
+    val matching=remember(rows,cellCount,band){rows.orEmpty().filter{it.cells.size==cellCount&&it.band==band&&kotlin.math.abs(it.current)<=2.0&&it.cells.all{v->v in 500..5000}}.sortedBy{it.at}}
+    var selected by rememberSaveable(pack){mutableStateOf<Long?>(null)}
     if(daily.isNotEmpty()){
-        Text("同 SOC 区间每日压差",fontWeight=FontWeight.SemiBold)
-        daily.forEach{day->
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                Text(day.day,Modifier.weight(1f),fontSize=12.sp)
-                Text("中位 "+fmt(day.medianMv,1)+" · 最大 "+day.maxMv+" mV",fontSize=12.sp)
-                Text(" · "+day.samples+" 次",fontSize=11.sp,color=muted)
-            }
-        }
-        Text("每日至少 5 个样本；温度、负载与采样条件可能不同，不等于容量衰减。",fontSize=11.sp,color=muted)
-        HorizontalDivider()
+        val dayDots=daily.map{day->java.time.LocalDate.parse(day.day).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()}
+        val span=HistoryWindow(dayDots.first(),(dayDots.last()+86400000L).coerceAtLeast(dayDots.first()+1))
+        var dailyMetric by rememberSaveable{mutableIntStateOf(0)}
+        Tabs(listOf("每日中位压差","每日最大压差"),dailyMetric){dailyMetric=it}
+        val dots=daily.mapIndexed{i,day->HistoryDot(dayDots[i],if(dailyMetric==0)day.medianMv else day.maxMv.toDouble(),i>0&&dayDots[i]-dayDots[i-1]>90000000L)}
+        HistoryChart("每日压差","mV",1,HistoryTrace(dots,daily.size,0),span,selected,{selected=it})
+        selected?.let{at->daily.minByOrNull{day->kotlin.math.abs(java.time.LocalDate.parse(day.day).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()-at)}?.let{day->Text(day.day+" · 中位 "+fmt(day.medianMv,1)+" mV · 最大 "+day.maxMv+" mV · "+day.samples+" 样本",fontSize=12.sp)}}
     }
-    Text("低压出现频率排行",fontWeight=FontWeight.SemiBold)
-    Row(Modifier.fillMaxWidth()){Text("电芯",Modifier.width(38.dp),fontSize=11.sp,color=muted);Text("低压频率",Modifier.weight(1f),fontSize=11.sp,color=muted);Text("次数",Modifier.width(66.dp),fontSize=11.sp,color=muted);Text("平均偏差",Modifier.width(72.dp),fontSize=11.sp,color=muted)}
-    analysis.ranks.forEach{rank->
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            Text("#"+rank.index,modifier=Modifier.width(38.dp),fontSize=13.sp)
-            LinearProgressIndicator(progress={rank.lowCount.toFloat()/analysis.samples},modifier=Modifier.weight(1f),color=amber,trackColor=bg)
-            Text(rank.lowCount.toString()+"/"+analysis.samples,fontSize=11.sp,modifier=Modifier.width(66.dp))
-            Text(fmt(rank.meanOffset,1)+" mV",color=muted,fontSize=12.sp,modifier=Modifier.width(72.dp))
+    var mode by rememberSaveable{mutableIntStateOf(0)}
+    var cell by rememberSaveable(pack){mutableIntStateOf(1)}
+    Text("电芯排行 · 匹配 ${analysis.samples} 个样本",fontWeight=FontWeight.SemiBold)
+    Tabs(listOf("低压频率","高压频率","平均偏差","最大低压偏差"),mode){mode=it}
+    val ranked=when(mode){
+        1->analysis.ranks.sortedByDescending{it.highCount}
+        2->analysis.ranks.sortedBy{it.meanOffset}
+        3->analysis.ranks.sortedByDescending{it.maxBelowMean}
+        else->analysis.ranks
+    }
+    val scale=ranked.maxOfOrNull{if(mode==2)kotlin.math.abs(it.meanOffset) else if(mode==3)it.maxBelowMean else analysis.samples.toDouble()}?.coerceAtLeast(.001)?:1.0
+    ranked.forEach{rank->
+        val value=when(mode){1->rank.highCount.toDouble();2->rank.meanOffset;3->rank.maxBelowMean;else->rank.lowCount.toDouble()}
+        Row(Modifier.fillMaxWidth().clickable{cell=rank.index}.padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            Text("#"+rank.index,modifier=Modifier.width(38.dp),fontSize=13.sp,color=if(cell==rank.index)mint else ink)
+            LinearProgressIndicator(progress={(kotlin.math.abs(value)/scale).toFloat().coerceIn(0f,1f)},modifier=Modifier.weight(1f),color=if(mode==1)mint else amber,trackColor=bg)
+            Text(if(mode<2)"${value.toInt()} / ${analysis.samples}" else fmt(value,1)+" mV",fontSize=12.sp,modifier=Modifier.width(88.dp))
         }
     }
-    UiHelp("只有整组压差 ≥ 5 mV 时才计最高/最低出现次数，末列为相对整组平均电压的偏差。排名只供观察，不能判定电芯损坏或指导更换。","排行说明")
+    if(cell in 1..cellCount&&matching.isNotEmpty()){
+        val window=HistoryWindow(matching.first().at,matching.last().at.coerceAtLeast(matching.first().at+1))
+        var kind by rememberSaveable{mutableIntStateOf(0)}
+        Text("电芯 #$cell · 匹配区间历史",fontWeight=FontWeight.Bold)
+        Tabs(listOf("电压","相对均值","低压出现"),kind){kind=it}
+        val dots=remember(matching,kind,cell){matching.mapIndexed{i,row->HistoryDot(row.at,when(kind){1->row.cells[cell-1]-row.cells.average();2->if(row.delta>=5&&row.cells[cell-1]==row.cells.minOrNull())1.0 else 0.0;else->row.cells[cell-1]/1000.0},i>0&&row.at-matching[i-1].at>120000L)}}
+        HistoryChart("电芯 #$cell",if(kind==0)"V" else if(kind==1)"mV" else "次",if(kind==0)3 else if(kind==1)1 else 0,HistoryTrace(dots,dots.size,0),window,selected,{selected=it})
+        Text("平均电压分布（相同SOC、低电流）",fontSize=12.sp,fontWeight=FontWeight.SemiBold)
+        val average=remember(analysis,matching){analysis.ranks.sortedBy{it.index}.map{IndexedValue(it.index-1,kotlin.math.round(matching.map{row->row.cells[it.index-1]}.average()).toInt())}}
+        CellVoltageChart(average,cell-1){cell=it+1}
+    }
+    UiHelp("只有整组压差 ≥5 mV 才计最高/最低出现次数；每日不少于5个样本。历史分组只使用同SOC及低电流真实样本，不根据排名判断电芯损坏。","分析口径")
+
 }
 
 @Composable private fun CapacityPanel(b:Battery?,pack:String?,history:SessionHistory,active:SessionRecord?,p:RidePreferences){
     Text("容量分析 · 当前电池",fontWeight=FontWeight.Bold)
     if(pack==null){Text("请先选择电池，避免混合不同电池的历史。",color=muted);return}
-    IndependentCapacityPanel(b,pack,p.ratedAh)
-    if(!history.loaded){Text("正在读取历史…",color=muted);return}
+    if(!history.loaded){Text("正在读取历史…",color=muted);IndependentCapacityPanel(b,pack,p.ratedAh);return}
     history.error?.let{Text(it,color=amber,fontSize=12.sp)}
     val summary=remember(history.rows,pack,active?.id){CapacityAnalysis.summarize(history.rows,pack,active?.id)}
     val range=remember(history.rows,pack,active?.id,b?.remaining,p){CapacityAnalysis.range(history.rows,pack,active?.id,b?.remaining,p)}
+    val context=LocalContext.current
+    val candidates=remember(history.rows,summary){history.rows.filter{r->summary.samples.any{it.id==r.id}}}
+    var anomalies by remember(pack,candidates){mutableStateOf<Set<String>?>(null)}
+    var evidenceFailed by remember(pack,candidates){mutableStateOf(false)}
+    LaunchedEffect(pack,candidates){
+        val result=withContext(Dispatchers.IO){runCatching{BmsArchiveStore.capacityAnomalies(context,pack,candidates)}}
+        anomalies=result.getOrNull();evidenceFailed=result.isFailure
+    }
+    val credible=summary.samples.filter{anomalies!=null&&it.id !in anomalies.orEmpty()}
+    val trustedMedian=if(credible.size>=3)CapacityAnalysis.median(credible.map{it.estimatedAh}) else null
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
         Metric("配置额定容量",fmt(p.ratedAh)+" Ah",Modifier.weight(1f))
         Metric("BMS 报告容量",fmt(b?.capacity)+" Ah",Modifier.weight(1f))
     }
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
         Metric("BMS 剩余容量",fmt(b?.remaining)+" Ah",Modifier.weight(1f))
-        Metric("SOC 充入外推",fmt(summary.medianAh)+" Ah",Modifier.weight(1f))
+        Metric("SOC 充入外推",fmt(trustedMedian)+" Ah",Modifier.weight(1f))
     }
     Text("最近合格充电段 "+summary.samples.size+"/10 · 至少 3 段显示中位估计",fontSize=12.sp,color=muted)
-    if(summary.medianAh!=null)Text("样本范围 "+fmt(summary.minAh)+"–"+fmt(summary.maxAh)+" Ah",fontSize=13.sp)
-    Text("仅用 SOC 上升 ≥30 个百分点、连续记录 ≥15 分钟、定位有效且无明显放电的已留存充电段。按充入 Ah / SOC 增量外推；BMS SOC 可能来自同一计量，不能作为独立实测容量、SOH 或衰减结论。",fontSize=11.sp,color=muted)
+    if(trustedMedian!=null)Text("未观察到跳变的样本范围 "+fmt(credible.minOf{it.estimatedAh})+"–"+fmt(credible.maxOf{it.estimatedAh})+" Ah",fontSize=13.sp)
+    if(evidenceFailed)Text("跳变证据读取失败，暂不显示合成估计",color=amber,fontSize=12.sp) else if(anomalies==null&&summary.samples.isNotEmpty())Text("正在核对跳变证据…",fontSize=12.sp,color=muted)
+    UiHelp("仅用 SOC 上升 ≥30 个百分点、连续记录 ≥15 分钟、无明显放电的已留存充电段。按充入 Ah / SOC 增量外推，不能作为独立实测容量、SOH 或衰减结论。","容量外推规则")
     val df=remember{java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(java.time.ZoneId.systemDefault())}
+    if(summary.samples.isNotEmpty()){
+        val ordered=summary.samples.sortedBy{it.end}
+        val dots=ordered.map{HistoryDot(it.end,it.estimatedAh,true)}
+        var picked by rememberSaveable(pack){mutableStateOf<Long?>(null)}
+        HistoryChart("SOC外推样本趋势","Ah",2,HistoryTrace(dots,dots.size,0),HistoryWindow(ordered.first().end,ordered.last().end.coerceAtLeast(ordered.first().end+1)),picked,{picked=it})
+    }
     summary.samples.forEach{r->
-        Text(df.format(java.time.Instant.ofEpochMilli(r.end))+" · "+r.startSoc+"%→"+r.endSoc+"% · 充入 "+fmt(r.chargedAh)+" Ah · 外推 "+fmt(r.estimatedAh)+" Ah",fontSize=12.sp)
+        val warning=anomalies?.contains(r.id)==true
+        Text(df.format(java.time.Instant.ofEpochMilli(r.end))+" · "+r.startSoc+"%→"+r.endSoc+"% · 充入 "+fmt(r.chargedAh)+" Ah · 外推 "+fmt(r.estimatedAh)+" Ah"+if(warning)" · 跳变证据 / 可信度不足" else "",fontSize=12.sp,color=if(warning)amber else ink)
     }
     HorizontalDivider()
     Text("续航情景 · 历史电耗",fontWeight=FontWeight.Bold)
@@ -1122,38 +1331,102 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         Metric("高电耗情景",fmt(range.shortKm,0)+" km",Modifier.weight(1f))
         Metric("低电耗情景",fmt(range.longKm,0)+" km",Modifier.weight(1f))
     }
-    Text("按历史样本最大、中位、最小净电耗及当前可读剩余 Ah、标称电压、预留比例计算。没有实时 BMS 时公里数留空；并非保证范围，不改变主仪表现有续航算法。",fontSize=11.sp,color=muted)
+    UiHelp("按历史净电耗、实时剩余Ah、标称电压、预留比例估算。离线公里数留空，不保证实际距离。","情景说明")
+    HorizontalDivider()
+    IndependentCapacityPanel(b,pack,p.ratedAh)
 }
-@Composable private fun AlarmHistoryPanel(pack:String?){
+@Composable private fun AlarmHistoryPanel(pack:String?,b:Battery?,jump:(Long)->Unit){
     val context=LocalContext.current
     val state by AlarmHistory.state.collectAsState()
     LaunchedEffect(Unit){AlarmHistory.load(context)}
-    BmsAlarmPanel(pack)
-    Text("自定义报警历史",fontWeight=FontWeight.Bold)
-    Text("仅记录真实 BMS 数据触发的自定义提醒；不等同于板内保护日志。即使未授权通知，也会记录触发事件。保留已记录的自定义提醒，纳入新版历史备份。",fontSize=11.sp,color=muted)
-    state.error?.let{Text(it,color=amber,fontSize=12.sp)}
     if(pack==null){Text("请先选择电池。",color=muted);return}
-    if(!state.loaded){Text("读取中…",color=muted);return}
-    val list=remember(state.events,pack){state.events.filter{it.pack==pack}.asReversed()}
-    var page by rememberSaveable(pack){mutableIntStateOf(0)}
-    val pages=((list.size+19)/20).coerceAtLeast(1)
-    val current=page.coerceIn(0,pages-1)
-    Text("当前电池 · "+list.size+" 条",fontSize=12.sp,color=muted)
-    val df=remember{java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm:ss").withZone(java.time.ZoneId.systemDefault())}
-    if(list.isEmpty())Text("暂无报警；在设置中开启自定义提醒后自动记录。",fontSize=12.sp,color=muted)
-    list.drop(current*20).take(20).forEach{e->
-        Card(colors=CardDefaults.cardColors(containerColor=panel)){
-            Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
-                Row(verticalAlignment=Alignment.CenterVertically){Text(e.kind.label,Modifier.weight(1f),color=amber);Text(df.format(java.time.Instant.ofEpochMilli(e.at)),fontSize=12.sp,color=muted)}
-                Text("触发值 "+e.measured+" "+e.unit+" · 当时阈值 "+e.threshold+" "+e.unit,fontSize=13.sp)
+    val today=java.time.LocalDate.now()
+    var start by rememberSaveable{mutableStateOf(today.minusDays(6).toString())}
+    var end by rememberSaveable{mutableStateOf(today.toString())}
+    var allDates by rememberSaveable{mutableStateOf(false)}
+    val window=if(allDates)HistoryWindow(0,Long.MAX_VALUE) else HistoryWindow.dates(start,end)
+    val todayWindow=HistoryWindow.dates(today.toString(),today.toString())!!
+    var refresh by remember{mutableIntStateOf(0)}
+    var filter by rememberSaveable{mutableIntStateOf(0)}
+    var page by rememberSaveable{mutableIntStateOf(0)}
+    var events by remember(pack,window){mutableStateOf<List<BatteryLogPoint>?>(null)}
+    var todayTriggers by remember(pack){mutableStateOf<Int?>(null)}
+    var error by remember(pack){mutableStateOf(false)}
+    LaunchedEffect(pack,window,refresh){
+        if(window!=null){
+            val result=withContext(Dispatchers.IO){runCatching{
+                val list=mutableListOf<BatteryLogPoint>()
+                BmsArchiveStore.visitTelemetry(context,pack,window,eventOnly=true){list+=it}
+                var count=0
+                BmsArchiveStore.visitTelemetry(context,pack,todayWindow,eventOnly=true){if(BatteryHistoryEvents.confirmed(it.event))count++}
+                list.toList() to count
+            }}
+            events=result.getOrNull()?.first;todayTriggers=result.getOrNull()?.second;error=result.isFailure
+        }
+    }
+    val observed=b?.let{BmsFlags.alarms(it)}
+    Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+        Metric("当前告警",observed?.count{it.startsWith("告警·")}?.toString()?:"未知",Modifier.weight(1f))
+        Metric("当前保护",observed?.count{it.startsWith("保护·")}?.toString()?:"未知",Modifier.weight(1f))
+        Metric("今日BMS触发",todayTriggers?.toString()?:"—",Modifier.weight(1f))
+    }
+    if(b==null)Text("BMS 离线 · 当前告警/保护未知",color=amber,fontSize=12.sp)
+    observed?.takeIf{it.isNotEmpty()}?.let{Text(it.joinToString(" · "),color=amber,fontSize=12.sp)}
+    val exportEvents=events.orEmpty();val exportCustom=state.events;val exportFilter=filter
+    Row(verticalAlignment=Alignment.CenterVertically){FilterChip(allDates,{allDates=!allDates;page=0},label={Text("全部日期")})
+        TextButton(onClick={refresh++}){Text("刷新")}
+        if(window!=null&&events!=null)CsvExportButton("MotoDash-alarms.csv"){
+            val writer=it
+            writer.appendLine("time_iso,type,event,SOC,Ah,V,A,delta_mV,temp_C,custom_value,threshold,unit")
+            val categories=listOf("全部","BMS告警","保护","自定义","SOC/Ah","离线计数","连接","其他")
+            exportEvents.filter{exportFilter==0||categories[exportFilter]==BatteryHistoryEvents.type(it.event)}.forEach{r->
+                writer.appendLine(listOf(java.time.Instant.ofEpochMilli(r.at),BatteryHistoryEvents.type(r.event),r.event,r.soc,r.remaining,r.voltage,r.current,r.delta,r.temp,null,null,null).joinToString(","){v->csvCell(v)})
+            }
+            if(exportFilter==0||exportFilter==3)exportCustom.filter{r->r.pack==pack&&r.at in window.from..window.to}.forEach{r->
+                writer.appendLine(listOf(java.time.Instant.ofEpochMilli(r.at),"自定义",r.kind.label,null,null,null,null,null,null,r.measured,r.threshold,r.unit).joinToString(","){v->csvCell(v)})
             }
         }
     }
-    if(pages>1)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
-        TextButton({page=current-1},enabled=current>0){Text("上一页")}
-        Text("${current+1} / $pages")
-        TextButton({page=current+1},enabled=current<pages-1){Text("下一页")}
+    if(!allDates)Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        DateField("开始",start,Modifier.weight(1f)){start=it;page=0}
+        DateField("结束",end,Modifier.weight(1f)){end=it;page=0}
     }
+    val categories=listOf("全部","BMS告警","保护","自定义","SOC/Ah","离线计数","连接","其他")
+    Tabs(categories,filter){filter=it;page=0}
+    if(window==null){Text("请核对日期范围",color=amber);return}
+    if(error)Text("报警历史读取失败",color=amber)
+    state.error?.let{Text(it,color=amber,fontSize=12.sp)}
+    if(events==null){Text("读取历史…",color=muted);return}
+    val groups=remember(events,filter){BatteryHistoryEvents.groups(events.orEmpty().filter{filter==0||categories[filter]==BatteryHistoryEvents.type(it.event)})}
+    val custom=remember(state.events,pack,window,filter){if(filter==0||filter==3)state.events.filter{it.pack==pack&&it.at in window.from..window.to} else emptyList()}
+    val items=remember(groups,custom){(groups.map{it.first().at to (it to null)}+custom.map{it.at to (emptyList<BatteryLogPoint>() to it)}).sortedByDescending{it.first}}
+    val pages=((items.size+19)/20).coerceAtLeast(1);val current=page.coerceIn(0,pages-1)
+    Text("${items.size} 组事件 · 首次观察不计新触发",fontSize=12.sp,color=muted)
+    if(items.isEmpty())Text("暂无匹配报警记录",color=muted)
+    items.drop(current*20).take(20).forEach{(_,entry)->
+        val r=entry.first.firstOrNull();val customEvent=entry.second
+        Card(colors=CardDefaults.cardColors(containerColor=panel)){
+            Column(Modifier.fillMaxWidth().padding(9.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
+                if(r!=null){
+                    Row(verticalAlignment=Alignment.CenterVertically){Text(r.event,Modifier.weight(1f),fontSize=13.sp,fontWeight=FontWeight.SemiBold,color=if(BatteryHistoryEvents.confirmed(r.event))amber else ink);if(entry.first.size>1)StatusLabel("${entry.first.size} 次观察")}
+                    Text("最新观察 "+formatBatteryTime(r.at),color=muted,fontSize=11.sp)
+                    Text("${r.soc}% · "+fmt(r.remaining,3)+" Ah · "+fmt(r.voltage,2)+" V · "+fmt(r.current,2)+" A",fontSize=12.sp)
+                    DetailDisclosure("原始记录 / 快照"){
+                        entry.first.forEach{raw->Text(formatBatteryTime(raw.at)+" · "+raw.event+" · ${raw.delta} mV · ${raw.temp} °C · "+fmt(raw.remaining,3)+" Ah",fontSize=11.sp);TextButton(onClick={jump(raw.at)}){Text("查看附近采样")}}
+                    }
+                }else if(customEvent!=null){
+                    Text(customEvent.kind.label+" · 自定义提醒",fontWeight=FontWeight.SemiBold,color=amber)
+                    Text(formatBatteryTime(customEvent.at),fontSize=11.sp,color=muted)
+                    Text("触发值 ${customEvent.measured} ${customEvent.unit} · 阈值 ${customEvent.threshold} ${customEvent.unit}",fontSize=12.sp)
+                    TextButton(onClick={jump(customEvent.at)}){Text("查看附近采样")}
+                }
+            }
+        }
+    }
+    if(pages>1)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+        TextButton({page=current-1},enabled=current>0){Text("上一页")};Text("${current+1} / $pages",fontSize=12.sp);TextButton({page=current+1},enabled=current<pages-1){Text("下一页")}
+    }
+    UiHelp("首次观察、确认触发、恢复独立记录。重连不计新报警；离线状态未知，保留原始事件与时间。","报警口径")
 }
 @Composable private fun RideSettings(p:RidePreferences,update:(RidePreferences)->Unit,pack:String?,stopped:Boolean,demo:()->Unit,section:String){
     val context=LocalContext.current
@@ -1256,16 +1529,16 @@ class DemoActivity:ComponentActivity(){
     }
 }
 
-@Composable private fun ChargingPanel(b:Battery?,speed:Double?){
+@Composable private fun ChargingPanel(b:Battery?,speed:Double?,showSoc:Boolean=true){
     val e=ChargingEstimate.compute(b,speed)?:return
     Card(colors=CardDefaults.cardColors(containerColor=panel)){
         Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
             Text("充电 / 回充进度",fontWeight=FontWeight.Bold)
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+            if(showSoc)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
                 Text(b?.soc?.let{"$it%"}?:"—",color=mint,fontSize=21.sp,fontWeight=FontWeight.SemiBold)
                 Text(fmt(b?.current?.let{kotlin.math.abs(it)},1)+" A · "+fmt(b?.power?.let{kotlin.math.abs(it)/1000.0},2)+" kW",fontSize=14.sp)
             }
-            if(b!=null)LinearProgressIndicator(progress={b.soc/100f},modifier=Modifier.fillMaxWidth(),color=mint,trackColor=bg)
+            if(showSoc&&b!=null)LinearProgressIndicator(progress={b.soc/100f},modifier=Modifier.fillMaxWidth(),color=mint,trackColor=bg)
             fun time(m:Int?):String=if(m==null)"—" else "${m/60}h ${m%60}min"
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 Metric("BMS 报告剩余时间",time(e.bmsMinutes),Modifier.weight(1f))
@@ -1335,7 +1608,7 @@ class DemoActivity:ComponentActivity(){
         Metric("平均电耗",fmt(r?.consumption,1)+" Wh/km",Modifier.weight(1f),if(r?.estimatedMetrics==true)amber else ink)
         Metric("回充容量",fmt(r?.chargeAh,2)+" Ah",Modifier.weight(1f))
     }
-    if(r?.estimatedMetrics==true)Text(if(r.coveredSeconds==null)"旧记录含断流，按已记录总量估算，无法找回缺失样本。" else "含短时插值或缺失 · 统计仅供参考",fontSize=11.sp,color=amber)
+    r?.samplingLabel?.let{Text(it+" · 平均值仅供参考",fontSize=11.sp,color=amber)}
     if(r?.dischargeAh==null&&r!=null)Text("此历史行程未采集放电 Ah，电效不回填。",fontSize=11.sp,color=muted)
     else if(r!=null&&r.kmPerAh==null)UiHelp("电效需至少 0.1 km、净耗 0.05 Ah 及有效速度样本。","电效 · 样本不足")
 }
@@ -1369,19 +1642,15 @@ class DemoActivity:ComponentActivity(){
 @Composable private fun AdvancedBatteryDetails(b:Battery?){
     if(b==null)return
     val e=b.extra
-    Text("BMS 状态",fontWeight=FontWeight.Bold)
-    val min=b.cells.minOrNull();val max=b.cells.maxOrNull()
-    Text("平均单体 "+fmt(b.cells.takeIf{it.isNotEmpty()}?.average()?.div(1000),3)+" V · 最低 #"+b.cells.mapIndexedNotNull{i,v->if(v==min)i+1 else null}.joinToString("/")+" · 最高 #"+b.cells.mapIndexedNotNull{i,v->if(v==max)i+1 else null}.joinToString("/"),fontSize=12.sp)
-    Text("均衡状态 "+(e.balanceState?.toString()?:"—")+" · 电芯 "+(e.balanceBits?.let{bits->(0 until b.cells.size).filter{bits and (1L shl it)!=0L}.joinToString(" "){ "#"+(it+1) }.ifEmpty{"无"}}?:"—"),fontSize=12.sp)
-    DetailDisclosure("扩展信息"){
-    Text("电池类型 ID "+(e.batteryType?:"—")+" · BMS 类型 ID "+(e.bmsType?:"—")+" · 运行 "+fmt(e.runtimeMs?.div(3600000.0),2)+" h",fontSize=12.sp)
-    Text("DV "+fmt(e.dv,1)+" V · CV "+fmt(e.cv,1)+" V · DSV "+fmt(e.dsv,1)+" V",fontSize=12.sp)
-    Text("最近充电时长 "+fmt(b.counters.lastChargeSeconds?.div(60.0),1)+" min · 上次充电间隔 "+fmt(e.chargeIntervalSeconds?.div(3600.0),1)+" h",fontSize=12.sp)
-    Text("预计放电剩余 "+(e.dischargeMinutes?:"—")+" min · 高速电流 "+fmt(e.fastCurrent,1)+" A",fontSize=12.sp)
+    DetailDisclosure("扩展信息 / 原始状态"){
+        Text("电池类型 ID "+(e.batteryType?:"—")+" · BMS 类型 ID "+(e.bmsType?:"—")+" · 运行 "+fmt(e.runtimeMs?.div(3600000.0),2)+" h",fontSize=12.sp)
+        Text("DV "+fmt(e.dv,1)+" V · CV "+fmt(e.cv,1)+" V · DSV "+fmt(e.dsv,1)+" V",fontSize=12.sp)
+        Text("均衡原始状态 "+(e.balanceState?:"—")+" · 位 "+(e.balanceBits?.toULong()?.toString(16)?:"—"),fontSize=12.sp)
+        Text("告警位 0x"+b.warning.toULong().toString(16)+" · 保护位 0x"+b.protection.toULong().toString(16),fontSize=12.sp)
+        Text("最近充电时长 "+fmt(b.counters.lastChargeSeconds?.div(60.0),1)+" min · 上次充电间隔 "+fmt(e.chargeIntervalSeconds?.div(3600.0),1)+" h",fontSize=12.sp)
+        Text("预计放电剩余 "+(e.dischargeMinutes?:"—")+" min · 高速电流 "+fmt(e.fastCurrent,1)+" A",fontSize=12.sp)
+        Text("协议原始字段，类型 ID、均衡位及运行单位需实车核对，缺失不推算。",fontSize=11.sp,color=muted)
     }
-    Text("告警/状态： "+BmsFlags.labels(b.warning).joinToString(" · ").ifEmpty{"无"},fontSize=12.sp)
-    Text("保护： "+BmsFlags.labels(b.protection,true).joinToString(" · ").ifEmpty{"无"},fontSize=12.sp,color=if(b.protection!=0L)amber else muted)
-    UiHelp("扩展字段为协议解码；类型 ID、均衡位及运行单位需实车核对，缺失不推算。")
 }
 @Composable private fun IndependentCapacityPanel(b:Battery?,pack:String,rated:Double){
     val c=LocalContext.current
@@ -1404,17 +1673,27 @@ class DemoActivity:ComponentActivity(){
     if(message.isNotEmpty())Text(message,color=amber,fontSize=12.sp)
     Text("正常使用即可，无需放空；本检测不等同独立仪器测量。",fontSize=11.sp,color=muted)
     UiHelp("仅实测连续样本，断连不积分；计数器独立核对。检测跨重启保留最近检查点。","检测规则")
-    s.reports.take(10).forEach{r->
-        HorizontalDivider()
-        Text(java.time.Instant.ofEpochMilli(r.start).atZone(java.time.ZoneId.systemDefault()).toLocalDateTime().toString().take(16)+" · "+if(r.charge)"充电" else "放电",fontSize=12.sp)
-        CapacityResult(r)
+    var page by rememberSaveable(pack){mutableIntStateOf(0)}
+    val pages=((s.reports.size+9)/10).coerceAtLeast(1);val current=page.coerceIn(0,pages-1)
+    Row(verticalAlignment=Alignment.CenterVertically){
+        Text("检测报告 · ${s.reports.size} 条",Modifier.weight(1f),fontWeight=FontWeight.Bold)
+        if(s.reports.isNotEmpty())CsvExportButton("MotoDash-capacity-reports.csv"){writer->
+            writer.appendLine("start_iso,end_iso,direction,rated_Ah,net_Ah,start_SOC,end_SOC,out_Ah,in_Ah,out_Wh,in_Wh,observed_seconds,coverage,gaps,counter_out_Ah,counter_in_Ah,counters_valid")
+            s.reports.forEach{r->writer.appendLine(listOf(java.time.Instant.ofEpochMilli(r.start),java.time.Instant.ofEpochMilli(r.end),if(r.charge)"charge" else "discharge",r.rated,r.netAh,r.startSoc,r.endSoc,r.totals.outAh,r.totals.inAh,r.totals.outWh,r.totals.inWh,r.totals.seconds,r.coverage,r.gaps,r.counterOut,r.counterIn,r.validCounters).joinToString(","){csvCell(it)})}
+        }
+    }
+    s.reports.drop(current*10).take(10).forEach{r->
+        DetailDisclosure(formatBatteryTime(r.start)+" · "+(if(r.charge)"充电" else "放电")+" · "+fmt(r.netAh,2)+" Ah"){CapacityResult(r)}
+    }
+    if(pages>1)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+        TextButton({page=current-1},enabled=current>0){Text("上一页")};Text("${current+1} / $pages",fontSize=12.sp);TextButton({page=current+1},enabled=current<pages-1){Text("下一页")}
     }
     HorizontalDivider()
 }
 @Composable private fun CapacityResult(r:CapacityRun){
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
         Metric("实测净容量",fmt(r.netAh,2)+" Ah",Modifier.weight(1f))
-        Metric("标称比例",fmt(r.netAh/r.rated*100,1)+"%",Modifier.weight(1f))
+        Metric("本次净容量 / 额定容量",fmt(r.netAh/r.rated*100,1)+"%",Modifier.weight(1f))
     }
     Text("SOC "+r.startSoc+"% → "+r.endSoc+"% · BMS 剩余 "+fmt(r.startAh,2)+" → "+fmt(r.endAh,2)+" Ah",fontSize=12.sp)
     Text("实测放/充 "+fmt(r.totals.outAh,2)+" / "+fmt(r.totals.inAh,2)+" Ah · "+fmt(r.totals.outWh/1000,3)+" / "+fmt(r.totals.inWh/1000,3)+" kWh",fontSize=12.sp)
@@ -1442,10 +1721,11 @@ class DemoActivity:ComponentActivity(){
         Metric("记录充电段",charges.size.toString(),Modifier.weight(1f))
         Metric("骑行回充率",fmt(if(out>0)regen/out*100 else null,1)+"%",Modifier.weight(1f))
     }
-    val eligible=rides.filter{it.consumption?.let{v->v in 5.0..300.0}==true}
-    val eff=eligible.filter{it.kmPerAh!=null}
+    val eligible=rides.filter{it.learningConsumption?.let{v->v in 5.0..300.0}==true}
+    val eff=rides.filter{it.usable&&it.kmPerAh!=null}
+    val speedEligible=rides.filter{it.usable&&it.averageKmh!=null}
     val ah=eff.sumOf{it.pairedAh?:it.netAh?:0.0}
-    val moving=eligible.sumOf{it.movingSeconds?:it.seconds}
+    val moving=speedEligible.sumOf{it.movingSeconds?:0.0}
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
         Metric("骑行次数",rides.size.toString(),Modifier.weight(1f))
         Metric("净耗 Ah（已测）",fmt(rides.mapNotNull{it.netAh}.takeIf{it.isNotEmpty()}?.sum(),2)+" Ah",Modifier.weight(1f))
@@ -1453,10 +1733,10 @@ class DemoActivity:ComponentActivity(){
     }
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
         Metric("最高时速",fmt(rides.maxOfOrNull{it.maxSpeed},0)+" km/h",Modifier.weight(1f))
-        Metric("平均时速",fmt(if(moving>0)eligible.sumOf{it.km}*3600/moving else null,1)+" km/h",Modifier.weight(1f))
+        Metric("平均时速",fmt(if(moving>0)speedEligible.sumOf{it.km}*3600/moving else null,1)+" km/h",Modifier.weight(1f))
     }
     DetailDisclosure("充电汇总"){ChargeTotals(charges)}
-    Text("配对有效骑行 "+eligible.size+"/"+rides.size+" · 旧记录缺失 Ah 不补算。",fontSize=11.sp,color=muted)
+    Text("高可信电耗行程 "+eligible.size+"/"+rides.size+" · 旧记录缺失 Ah 不补算。",fontSize=11.sp,color=muted)
 
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
         Metric("记录充入电费估算",fmt(rate?.times(charges.sumOf{it.chargeWh}/1000),2)+" 元",Modifier.weight(1f))
@@ -1497,25 +1777,6 @@ class DemoActivity:ComponentActivity(){
         Text("仅连续真实速度与 BMS 配对样本；每档至少 1 km / 60 秒 / 30 段才排名。不是恒速实验，受道路与载荷影响。",fontSize=11.sp,color=muted)
     }
 }
-@Composable private fun BmsAlarmPanel(pack:String?){
-    if(pack==null)return
-    val c=LocalContext.current
-    var page by remember(pack){mutableIntStateOf(0)}
-    var refresh by remember{mutableIntStateOf(0)}
-    var rows by remember(pack){mutableStateOf<List<BatteryLogPoint>>(emptyList())}
-    var failed by remember{mutableStateOf(false)}
-    LaunchedEffect(pack,page,refresh){val result=withContext(Dispatchers.IO){runCatching{BmsArchiveStore.telemetry(c,pack,page,false,true)}};rows=result.getOrDefault(emptyList());failed=result.isFailure}
-    Text("BMS 告警与计数器历史",fontWeight=FontWeight.Bold)
-    Text("记录观测到的触发/恢复；断线后首次观察不能确认实际发生时间。离线计数差不归类为充电。",fontSize=11.sp,color=muted)
-    Row{TextButton(onClick={page--},enabled=page>0){Text("上一页")};TextButton(onClick={page++},enabled=rows.size==100){Text("下一页")};TextButton(onClick={refresh++}){Text("刷新")}}
-    if(failed)Text("读取失败",color=amber)
-    rows.forEach{r->
-        Text(java.time.Instant.ofEpochMilli(r.at).atZone(java.time.ZoneId.systemDefault()).toLocalDateTime().toString().take(19)+" · "+r.event,fontSize=12.sp)
-        Text("${r.soc}% · "+fmt(r.remaining,2)+" Ah · "+fmt(r.voltage,2)+" V · "+fmt(r.current,1)+" A",fontSize=12.sp,color=muted)
-    }
-    if(rows.isEmpty())Text("暂无记录",fontSize=12.sp,color=muted)
-}
-
 @Composable private fun ChargeCounterPanel(r:SessionRecord){
     val c=LocalContext.current
     var counter by remember(r.id){mutableStateOf<Double?>(null)}
@@ -1539,6 +1800,27 @@ class DemoActivity:ComponentActivity(){
     }
 }
 @Composable private fun SessionOptionalChart(name:String,unit:String,points:List<SessionPoint>,value:(SessionPoint)->Double?,color:Color){
+    if(points.isNotEmpty()&&points.all{it.at!=null}){
+        val ordered=points.sortedBy{it.at}
+        val from=ordered.first().at!!;val to=ordered.last().at!!.coerceAtLeast(from+1)
+        val window=HistoryWindow(from,to)
+        val trace=remember(points,name){
+            var prev:Long?=null;var missing=false;var gaps=0
+            val dots=ordered.mapNotNull{p->
+                val v=value(p)?.takeIf{it.isFinite()}
+                if(v==null){missing=true;null}else{
+                    val at=p.at!!;val gap=prev?.let{at-it>35000||missing}==true
+                    if(gap)gaps++;prev=at;missing=false;HistoryDot(at,v,gap)
+                }
+            }
+            HistoryTrace(dots,dots.size,gaps)
+        }
+        var selected by rememberSaveable(name){mutableStateOf<Long?>(null)}
+        var enlarged by rememberSaveable(name){mutableStateOf(false)}
+        TextButton(onClick={enlarged=!enlarged}){Text(if(enlarged)"缩小" else "放大")}
+        HistoryChart(name,unit,if(unit=="mV"||unit=="°C"||unit=="%")0 else 2,trace,window,selected,{selected=it},enlarged)
+        return
+    }
     val valid=points.mapNotNull{p->value(p)?.takeIf{it.isFinite()}?.let{p to it}}
     val lo=valid.minOfOrNull{it.second};val hi=valid.maxOfOrNull{it.second}
     Text(name+if(lo!=null&&hi!=null)" · "+fmt(lo,2)+"–"+fmt(hi,2)+" "+unit else " · 暂无数据",fontSize=12.sp,color=color)
@@ -1562,3 +1844,4 @@ class DemoActivity:ComponentActivity(){
     }
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text("+${points.first().second}s",fontSize=10.sp,color=muted);Text("+${points.last().second}s",fontSize=10.sp,color=muted)}
 }
+

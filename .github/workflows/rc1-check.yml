@@ -1,0 +1,75 @@
+name: Android V0.15.7 RC5 verification
+on:
+  push:
+    branches: [dev/v0.15.7-rc1-ride-metrics]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    outputs:
+      signed: ${{ steps.signed.outputs.signed }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          sdkmanager=$(find "$ANDROID_HOME/cmdline-tools" -path "*/bin/sdkmanager" -type f | sort -V | tail -1)
+          test -x "$sdkmanager"
+          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
+            "$sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          fi
+      - name: Check dashboard JavaScript
+        run: |
+          python3 -c 'from pathlib import Path; s=Path("app/src/main/assets/dashboard.html").read_text(); Path("/tmp/motodash-dashboard.js").write_text(s.split("<script>",1)[1].split("</script>",1)[0])'
+          node --check /tmp/motodash-dashboard.js
+      - name: Check SQLite migration
+        run: python3 scripts/verify_session_migration.py
+      - name: Compile and test
+        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
+      - name: Fixed release signature
+        id: signed
+        env:
+          KEY_B64: ${{ secrets.MOTODASH_KEYSTORE_B64 }}
+          MOTODASH_KEYSTORE_PASSWORD: ${{ secrets.MOTODASH_KEYSTORE_PASSWORD }}
+          EXPECTED: ${{ secrets.MOTODASH_CERT_SHA256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$KEY_B64" || -z "$MOTODASH_KEYSTORE_PASSWORD" || -z "$EXPECTED" ]]; then
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Fixed release key not configured; no installable release APK produced."
+            exit 0
+          fi
+          umask 077
+          export MOTODASH_KEYSTORE="$RUNNER_TEMP/motodash.p12"
+          trap 'rm -f "$MOTODASH_KEYSTORE"' EXIT
+          printf '%s' "$KEY_B64" | base64 --decode > "$MOTODASH_KEYSTORE"
+          unset KEY_B64
+          gradle --no-daemon :app:assembleRelease
+          apk=app/build/outputs/apk/release/app-release.apk
+          mkdir -p dist
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk" > dist/signature.txt
+          actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' dist/signature.txt | tr '[:upper:]' '[:lower:]')
+          [[ "$actual" == "$EXPECTED" ]]
+          [[ "$actual" == "28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33" ]]
+          cp "$apk" dist/MotoDash-v0.15.7.apk
+          (cd dist && sha256sum MotoDash-v0.15.7.apk > SHA256SUMS)
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: steps.signed.outputs.signed == 'true'
+        with:
+          name: MotoDash-v0.15.7-fixed-signed
+          path: dist/
+          if-no-files-found: error

@@ -171,7 +171,8 @@ class SurfaceDashboardRenderer{
                     val labelSize=if(wide)statLabel else min(rh*.32f,statW*.17f)
                     val valueSize=if(wide)min(h*.070f,statW*.26f) else min(rh*.43f,statW*.26f)
                     text(m.label,cx,top+rh*.33f,labelSize,statW*.9f,p.muted)
-                    text(m.value(v),cx,top+rh*.78f,valueSize,statW*.92f,if(m==SurfaceMetric.SOC)socColor else p.ink,true)
+                    val partial=m==SurfaceMetric.TRIP_EFF&&v.tripKmPerAh!=null&&v.surfaceTrip?.estimated==true
+                    text((if(partial)"≈" else "")+m.value(v),cx,top+rh*.78f,valueSize,statW*.92f,if(partial)p.amber else if(m==SurfaceMetric.SOC)socColor else p.ink,true)
                 }
             }
             metricRow(options.compact,statTop,statBottom)
@@ -253,7 +254,7 @@ class SurfaceDashboardRenderer{
                 grid(listOf("行程里程" to unit(t?.km,2," km"),"净耗容量" to unit(t?.netAh,2," Ah"),"平均电效" to unit(t?.kmPerAh,2," km/Ah"),
                     "放电容量" to unit(t?.outAh,2," Ah"),"回充容量" to unit(t?.returnedAh,2," Ah"),"净耗电量" to unit(t?.kwh,3," kWh"),
                     "平均电耗" to unit(t?.whPerKm,1," Wh/km"),"平均时速" to unit(t?.averageKmh,1," km/h"),"最高时速" to unit(t?.maxSpeed,0," km/h")),3,titleBase+g,y+h*.90f,2,t?.estimated==true)
-                if(t?.estimated==true)"含估算/缺失 · 电效仅供参考" else if(t!=null&&t.outAh==null)"旧行程未采集 Ah · 不估算" else "净耗 = 放电 − 回充 · 有效样本才显示电效"
+                if(t?.estimated==true)(t.samplingLabel?:"含估算/缺失") else if(t!=null&&t.outAh==null)"旧行程未采集 Ah · 不估算" else "净耗 = 放电 − 回充 · 有效样本才显示电效"
             }
             SurfacePage.BATTERY->{
                 grid(listOf(SurfaceMetric.SOC,SurfaceMetric.REMAIN,SurfaceMetric.CAPACITY,SurfaceMetric.VOLTAGE,SurfaceMetric.CURRENT,SurfaceMetric.DELTA,
@@ -272,4 +273,5 @@ class SurfaceDashboardRenderer{
         text(message,x+w/2,y+h*.965f,min(h*.052f,w*.032f),w*.96f,color,v.state=="protection"||v.state=="warning")
     }
 }
+
 

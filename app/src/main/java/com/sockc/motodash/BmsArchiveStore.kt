@@ -68,12 +68,35 @@ object BmsArchiveStore{
             }.onFailure{state.value=state.value.copy(error="电池采样日志写入失败")}
         }
     }
-    fun telemetry(context:Context,pack:String,page:Int,events:Boolean,alarms:Boolean=false):List<BatteryLogPoint>{
+    private val telemetryColumns="at,voltage,current,power,soc,remaining,delta,temp,mos,cells,event,speed,source,cum_in,cum_out,ah_change,integrated_ah"
+    private fun readPoint(c:android.database.Cursor)=BatteryLogPoint(c.getLong(0),c.getDouble(1),c.getDouble(2),c.getInt(3),c.getInt(4),c.getDouble(5),c.getInt(6),c.getInt(7),c.getInt(8),c.getString(9),c.getString(10),if(c.isNull(11))null else c.getDouble(11),c.getString(12),if(c.isNull(13))null else c.getDouble(13),if(c.isNull(14))null else c.getDouble(14),if(c.isNull(15))null else c.getDouble(15),if(c.isNull(16))null else c.getDouble(16))
+    private fun telemetryWhere(events:Boolean,alarms:Boolean)=if(alarms)" AND event LIKE 'BMS %'" else if(events)" AND (event LIKE 'SOC%' OR event LIKE 'Ah%' OR event LIKE '跳变%')" else ""
+    fun telemetry(context:Context,pack:String,page:Int,events:Boolean,alarms:Boolean=false,window:HistoryWindow?=null):List<BatteryLogPoint>{
         val out=mutableListOf<BatteryLogPoint>()
-        db(context).readableDatabase.rawQuery("SELECT at,voltage,current,power,soc,remaining,delta,temp,mos,cells,event,speed,source,cum_in,cum_out,ah_change,integrated_ah FROM telemetry WHERE pack=?"+(if(alarms)" AND event LIKE 'BMS %'" else if(events)" AND (event LIKE 'SOC%' OR event LIKE '跳变%')" else "")+" ORDER BY at DESC LIMIT 100 OFFSET ?",arrayOf(pack,(page.coerceIn(0,100000)*100).toString())).use{c->
-            while(c.moveToNext())out+=BatteryLogPoint(c.getLong(0),c.getDouble(1),c.getDouble(2),c.getInt(3),c.getInt(4),c.getDouble(5),c.getInt(6),c.getInt(7),c.getInt(8),c.getString(9),c.getString(10),if(c.isNull(11))null else c.getDouble(11),c.getString(12),if(c.isNull(13))null else c.getDouble(13),if(c.isNull(14))null else c.getDouble(14),if(c.isNull(15))null else c.getDouble(15),if(c.isNull(16))null else c.getDouble(16))
+        val bounds=window?:HistoryWindow(0,Long.MAX_VALUE)
+        db(context).readableDatabase.rawQuery("SELECT "+telemetryColumns+" FROM telemetry WHERE pack=? AND at BETWEEN ? AND ?"+telemetryWhere(events,alarms)+" ORDER BY at DESC,event ASC LIMIT 100 OFFSET ?",arrayOf(pack,bounds.from.toString(),bounds.to.toString(),(page.coerceIn(0,100000)*100).toString())).use{c->
+            while(c.moveToNext())out+=readPoint(c)
         }
         return out
+    }
+    fun visitTelemetry(context:Context,pack:String,window:HistoryWindow,events:Boolean=false,eventOnly:Boolean=false,visit:(BatteryLogPoint)->Unit){
+        val filter=if(eventOnly)" AND event != '' AND event != '跳变前' AND event != '跳变后'" else telemetryWhere(events,false)
+        db(context).readableDatabase.rawQuery("SELECT "+telemetryColumns+" FROM telemetry WHERE pack=? AND at BETWEEN ? AND ?"+filter+" ORDER BY at ASC,CASE WHEN event='连接/恢复' THEN 0 ELSE 1 END,event ASC",arrayOf(pack,window.from.toString(),window.to.toString())).use{c->while(c.moveToNext())visit(readPoint(c))}
+    }
+    fun traces(context:Context,pack:String,window:HistoryWindow,metrics:List<BatteryHistoryMetric>):BatteryTraceResult{
+        val builder=BatteryTraceBuilder(window,metrics)
+        visitTelemetry(context,pack,window){builder.accept(it)}
+        return builder.result()
+    }
+    fun exportTelemetry(context:Context,pack:String,window:HistoryWindow,events:Boolean,writer:java.io.Writer){
+        writer.appendLine("time_iso,time_ms,V,A,W,SOC,Ah,delta_mV,temp_C,MOS_C,speed_kmh,source,event,cells_mV,cumulative_charge_Ah,cumulative_discharge_Ah,remaining_change_Ah,integrated_change_Ah")
+        visitTelemetry(context,pack,window,events){r->
+            writer.appendLine(listOf(java.time.Instant.ofEpochMilli(r.at),r.at,r.voltage,r.current,r.power,r.soc,r.remaining,r.delta,r.temp,r.mos,r.speed,r.source,r.event,r.cells,r.cumIn,r.cumOut,r.ahChange,r.integratedAh).joinToString(","){csvCell(it)})
+        }
+    }
+    fun capacityAnomalies(context:Context,pack:String,records:List<SessionRecord>):Set<String>{
+        val d=db(context).readableDatabase
+        return records.filter{r->r.pack==pack&&d.rawQuery("SELECT 1 FROM telemetry WHERE pack=? AND at BETWEEN ? AND ? AND (event LIKE 'SOC%' OR event LIKE 'Ah%') LIMIT 1",arrayOf(pack,r.start.toString(),r.end.toString())).use{it.moveToFirst()}}.map{it.id}.toSet()
     }
     fun chargeCounterCheck(context:Context,r:SessionRecord):Double?{
         val d=db(context).readableDatabase
@@ -111,14 +134,29 @@ object BmsArchiveStore{
         }
     }
     // Call query methods off the UI thread. Keep per-pack archives separate.
-    fun logs(context:Context,pack:String,page:Int):ArchivePage{
+    private fun logFilter(pack:String,index:Int?,event:Int?,window:HistoryWindow?):Pair<String,Array<String>>{
+        val where=StringBuilder("pack=?");val args=mutableListOf(pack)
+        if(index!=null){where.append(" AND idx=?");args+=index.toString()}
+        if(event!=null){where.append(" AND event=?");args+=event.toString()}
+        if(window!=null){where.append(" AND captured BETWEEN ? AND ?");args+=window.from.toString();args+=window.to.toString()}
+        return where.toString() to args.toTypedArray()
+    }
+    private fun readLog(c:android.database.Cursor)=ArchivedLog(AntLog(c.getInt(0),c.getInt(1),c.getLong(2),AntArchiveCodec.decode(c.getString(3))),c.getLong(4))
+    fun logs(context:Context,pack:String,page:Int,index:Int?=null,event:Int?=null,window:HistoryWindow?=null):ArchivePage{
         val d=db(context).readableDatabase
         val out=mutableListOf<ArchivedLog>()
-        val count=d.rawQuery("SELECT COUNT(*) FROM logs WHERE pack=?",arrayOf(pack)).use{it.moveToFirst();it.getInt(0)}
-        d.rawQuery("SELECT idx,event,runtime,snapshot,captured FROM logs WHERE pack=? ORDER BY captured DESC,rowid DESC LIMIT 30 OFFSET ?",arrayOf(pack,(page.coerceIn(0,Int.MAX_VALUE/30)*30).toString())).use{c->
-            while(c.moveToNext())out+=ArchivedLog(AntLog(c.getInt(0),c.getInt(1),c.getLong(2),AntArchiveCodec.decode(c.getString(3))),c.getLong(4))
-        }
+        val (where,args)=logFilter(pack,index,event,window)
+        val count=d.rawQuery("SELECT COUNT(*) FROM logs WHERE "+where,args).use{it.moveToFirst();it.getInt(0)}
+        d.rawQuery("SELECT idx,event,runtime,snapshot,captured FROM logs WHERE "+where+" ORDER BY captured DESC,rowid DESC LIMIT 30 OFFSET ?",args+(page.coerceIn(0,Int.MAX_VALUE/30)*30).toString()).use{c->while(c.moveToNext())out+=readLog(c)}
         return ArchivePage(out,count)
+    }
+    fun latestLogTime(context:Context,pack:String):Long?=db(context).readableDatabase.rawQuery("SELECT MAX(captured) FROM logs WHERE pack=?",arrayOf(pack)).use{if(it.moveToFirst()&&!it.isNull(0))it.getLong(0) else null}
+    fun exportLogs(context:Context,pack:String,index:Int?,event:Int?,window:HistoryWindow?,writer:java.io.Writer){
+        val (where,args)=logFilter(pack,index,event,window)
+        writer.appendLine("sync_iso,index,event,runtime_seconds,title,raw_values")
+        db(context).readableDatabase.rawQuery("SELECT idx,event,runtime,snapshot,captured FROM logs WHERE "+where+" ORDER BY captured DESC,rowid DESC",args).use{c->while(c.moveToNext()){
+            val r=readLog(c);writer.appendLine(listOf(java.time.Instant.ofEpochMilli(r.capturedAt),r.log.index,r.log.event,r.log.runtimeSeconds,r.log.title,AntArchiveCodec.encode(r.log.values)).joinToString(","){csvCell(it)})
+        }}
     }
     fun cells(context:Context,pack:String,now:Long):List<CellSnapshot>{
         val out=mutableListOf<CellSnapshot>()
@@ -128,4 +166,5 @@ object BmsArchiveStore{
         return out
     }
 }
+
 

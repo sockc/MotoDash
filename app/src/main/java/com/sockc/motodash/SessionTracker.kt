@@ -19,17 +19,35 @@ data class SessionRecord(
     val netWh get()=dischargeWh-chargeWh
     // NULL means a legacy record with no measured discharge capacity; never estimate it from Wh.
     val netAh get()=dischargeAh?.let{it-chargeAh}
-    val estimatedMetrics get()=gpsMissing||(estimatedSeconds?:0.0)>0
-    // New rides use only matched speed/energy intervals. Old incomplete rows are
-    // explicitly approximate: the original paired intervals cannot be recovered.
-    val usable get()=kind==SessionKind.RIDE&&seconds>0&& (coveredSeconds!=null||!gpsMissing)&&
-        (coveredSeconds==null||coveredSeconds/seconds>=0.8)&&
-        (coveredSeconds==null||end-start<=seconds*1000/0.8+2500)
-    val kmPerAh get()=(pairedAh?:netAh)?.takeIf{usable&&km>=0.1&&it>=0.05}?.let{km/it}
+    // Coverage has two independent denominators: speed/energy pairing while BMS
+    // was observed, and BMS observed time within the recorded wall-clock span.
+    private val ride get()=kind==SessionKind.RIDE&&seconds.isFinite()&&seconds>0
+    private val modern get()=coveredSeconds!=null||pairedWh!=null||pairedAh!=null||movingSeconds!=null
+    val speedCoverage get()=coveredSeconds?.takeIf{ride&&it.isFinite()&&it>=0}?.let{(it/seconds).coerceIn(0.0,1.0)}
+    val bmsCoverage get()=if(ride&&modern&&end>start) (seconds/((end-start)/1000.0)).coerceIn(0.0,1.0) else null
+    // Legacy complete rides retain their original energy metrics. Incomplete legacy
+    // rides do not have recoverable paired numerators; never substitute whole-ride totals.
+    private val displayPair get()=ride&&(if(modern)coveredSeconds?.let{it.isFinite()&&it>=1.0&&it<=seconds+0.001}==true else !gpsMissing)
+    val usable get()=displayPair&&(!modern||(speedCoverage?:0.0)>=0.8&&(bmsCoverage?:0.0)>=0.8)
+    val partialSampling get()=modern&&ride&&!usable
+    val estimatedMetrics get()=gpsMissing||(estimatedSeconds?:0.0)>0||partialSampling
+    val samplingLabel get()=when{
+        kind!=SessionKind.RIDE->null
+        partialSampling->"部分采样 · 配对 "+coverageText(speedCoverage)+" · BMS "+coverageText(bmsCoverage)
+        estimatedMetrics&&modern->"含估算 / 缺失 · 配对 "+coverageText(speedCoverage)+" · BMS "+coverageText(bmsCoverage)
+        estimatedMetrics->"旧记录含缺失"
+        else->null
+    }
+    private fun coverageText(v:Double?)=v?.let{String.format(Locale.US,"%.0f%%",it*100)}?:"—"
+    private val validDistance get()=km.isFinite()&&km>=0.1
+    val kmPerAh get()=(if(modern)pairedAh else netAh)?.takeIf{displayPair&&validDistance&&it.isFinite()&&it>=0.05}?.let{(km/it).takeIf(Double::isFinite)}
     val ahPerKm get()=kmPerAh?.let{1.0/it}
-    val averageKmh get()=(movingSeconds?:seconds).takeIf{usable&&km>0&&it>0}?.let{km*3600/it}
+    // Never use total observed time as moving time when that evidence is absent.
+    val averageKmh get()=movingSeconds?.takeIf{displayPair&&km.isFinite()&&km>0&&it.isFinite()&&it>0&&it<=seconds+0.001}?.let{(km*3600/it).takeIf(Double::isFinite)}
     val qualified get()=when(kind){SessionKind.RIDE->seconds>=10&&km>=0.02;SessionKind.CHARGE->seconds>=30}
-    val consumption get()=(pairedWh?:netWh).takeIf{usable&&km>=0.1&&it>0}?.let{it/km}
+    val consumption get()=(if(modern)pairedWh else netWh)?.takeIf{displayPair&&validDistance&&it.isFinite()&&it>0}?.let{(it/km).takeIf(Double::isFinite)}
+    // Keep the 80% high-confidence gate for historical aggregate/range learning.
+    val learningConsumption get()=consumption.takeIf{usable}
 }
 data class SessionPoint(val id:String,val second:Long,val delta:Int,val temp:Int,val at:Long?=null,val voltage:Double?=null,val current:Double?=null,val power:Double?=null,val speed:Double?=null,val soc:Int?=null,val remaining:Double?=null)
 data class SessionCheckpoint(val record:SessionRecord,val point:SessionPoint)
@@ -157,7 +175,7 @@ object SessionStats{
         (listOfNotNull(active)+rows).distinctBy{it.id}.sortedByDescending{it.start}
     fun totals(rows:List<SessionRecord>):SessionTotals {
         val r=rows.filter{it.kind==SessionKind.RIDE};val c=rows.filter{it.kind==SessionKind.CHARGE}
-        val complete=r.filter{it.consumption?.let{v->v in 5.0..300.0}==true}
+        val complete=r.filter{it.learningConsumption?.let{v->v in 5.0..300.0}==true}
         return SessionTotals(rows.size,r.sumOf{it.km},r.sumOf{it.dischargeWh},r.sumOf{it.chargeWh},c.sumOf{it.chargeWh},c.sumOf{it.chargeAh},complete.sumOf{it.km},complete.sumOf{it.pairedWh?:it.netWh})
     }
     fun day(rows:List<SessionRecord>,now:Long,month:Boolean,zone:ZoneId=ZoneId.systemDefault()):List<SessionRecord>{
@@ -166,19 +184,20 @@ object SessionStats{
     }
     fun recentConsumption(rows:List<SessionRecord>,pack:String?):Double?{
         if(pack==null)return null
-        val chosen=rows.filter{it.pack==pack&&it.kind==SessionKind.RIDE&&it.qualified&&it.km>=0.1&&it.consumption?.let{v->v in 5.0..300.0}==true}.sortedByDescending{it.start}.take(10)
+        val chosen=rows.filter{it.pack==pack&&it.kind==SessionKind.RIDE&&it.qualified&&it.km>=0.1&&it.learningConsumption?.let{v->v in 5.0..300.0}==true}.sortedByDescending{it.start}.take(10)
         val km=chosen.sumOf{it.km};val wh=chosen.sumOf{it.pairedWh?:it.netWh}
         return if(km>=3.0&&wh>0)(wh/km).takeIf{it.isFinite()&&it in 5.0..300.0} else null
     }
     fun range(remaining:Double?,consumption:Double?,nominalV:Double=72.0,reserve:Int=10):Double? =
         if(remaining!=null&&remaining.isFinite()&&remaining>=0&&consumption!=null&&consumption.isFinite()&&consumption>0&&nominalV.isFinite()&&nominalV in 12.0..150.0&&reserve in 0..40)remaining*nominalV*(1-reserve/100.0)/consumption else null
     fun csv(rows:List<SessionRecord>):String=buildString{
-        appendLine("id,pack,kind,start_iso,end_iso,observed_seconds,distance_km,discharge_Wh,returned_or_charge_Wh,charge_Ah,SOC_start,SOC_end,max_delta_mV,max_temp_C,max_speed_kmh,gps_missing,discharge_Ah,net_Ah,km_per_Ah,Ah_per_km")
+        appendLine("id,pack,kind,start_iso,end_iso,observed_seconds,distance_km,discharge_Wh,returned_or_charge_Wh,charge_Ah,SOC_start,SOC_end,max_delta_mV,max_temp_C,max_speed_kmh,gps_missing,discharge_Ah,net_Ah,km_per_Ah,Ah_per_km,Wh_per_km,average_moving_kmh,paired_Wh,paired_Ah,paired_seconds,moving_seconds,estimated_seconds,speed_coverage_pct,bms_coverage_pct,range_eligible")
         rows.forEach{r->
             val nums=listOf(r.seconds,r.km,r.dischargeWh,r.chargeWh,r.chargeAh,r.maxSpeed).map{String.format(Locale.US,"%.4f",it)}
             fun f(n:Double?)=n?.let{String.format(Locale.US,"%.4f",it)}?:""
-            appendLine(listOf(r.id,r.pack.takeLast(8),r.kind.name,Instant.ofEpochMilli(r.start),Instant.ofEpochMilli(r.end),nums[0],nums[1],nums[2],nums[3],nums[4],r.startSoc,r.endSoc,r.maxDelta,r.maxTemp,nums[5],r.gpsMissing,f(r.dischargeAh),f(r.netAh),f(r.kmPerAh),f(r.ahPerKm)).joinToString(","))
+            appendLine(listOf(r.id,r.pack.takeLast(8),r.kind.name,Instant.ofEpochMilli(r.start),Instant.ofEpochMilli(r.end),nums[0],nums[1],nums[2],nums[3],nums[4],r.startSoc,r.endSoc,r.maxDelta,r.maxTemp,nums[5],r.gpsMissing,f(r.dischargeAh),f(r.netAh),f(r.kmPerAh),f(r.ahPerKm),f(r.consumption),f(r.averageKmh),f(r.pairedWh),f(r.pairedAh),f(r.coveredSeconds),f(r.movingSeconds),f(r.estimatedSeconds),f(r.speedCoverage?.times(100)),f(r.bmsCoverage?.times(100)),r.learningConsumption?.let{it in 5.0..300.0}==true).joinToString(","))
         }
     }
 }
+
 

@@ -27,7 +27,8 @@ class SessionTrackerTest {
     @Test fun legacyAndInsufficientDataStayUnknown(){
         val old=SessionRecord("old","A",SessionKind.RIDE,1000,2000,100.0,1.0,100.0,startSoc=90,maxDelta=5,maxTemp=25)
         assertNull(old.dischargeAh);assertNull(old.netAh);assertNull(old.kmPerAh)
-        assertTrue(SessionStats.csv(listOf(old)).lines()[1].endsWith(",,,,"))
+        val csv=SessionStats.csv(listOf(old)).lines(); val columns=csv[0].split(",").zip(csv[1].split(",")).toMap()
+        assertEquals("",columns["km_per_Ah"]);assertEquals("",columns["Ah_per_km"]);assertEquals("",columns["average_moving_kmh"])
         val measured=old.copy(id="new",dischargeAh=0.5,chargeAh=0.1)
         assertEquals(2.5,measured.kmPerAh!!,0.00001)
         assertNull(measured.copy(gpsMissing=true).kmPerAh)
@@ -101,4 +102,5 @@ class SessionTrackerTest {
         assertEquals(4,SessionStats.csv(rows).trim().lines().size)
     }
 }
+
 

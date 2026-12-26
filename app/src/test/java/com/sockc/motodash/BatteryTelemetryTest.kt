@@ -29,4 +29,16 @@ class BatteryTelemetryTest{
         assertNull(DisplaySpeed.estimated(d.copy(speed=21.0,gpsAt=12900,speedSource=SpeedSource.GPS),13000))
         assertNull(DisplaySpeed.estimated(d.copy(recording=false),13000))
     }
+    @Test fun ahJumpWithoutSocChangeRetainsEvidence(){
+        val s=BatteryLogSampler()
+        s.step("A",1000,100000,b(20,27.0),null,false)
+        val jump=s.step("A",2000,101000,b(20,26.0),null,false)
+        assertEquals("Ah 异常",jump.last().event)
+        assertEquals("跳变前",jump.first().event)
+        assertEquals(27.0,jump.first().remaining,0.0)
+        assertEquals(26.0,jump.last().remaining,0.0)
+        assertEquals(-1.0,jump.last().ahChange!!,0.0001)
+        assertEquals("跳变后",s.step("A",3000,102000,b(20,26.0),null,false).single().event)
+    }
 }
+
