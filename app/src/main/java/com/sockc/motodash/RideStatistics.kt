@@ -23,8 +23,8 @@ internal object RideStatistics{
             if(wall!=null&&observed!=null&&observed<=wall+0.001)(wall-observed).coerceAtLeast(0.0)else null,
             if(observed!=null&&covered!=null)observed-covered else null,valid(r.estimatedSeconds)?.takeIf{covered!=null&&it<=covered+0.001})
     }
-    private fun group(rows:List<SessionRecord>):RideGroup{
-        val wh=rows.filter{it.consumption?.let{v->v in 5.0..300.0}==true}
+    private fun group(rows:List<SessionRecord>,learningRange:Boolean):RideGroup{
+        val wh=rows.filter{it.consumption?.let{v->!learningRange||v in 5.0..300.0}==true}
         val ah=rows.filter{it.kmPerAh!=null}
         val speed=rows.filter{it.averageKmh!=null}
         return RideGroup(rows.size,RideMetric(ratio(wh.sumOf{it.pairedWh?:it.netWh},wh.sumOf{it.km}),wh.size),
@@ -35,7 +35,7 @@ internal object RideStatistics{
         val rides=rows.filter{it.kind==SessionKind.RIDE}
         val km=rides.sumOf{it.km};val out=rides.sumOf{it.dischargeWh};val regen=rides.sumOf{it.chargeWh}
         val capacity=rides.filter{valid(it.dischargeAh)!=null}
-        val high=group(rides.filter{it.usable});val partial=group(rides.filter{it.partialSampling})
+        val high=group(rides.filter{it.usable},true);val partial=group(rides.filter{it.partialSampling},false)
         val times=rides.map(::time)
         val common=times.filter{it.wall!=null&&it.observed!=null&&it.moving!=null&&it.stationary!=null&&it.bmsMissing!=null&&it.unpaired!=null}
         val t=RideTime(sumKnown(times.map{it.wall}),sumKnown(times.map{it.observed}),sumKnown(common.map{it.moving}),

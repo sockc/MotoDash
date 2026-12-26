@@ -32,6 +32,15 @@ class RideStatisticsTest{
         assertEquals(395.0,s.outW!!,0.0);assertEquals(300.0,s.inW!!,0.0)
         assertEquals(75.0,s.minV!!,0.0);assertNull(s.lastAh)
     }
+    @Test fun csvSharesTimeEvidence(){
+        val r=ride(covered=60.0,observed=80.0,wall=100000)
+        val lines=SessionStats.csv(listOf(r)).lines()
+        val columns=lines[0].split(",").zip(lines[1].split(",")).toMap()
+        assertEquals(20.0,columns.getValue("bms_missing_seconds").toDouble(),0.0)
+        assertEquals(20.0,columns.getValue("speed_unpaired_seconds").toDouble(),0.0)
+        assertEquals(10.0,columns.getValue("stationary_paired_seconds").toDouble(),0.0)
+        assertEquals("",columns.getValue("net_counter_Ah"))
+    }
     @Test fun countersRequireBothMonotonicEndpoints(){
         val r=ride().copy(startIn=2.0,endIn=3.0,startOut=4.0,endOut=7.0)
         assertEquals(2.0,RideStatistics.counterNet(r)!!,0.0)

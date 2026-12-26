@@ -1719,7 +1719,6 @@ class DemoActivity:ComponentActivity(){
     val all by AdvancedStore.state.collectAsState()
     LaunchedEffect(pack){pack?.let{AdvancedStore.load(c,it)}}
     val rides=rows.filter{it.kind==SessionKind.RIDE};val charges=rows.filter{it.kind==SessionKind.CHARGE}
-    val km=rides.sumOf{it.km};val out=rides.sumOf{it.dischargeWh};val regen=rides.sumOf{it.chargeWh}
     val preferences=remember{c.getSharedPreferences("motodash",android.content.Context.MODE_PRIVATE)}
     val price=preferences.getString("electricity_price","")?:""
     val rate=price.toDoubleOrNull()?.takeIf{it.isFinite()&&it>=0&&it<=1000}
@@ -1745,6 +1744,7 @@ class DemoActivity:ComponentActivity(){
         Metric("最长单次",fmt(s.longestKm,2)+" km",Modifier.weight(1f))
         Metric("骑行日日均",fmt(s.activeDayKm,2)+" km",Modifier.weight(1f))
     }
+    Text("最高时速 "+fmt(rides.maxOfOrNull{it.maxSpeed},1)+" km/h",fontSize=12.sp,color=muted)
     DetailDisclosure("行程时间"){
         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
             Metric("记录跨度",minutes(s.time.wall),Modifier.weight(1f))
