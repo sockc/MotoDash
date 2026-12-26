@@ -1,7 +1,7 @@
 name: NIU BLE diagnostics (isolated)
 on:
   push:
-    branches: [diagnostics/niu-ble-v0.3.0]
+    branches: [diagnostics/niu-ble-v0.4.0]
   workflow_dispatch:
 permissions:
   contents: read
@@ -31,19 +31,20 @@ jobs:
         run: |
           cd tools/niu-ble-diagnostics
           mkdir -p "$RUNNER_TEMP/niu-test"
-          javac -d "$RUNNER_TEMP/niu-test" app/src/main/java/com/sockc/motodash/niudiag/TelemetryFilter.java app/src/main/java/com/sockc/motodash/niudiag/LinkTrace.java tests/TelemetryFilterTest.java tests/LinkTraceTest.java
+          javac -d "$RUNNER_TEMP/niu-test" app/src/main/java/com/sockc/motodash/niudiag/TelemetryFilter.java app/src/main/java/com/sockc/motodash/niudiag/LinkTrace.java tests/TelemetryFilterTest.java app/src/main/java/com/sockc/motodash/niudiag/ConfigTrace.java tests/LinkTraceTest.java tests/ConfigTraceTest.java
           java -cp "$RUNNER_TEMP/niu-test" TelemetryFilterTest
           java -cp "$RUNNER_TEMP/niu-test" com.sockc.motodash.niudiag.LinkTraceTest
+          java -cp "$RUNNER_TEMP/niu-test" com.sockc.motodash.niudiag.ConfigTraceTest
       - name: Build isolated debug-signed APK
         run: |
           set -euo pipefail
           gradle --no-daemon -p tools/niu-ble-diagnostics :app:lintDebug :app:assembleDebug
           mkdir -p dist
-          cp tools/niu-ble-diagnostics/app/build/outputs/apk/debug/app-debug.apk dist/MotoDash-NIU-BLE-Diag-v0.3.0.apk
+          cp tools/niu-ble-diagnostics/app/build/outputs/apk/debug/app-debug.apk dist/MotoDash-NIU-BLE-Diag-v0.4.0.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs dist/*.apk > dist/signature.txt
           (cd dist && sha256sum *.apk > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: MotoDash-NIU-BLE-Diag-v0.3.0
+          name: MotoDash-NIU-BLE-Diag-v0.4.0
           path: dist/
           if-no-files-found: error
