@@ -39,6 +39,7 @@ public final class NiuHook implements IXposedHookLoadPackage {
     private static volatile int foregroundCount;
     private static final AtomicBoolean LIFECYCLE=new AtomicBoolean();
     private static final LinkTrace TRACE=new LinkTrace();
+    private static final ConfigTrace CONFIG=new ConfigTrace();
     private static final AtomicLong CALL_SEQ=new AtomicLong();
     private static final AtomicBoolean ADAPTER_REGISTERED=new AtomicBoolean();
     private static final ThreadLocal<Integer> CONNECT_DEPTH=ThreadLocal.withInitial(()->0);
@@ -107,6 +108,22 @@ public final class NiuHook implements IXposedHookLoadPackage {
                 +" validated="+k.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
         } catch(Throwable e){return "unknown";}
     }
+    private static String configCaller(){
+        return ConfigTrace.caller(Thread.currentThread().getStackTrace());
+    }
+    @android.annotation.SuppressLint("MissingPermission")
+    private static String bondSnapshot(BluetoothGatt g){
+        // Only sample the already-connected target device, using existing host permissions.
+        // No pairing, scan, connection change, address, name or device identifier.
+        try {
+            Context c=appContext;
+            if(c==null||g==null)return "unknown";
+            String permission=Build.VERSION.SDK_INT>=31?"android.permission.BLUETOOTH_CONNECT":"android.permission.BLUETOOTH";
+            if(c.checkSelfPermission(permission)!=android.content.pm.PackageManager.PERMISSION_GRANTED)return "unknown_permission";
+            BluetoothDevice d=g.getDevice();
+            return d==null?"unknown":ConfigTrace.bondLabel(d.getBondState());
+        }catch(Throwable ignored){return "unknown";}
+    }
     private static String contextState(){return " activity_visible="+(foregroundCount>0)+" network="+network();}
     private static void adapterObserver(Context c) {
         if(!ADAPTER_REGISTERED.compareAndSet(false,true))return;
@@ -117,6 +134,7 @@ public final class NiuHook implements IXposedHookLoadPackage {
                     int state=intent.getIntExtra(BluetoothAdapter.EXTRA_STATE,-1);
                     int prev=intent.getIntExtra(BluetoothAdapter.EXTRA_PREVIOUS_STATE,-1);
                     if(state<10||state>13||prev<10||prev>13)return;
+                    if(state==10)CONFIG.clear();
                     emit("ADAPTER_STATE previous="+prev+" state="+state+" "+TRACE.adapter(state)+contextState());
                 }
             };
@@ -166,7 +184,7 @@ public final class NiuHook implements IXposedHookLoadPackage {
         if(folder!=null || c==null || !PKG.equals(c.getPackageName()))return;
         appContext=c;
         folder=c.getNoBackupFilesDir();
-        emit("START version=0.3.0 wall_ms="+WALL+" elapsed_base_ms="+START+" pid="+Process.myPid()+contextState());
+        emit("START version=0.4.0 wall_ms="+WALL+" elapsed_base_ms="+START+" pid="+Process.myPid()+contextState());
     }
     private static void emit(String line) {
         File dir=folder;
@@ -178,7 +196,7 @@ public final class NiuHook implements IXposedHookLoadPackage {
                 if(exhausted) return;
                 if(out==null) {
                     dir.mkdirs();
-                    out=new FileOutputStream(new File(dir,"motodash_niu_diag_v03_"+WALL+"_"+Process.myPid()+".log"),false);
+                    out=new FileOutputStream(new File(dir,"motodash_niu_diag_v04_"+WALL+"_"+Process.myPid()+".log"),false);
                 }
                 long d=DROPPED.getAndSet(0);
                 if(d!=0) rowWrite("DROPPED_QUEUE="+d+"\n");
@@ -224,7 +242,7 @@ public final class NiuHook implements IXposedHookLoadPackage {
                 p.setObjectExtra("connect_depth",true);
                 if(depth!=0)return;
                 long seq=CALL_SEQ.incrementAndGet();p.setObjectExtra("connect_seq",seq);
-                emit("CONNECT_CALL "+method(p)+" op="+seq+ints(p.args)+contextState());
+                emit("CONNECT_CALL "+method(p)+" op="+seq+ints(p.args)+" "+configCaller()+contextState());
             }
             @Override protected void after(MethodHookParam p) {
                 if(!Boolean.TRUE.equals(p.getObjectExtra("connect_depth")))return;
@@ -250,8 +268,9 @@ public final class NiuHook implements IXposedHookLoadPackage {
                 String payload=name.equals("writeCharacteristic") ? TelemetryFilter.lengthOnly(value(p.args,c.getValue()))
                     : name.equals("writeDescriptor") ? TelemetryFilter.descriptor(value(p.args,d.getValue())) : "";
                 if(name.equals("writeDescriptor")&&target(c))TRACE.cccdRequested(id((BluetoothGatt)p.thisObject),payload);
+                String caller=(name.equals("setCharacteristicNotification")||name.equals("writeDescriptor"))?" "+configCaller():"";
                 emit("CALL "+method(p)+" op="+seq+" link="+id((BluetoothGatt)p.thisObject)+" "+where(c)
-                    +(d==null?"":" desc="+d.getUuid())+ints(p.args)+" "+payload);
+                    +(d==null?"":" desc="+d.getUuid())+ints(p.args)+" "+payload+caller);
             }
             @Override protected void after(MethodHookParam p) {
                 if(!Boolean.TRUE.equals(p.getObjectExtra("op_depth")))return;
@@ -276,10 +295,13 @@ public final class NiuHook implements IXposedHookLoadPackage {
         };
         for(String name:new String[]{"writeCharacteristic","readCharacteristic","writeDescriptor","readDescriptor","setCharacteristicNotification"})
             hook(BluetoothGatt.class,name,call);
-        for(String name:new String[]{"connect","discoverServices","disconnect","close","requestMtu","requestConnectionPriority","readRemoteRssi"})
+        for(String name:new String[]{"connect","discoverServices","disconnect","close","requestMtu","requestConnectionPriority","readRemoteRssi","setPreferredPhy","readPhy"})
             hook(BluetoothGatt.class,name,new SafeHook(){
                 @Override protected void before(MethodHookParam p){BluetoothGatt g=(BluetoothGatt)p.thisObject;
-                    emit("GATT "+method(p)+" link="+id(g)+ints(p.args)+contextState()+(p.method.getName().equals("close")?finish(g)+" "+TRACE.end(id(g),SystemClock.elapsedRealtime()):""));}
+                    String name=p.method.getName();boolean closure=name.equals("close");
+                    if(closure)CONFIG.end(id(g));
+                    String caller=(name.equals("discoverServices")||name.equals("requestMtu")||name.equals("requestConnectionPriority")||name.equals("setPreferredPhy"))?" "+configCaller():"";
+                    emit("GATT "+method(p)+" link="+id(g)+ints(p.args)+caller+contextState()+(closure?finish(g)+" "+TRACE.end(id(g),SystemClock.elapsedRealtime()):""));}
                 @Override protected void after(MethodHookParam p){
                     Object r=p.getResult();
                     emit("GATT_RESULT "+method(p)+" link="+id((BluetoothGatt)p.thisObject)+" result="+(r instanceof Boolean||r instanceof Integer?r:"-")+" threw="+p.hasThrowable());
@@ -302,14 +324,23 @@ public final class NiuHook implements IXposedHookLoadPackage {
                         int state=p.args.length>=3&&p.args[2] instanceof Integer?(Integer)p.args[2]:-1;
                         String link=id(g);long now=SystemClock.elapsedRealtime();
                         if(state==2)TRACE.connected(link,now);
+                        if(state==0)CONFIG.end(link);
                         emit("CB "+name+" link="+link+ints(p.args)+contextState()+(state==0?finish(g)+" "+TRACE.end(link,now):""));return;
                     }
                     if(name.equals("onServicesDiscovered")){
                         emit("CB "+name+" link="+id(g)+ints(p.args)+contextState());
-                        if(g!=null)for(BluetoothGattService s:g.getServices()){
+                        boolean recognized=false;
+                        if(g!=null&&p.args.length>=2&&Integer.valueOf(0).equals(p.args[1]))for(BluetoothGattService s:g.getServices()){
                             String u=s.getUuid().toString();
-                            if(S1.equals(u)||S2.equals(u))for(BluetoothGattCharacteristic x:s.getCharacteristics())
-                                emit("SERVICE link="+id(g)+" "+where(x)+" properties="+x.getProperties());
+                            if(S1.equals(u)||S2.equals(u)){
+                                if(S1.equals(u))recognized=true;
+                                for(BluetoothGattCharacteristic x:s.getCharacteristics())
+                                    emit("SERVICE link="+id(g)+" "+where(x)+" properties="+x.getProperties());
+                            }
+                        }
+                        if(recognized){
+                            CONFIG.discovered(id(g),SystemClock.elapsedRealtime());
+                            emit("CONFIG_DISCOVERED link="+id(g)+" bond="+bondSnapshot(g)+contextState());
                         }
                         return;
                     }
@@ -333,10 +364,15 @@ public final class NiuHook implements IXposedHookLoadPackage {
                     String link=id(g);String timing="";
                     boolean target=target(x);
                     if(target&&name.equals("onDescriptorWrite")&&d!=null&&p.args.length>=3&&p.args[2] instanceof Integer){
-                        timing=" "+TRACE.cccdResult(link,now,(Integer)p.args[2]);
+                        String result=TRACE.cccdResult(link,now,(Integer)p.args[2]);
+                        CONFIG.subscription(link,now,result);
+                        timing=" "+result;
                     }
                     if(target&&name.equals("onCharacteristicChanged")){
-                        timing=" "+TRACE.notify(link,now,extra.contains("speed_candidate_kmh="));
+                        boolean speed=extra.contains("speed_candidate_kmh=");
+                        timing=" "+TRACE.notify(link,now,speed);
+                        String milestone=CONFIG.milestone(link,now,extra.startsWith(" telemetry "),speed);
+                        if(!milestone.isEmpty())emit("CONFIG_MILESTONE link="+link+" "+milestone+" bond="+bondSnapshot(g)+contextState());
                     }
                     emit("CB "+method(p)+" link="+id(g)+" "+where(x)+(d==null?"":" desc="+d.getUuid())
                         +ints(p.args)+extra+timing+(rx?contextState():""));
