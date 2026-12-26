@@ -54,6 +54,12 @@ import java.util.Locale
     Text("原车数据仍需官方 App 激活。",fontSize=12.sp)
     UiHelp("原车优先，短时缺失不重启 GPS；持续缺失才按需备用，原车恢复稳定后休眠。双源校验同时定位。","速度来源说明")
     Text("骑行记录",fontWeight=FontWeight.Bold)
+    var route by remember{mutableStateOf(p.getBoolean("record_gps_route",false))}
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+        Column(Modifier.weight(1f)){Text("保存 GPS 轨迹");Text("默认关闭，仅本机保存；启用后骑行期间按需定位。",fontSize=11.sp)}
+        Switch(checked=route,onCheckedChange={route=it;p.edit().putBoolean("record_gps_route",it).apply()})
+    }
+    UiHelp("轨迹只用于本地行程分析，无在线地图或上传。备份包含已保存轨迹；关闭后停止采集，不清除历史。仅电池模式或仅车机未连接时不额外启动定位。","轨迹隐私")
     Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
         listOf(RecordMode.SMART to "智能",RecordMode.AA_ONLY to "仅车机",RecordMode.MANUAL to "手动").forEach{(m,label)->
             FilterChip(selected=mode==m,onClick={mode=m;MonitorService.manualRide.value=false;p.edit().putString("record_mode",m.name).apply()},label={Text(label)})

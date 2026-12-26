@@ -115,7 +115,7 @@ class SessionTracker(private val ids:()->String={UUID.randomUUID().toString()}){
             finish()?.let(out::add)
             lastMoving=wasMoving
             if(kind!=null){
-                record=SessionRecord(ids(),s.pack,kind,s.wall,s.wall,startSoc=s.soc,maxDelta=s.delta,maxTemp=s.temperature,maxSpeed=if(kind==SessionKind.RIDE)s.speed?:0.0 else 0.0,gpsMissing=s.speed==null,dischargeAh=0.0,coveredSeconds=0.0,movingSeconds=0.0,pairedWh=0.0,pairedAh=0.0,estimatedSeconds=0.0,startIn=s.cumIn,endIn=s.cumIn,startOut=s.cumOut,endOut=s.cumOut,evidence=SessionEvidence.start(s))
+                record=SessionRecord(ids(),s.pack,kind,s.wall,s.wall,startSoc=s.soc,maxDelta=s.delta,maxTemp=s.temperature,maxSpeed=if(kind==SessionKind.RIDE)s.speed?:0.0 else 0.0,gpsMissing=s.speed==null,dischargeAh=0.0,coveredSeconds=0.0,movingSeconds=0.0,pairedWh=0.0,pairedAh=0.0,estimatedSeconds=0.0,startIn=s.cumIn,endIn=s.cumIn,startOut=s.cumOut,endOut=s.cumOut,evidence=SessionEvidence.start(if(kind==SessionKind.RIDE)s else s.copy(fix=null)))
             }
         }else if(kind!=null){
             val r=record
@@ -148,7 +148,7 @@ class SessionTracker(private val ids:()->String={UUID.randomUUID().toString()}){
                         }else if(anchor==null||s.elapsed-anchor.elapsed>=5000||s.speed!=null)clearGap()
                     }
                 }
-                val ev=r.evidence?.let{e->if(kind==SessionKind.RIDE)e.interval(p,s,dt,if(estimated==0.0)km else 0.0,discharge,charge,outAh,ah)else e}?.sample(s,p,r.km+km,r.netWh+discharge-charge)
+                val ev=r.evidence?.let{e->if(kind==SessionKind.RIDE)e.interval(p,s,dt,if(estimated==0.0)km else 0.0,discharge,charge,outAh,ah)else e}?.sample(if(kind==SessionKind.RIDE)s else s.copy(fix=null),p,r.km+km,(r.pairedWh?:0.0)+pairedWh,covered==0.0||estimated>0.0)
                 val updated=r.copy(evidence=ev,end=s.wall,seconds=r.seconds+dt,km=r.km+km,dischargeWh=r.dischargeWh+discharge,chargeWh=r.chargeWh+charge,chargeAh=r.chargeAh+ah,dischargeAh=r.dischargeAh?.plus(outAh),endSoc=s.soc,maxDelta=maxOf(r.maxDelta,s.delta),maxTemp=maxOf(r.maxTemp,s.temperature),maxSpeed=maxOf(r.maxSpeed,if(kind==SessionKind.RIDE)s.speed?:0.0 else 0.0),gpsMissing=missing,
                     coveredSeconds=(r.coveredSeconds?:0.0)+covered,movingSeconds=(r.movingSeconds?:0.0)+movingTime,pairedWh=(r.pairedWh?:0.0)+pairedWh,pairedAh=(r.pairedAh?:0.0)+pairedAh,estimatedSeconds=(r.estimatedSeconds?:0.0)+estimated,endIn=s.cumIn?.takeIf{r.endIn!=null&&it>=r.endIn},endOut=s.cumOut?.takeIf{r.endOut!=null&&it>=r.endOut})
                 record=updated
@@ -156,7 +156,7 @@ class SessionTracker(private val ids:()->String={UUID.randomUUID().toString()}){
                     out+=checkpoint(updated,s);lastCheckpoint=updated.seconds
                 }
             }else if(r!=null){
-                record=r.copy(evidence=r.evidence?.sample(s,null,r.km,r.netWh,true),end=s.wall,endSoc=s.soc,endIn=s.cumIn?.takeIf{r.endIn!=null&&it>=r.endIn},endOut=s.cumOut?.takeIf{r.endOut!=null&&it>=r.endOut},maxDelta=maxOf(r.maxDelta,s.delta),
+                record=r.copy(evidence=r.evidence?.sample(if(kind==SessionKind.RIDE)s else s.copy(fix=null),null,r.km,r.pairedWh?:0.0,true),end=s.wall,endSoc=s.soc,endIn=s.cumIn?.takeIf{r.endIn!=null&&it>=r.endIn},endOut=s.cumOut?.takeIf{r.endOut!=null&&it>=r.endOut},maxDelta=maxOf(r.maxDelta,s.delta),
                     maxTemp=maxOf(r.maxTemp,s.temperature),maxSpeed=maxOf(r.maxSpeed,if(kind==SessionKind.RIDE)s.speed?:0.0 else 0.0))
             }
         }
@@ -192,12 +192,12 @@ object SessionStats{
     fun range(remaining:Double?,consumption:Double?,nominalV:Double=72.0,reserve:Int=10):Double? =
         if(remaining!=null&&remaining.isFinite()&&remaining>=0&&consumption!=null&&consumption.isFinite()&&consumption>0&&nominalV.isFinite()&&nominalV in 12.0..150.0&&reserve in 0..40)remaining*nominalV*(1-reserve/100.0)/consumption else null
     fun csv(rows:List<SessionRecord>):String=buildString{
-        appendLine("id,pack,kind,start_iso,end_iso,observed_seconds,distance_km,discharge_Wh,returned_or_charge_Wh,charge_Ah,SOC_start,SOC_end,max_delta_mV,max_temp_C,max_speed_kmh,gps_missing,discharge_Ah,net_Ah,km_per_Ah,Ah_per_km,Wh_per_km,average_moving_kmh,paired_Wh,paired_Ah,paired_seconds,moving_seconds,estimated_seconds,speed_coverage_pct,bms_coverage_pct,range_eligible,net_discharge_Wh,wall_seconds,stationary_paired_seconds,bms_missing_seconds,speed_unpaired_seconds,net_counter_Ah,net_counter_minus_integrated_Ah")
+        appendLine("id,pack,kind,start_iso,end_iso,observed_seconds,distance_km,discharge_Wh,returned_or_charge_Wh,charge_Ah,SOC_start,SOC_end,max_delta_mV,max_temp_C,max_speed_kmh,gps_missing,discharge_Ah,net_Ah,km_per_Ah,Ah_per_km,Wh_per_km,average_moving_kmh,paired_Wh,paired_Ah,paired_seconds,moving_seconds,estimated_seconds,speed_coverage_pct,bms_coverage_pct,range_eligible,net_discharge_Wh,wall_seconds,stationary_paired_seconds,bms_missing_seconds,speed_unpaired_seconds,net_counter_Ah,net_counter_minus_integrated_Ah,realtime_sample_peak_out_W,realtime_sample_peak_in_W,realtime_sample_peak_out_A,realtime_sample_peak_in_A,min_sample_voltage_V,first_sample_remaining_Ah,last_sample_remaining_Ah,speed_sources,source_switches,soc_jumps,route_point_count")
         rows.forEach{r->
             val nums=listOf(r.seconds,r.km,r.dischargeWh,r.chargeWh,r.chargeAh,r.maxSpeed).map{String.format(Locale.US,"%.4f",it)}
             fun f(n:Double?)=n?.let{String.format(Locale.US,"%.4f",it)}?:""
             val time=RideStatistics.time(r);val counter=RideStatistics.counterNet(r)
-            appendLine(listOf(r.id,r.pack.takeLast(8),r.kind.name,Instant.ofEpochMilli(r.start),Instant.ofEpochMilli(r.end),nums[0],nums[1],nums[2],nums[3],nums[4],r.startSoc,r.endSoc,r.maxDelta,r.maxTemp,nums[5],r.gpsMissing,f(r.dischargeAh),f(r.netAh),f(r.kmPerAh),f(r.ahPerKm),f(r.consumption),f(r.averageKmh),f(r.pairedWh),f(r.pairedAh),f(r.coveredSeconds),f(r.movingSeconds),f(r.estimatedSeconds),f(r.speedCoverage?.times(100)),f(r.bmsCoverage?.times(100)),r.learningConsumption?.let{it in 5.0..300.0}==true,f(r.netWh),f(time.wall),f(time.stationary),f(time.bmsMissing),f(time.unpaired),f(counter),f(counter?.let{n->r.netAh?.let{n-it}})).joinToString(","))
+            appendLine(listOf(r.id,r.pack.takeLast(8),r.kind.name,Instant.ofEpochMilli(r.start),Instant.ofEpochMilli(r.end),nums[0],nums[1],nums[2],nums[3],nums[4],r.startSoc,r.endSoc,r.maxDelta,r.maxTemp,nums[5],r.gpsMissing,f(r.dischargeAh),f(r.netAh),f(r.kmPerAh),f(r.ahPerKm),f(r.consumption),f(r.averageKmh),f(r.pairedWh),f(r.pairedAh),f(r.coveredSeconds),f(r.movingSeconds),f(r.estimatedSeconds),f(r.speedCoverage?.times(100)),f(r.bmsCoverage?.times(100)),r.learningConsumption?.let{it in 5.0..300.0}==true,f(r.netWh),f(time.wall),f(time.stationary),f(time.bmsMissing),f(time.unpaired),f(counter),f(counter?.let{n->r.netAh?.let{n-it}}),f(r.evidence?.outW),f(r.evidence?.inW),f(r.evidence?.outA),f(r.evidence?.inA),f(r.evidence?.minV),f(r.evidence?.firstAh),f(r.evidence?.lastAh),r.evidence?.sources?.sorted()?.joinToString("|")?:"",r.evidence?.sourceSwitches?:"",r.evidence?.socJumps?:"",r.evidence?.route?.size?:"").joinToString(","))
         }
     }
 }

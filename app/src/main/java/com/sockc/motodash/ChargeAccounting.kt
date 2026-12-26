@@ -17,7 +17,7 @@ object ChargeAccounting{
     fun efficiency(r:SessionRecord,b:ChargeBill):Double?{
         val grid=b.gridKwh?:return null
         val wall=(r.end-r.start)/1000.0
-        if(r.kind!=SessionKind.CHARGE||wall<=0||r.seconds/wall<0.8||r.gpsMissing||r.gapEnd||r.segments.size>1)return null
+        if(r.kind!=SessionKind.CHARGE||wall<=0||r.seconds/wall<0.8||r.gapEnd||r.segments.size>1)return null
         val net=(r.chargeWh-r.dischargeWh)/1000
         return (net/grid*100).takeIf{it in 0.0..100.0}
     }
