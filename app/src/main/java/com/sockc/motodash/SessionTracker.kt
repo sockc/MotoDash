@@ -6,7 +6,7 @@ import java.util.Locale
 import java.util.UUID
 
 enum class SessionKind { RIDE, CHARGE }
-data class SessionSample(val pack:String,val elapsed:Long,val wall:Long,val speed:Double?,val power:Double,val current:Double,val soc:Int,val delta:Int,val temperature:Int,val speedSource:SpeedSource?=null,val cumIn:Double?=null,val cumOut:Double?=null,val voltage:Double?=null,val remaining:Double?=null)
+data class SessionSample(val pack:String,val elapsed:Long,val wall:Long,val speed:Double?,val power:Double,val current:Double,val soc:Int,val delta:Int,val temperature:Int,val speedSource:SpeedSource?=null,val cumIn:Double?=null,val cumOut:Double?=null,val voltage:Double?=null,val remaining:Double?=null,val fix:RouteFix?=null)
 data class SessionRecord(
     val id:String,val pack:String,val kind:SessionKind,val start:Long,val end:Long,
     val seconds:Double=0.0,val km:Double=0.0,val dischargeWh:Double=0.0,val chargeWh:Double=0.0,val chargeAh:Double=0.0,
@@ -14,7 +14,7 @@ data class SessionRecord(
     val dischargeAh:Double?=null,
     val coveredSeconds:Double?=null,val movingSeconds:Double?=null,val pairedWh:Double?=null,val pairedAh:Double?=null,val estimatedSeconds:Double?=null,
     val startIn:Double?=null,val endIn:Double?=null,val startOut:Double?=null,val endOut:Double?=null,val gapEnd:Boolean=false,
-    val segments:List<String> = emptyList()
+    val segments:List<String> = emptyList(),val evidence:SessionEvidence?=null
 ){
     val netWh get()=dischargeWh-chargeWh
     // NULL means a legacy record with no measured discharge capacity; never estimate it from Wh.
@@ -52,7 +52,7 @@ data class SessionRecord(
 data class SessionPoint(val id:String,val second:Long,val delta:Int,val temp:Int,val at:Long?=null,val voltage:Double?=null,val current:Double?=null,val power:Double?=null,val speed:Double?=null,val soc:Int?=null,val remaining:Double?=null)
 data class SessionCheckpoint(val record:SessionRecord,val point:SessionPoint)
 
-/** One sample per ~second, only fresh BMS data, speed nullable. No GPS coordinates stored. */
+/** One sample per ~second, only fresh BMS data, speed nullable. GPS coordinates are optional and only provided by explicit opt-in. */
 class SessionTracker(private val ids:()->String={UUID.randomUUID().toString()}){
     private var last:SessionSample?=null
     private var lastObserved:SessionSample?=null
@@ -80,7 +80,7 @@ class SessionTracker(private val ids:()->String={UUID.randomUUID().toString()}){
             val r=record
             val observed=lastObserved
             if(r!=null&&last!=null){
-                val updated=r.copy(gpsMissing=true)
+                val updated=r.copy(gpsMissing=true,evidence=r.evidence?.copy(routeBroken=true))
                 record=updated
                 if(updated.qualified&&observed!=null)out+=checkpoint(updated,observed)
             }
@@ -115,7 +115,7 @@ class SessionTracker(private val ids:()->String={UUID.randomUUID().toString()}){
             finish()?.let(out::add)
             lastMoving=wasMoving
             if(kind!=null){
-                record=SessionRecord(ids(),s.pack,kind,s.wall,s.wall,startSoc=s.soc,maxDelta=s.delta,maxTemp=s.temperature,maxSpeed=if(kind==SessionKind.RIDE)s.speed?:0.0 else 0.0,gpsMissing=s.speed==null,dischargeAh=0.0,coveredSeconds=0.0,movingSeconds=0.0,pairedWh=0.0,pairedAh=0.0,estimatedSeconds=0.0,startIn=s.cumIn,endIn=s.cumIn,startOut=s.cumOut,endOut=s.cumOut)
+                record=SessionRecord(ids(),s.pack,kind,s.wall,s.wall,startSoc=s.soc,maxDelta=s.delta,maxTemp=s.temperature,maxSpeed=if(kind==SessionKind.RIDE)s.speed?:0.0 else 0.0,gpsMissing=s.speed==null,dischargeAh=0.0,coveredSeconds=0.0,movingSeconds=0.0,pairedWh=0.0,pairedAh=0.0,estimatedSeconds=0.0,startIn=s.cumIn,endIn=s.cumIn,startOut=s.cumOut,endOut=s.cumOut,evidence=SessionEvidence.start(s))
             }
         }else if(kind!=null){
             val r=record
@@ -148,14 +148,15 @@ class SessionTracker(private val ids:()->String={UUID.randomUUID().toString()}){
                         }else if(anchor==null||s.elapsed-anchor.elapsed>=5000||s.speed!=null)clearGap()
                     }
                 }
-                val updated=r.copy(end=s.wall,seconds=r.seconds+dt,km=r.km+km,dischargeWh=r.dischargeWh+discharge,chargeWh=r.chargeWh+charge,chargeAh=r.chargeAh+ah,dischargeAh=r.dischargeAh?.plus(outAh),endSoc=s.soc,maxDelta=maxOf(r.maxDelta,s.delta),maxTemp=maxOf(r.maxTemp,s.temperature),maxSpeed=maxOf(r.maxSpeed,if(kind==SessionKind.RIDE)s.speed?:0.0 else 0.0),gpsMissing=missing,
+                val ev=r.evidence?.let{e->if(kind==SessionKind.RIDE)e.interval(p,s,dt,if(estimated==0.0)km else 0.0,discharge,charge,outAh,ah)else e}?.sample(s,p,r.km+km,r.netWh+discharge-charge)
+                val updated=r.copy(evidence=ev,end=s.wall,seconds=r.seconds+dt,km=r.km+km,dischargeWh=r.dischargeWh+discharge,chargeWh=r.chargeWh+charge,chargeAh=r.chargeAh+ah,dischargeAh=r.dischargeAh?.plus(outAh),endSoc=s.soc,maxDelta=maxOf(r.maxDelta,s.delta),maxTemp=maxOf(r.maxTemp,s.temperature),maxSpeed=maxOf(r.maxSpeed,if(kind==SessionKind.RIDE)s.speed?:0.0 else 0.0),gpsMissing=missing,
                     coveredSeconds=(r.coveredSeconds?:0.0)+covered,movingSeconds=(r.movingSeconds?:0.0)+movingTime,pairedWh=(r.pairedWh?:0.0)+pairedWh,pairedAh=(r.pairedAh?:0.0)+pairedAh,estimatedSeconds=(r.estimatedSeconds?:0.0)+estimated,endIn=s.cumIn?.takeIf{r.endIn!=null&&it>=r.endIn},endOut=s.cumOut?.takeIf{r.endOut!=null&&it>=r.endOut})
                 record=updated
                 if(updated.qualified&&(lastCheckpoint==0.0||updated.seconds-lastCheckpoint>=15.0)){
                     out+=checkpoint(updated,s);lastCheckpoint=updated.seconds
                 }
             }else if(r!=null){
-                record=r.copy(end=s.wall,endSoc=s.soc,endIn=s.cumIn?.takeIf{r.endIn!=null&&it>=r.endIn},endOut=s.cumOut?.takeIf{r.endOut!=null&&it>=r.endOut},maxDelta=maxOf(r.maxDelta,s.delta),
+                record=r.copy(evidence=r.evidence?.sample(s,null,r.km,r.netWh,true),end=s.wall,endSoc=s.soc,endIn=s.cumIn?.takeIf{r.endIn!=null&&it>=r.endIn},endOut=s.cumOut?.takeIf{r.endOut!=null&&it>=r.endOut},maxDelta=maxOf(r.maxDelta,s.delta),
                     maxTemp=maxOf(r.maxTemp,s.temperature),maxSpeed=maxOf(r.maxSpeed,if(kind==SessionKind.RIDE)s.speed?:0.0 else 0.0))
             }
         }

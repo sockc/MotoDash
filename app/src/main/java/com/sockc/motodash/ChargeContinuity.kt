@@ -23,7 +23,7 @@ object ChargeContinuity {
                     chargeWh=a.chargeWh+b.chargeWh,chargeAh=a.chargeAh+b.chargeAh,dischargeAh=if(a.dischargeAh!=null&&b.dischargeAh!=null)a.dischargeAh+b.dischargeAh else null,
                     endSoc=b.endSoc,maxDelta=maxOf(a.maxDelta,b.maxDelta),maxTemp=maxOf(a.maxTemp,b.maxTemp),
                     gpsMissing=a.gpsMissing||b.gpsMissing,endIn=b.endIn,endOut=b.endOut,gapEnd=b.gapEnd,
-                    segments=(a.segments.ifEmpty{listOf(a.id)}+b.segments.ifEmpty{listOf(b.id)}))
+                    evidence=if(a.evidence!=null&&b.evidence!=null)a.evidence.merge(b.evidence)else null,segments=(a.segments.ifEmpty{listOf(a.id)}+b.segments.ifEmpty{listOf(b.id)}))
             }else out+=b
         }
         return out.asReversed()

@@ -957,6 +957,13 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     }else{
         Text("平均充入电流 "+fmt(if(record.seconds>0)record.chargeAh*3600/record.seconds else null,2)+" A · 平均充入功率 "+fmt(if(record.seconds>0)record.chargeWh*3600/record.seconds else null,0)+" W",fontSize=12.sp,color=muted)
     }
+    record.evidence?.let{e->
+        Text("实时采集峰值",fontWeight=FontWeight.Bold,fontSize=12.sp)
+        Text("放电 "+fmt(e.outW,0)+" W / "+fmt(e.outA,2)+" A · 回充/充入 "+fmt(e.inW,0)+" W / "+fmt(e.inA,2)+" A",fontSize=12.sp)
+        Text("最低总压 "+fmt(e.minV,2)+" V · 起止余量 "+fmt(e.firstAh,2)+" → "+fmt(e.lastAh,2)+" Ah",fontSize=12.sp)
+        Text("速度来源 "+e.sources.joinToString("/").ifEmpty{"—"}+" · 切换 "+e.sourceSwitches+" 次 · 连续采样 SOC 跳变 (>2百分点) "+e.socJumps+" 次",fontSize=11.sp,color=muted)
+        if(record.kind==SessionKind.RIDE)DetailDisclosure("本次速度区间"){SpeedBinPanel(listOf(record))}
+    }
     var points by remember(record.id){mutableStateOf<List<SessionPoint>?>(null)}
     var failed by remember(record.id){mutableStateOf(false)}
     LaunchedEffect(record.id,record.seconds.toLong()/15){
@@ -1784,23 +1791,38 @@ class DemoActivity:ComponentActivity(){
             Text("$date · "+fmt(rr.sumOf{it.km},2)+" km · "+fmt(rr.sumOf{it.seconds}/60,1)+" min · "+cc.size+" 个充电段",fontSize=12.sp)
         }
     }
-    if(pack!=null){
-        val bins=all[pack]?.bins.orEmpty()
-        Text("速度区间 · 当前电池累计实测",fontWeight=FontWeight.Bold)
-        val best=bins.entries.filter{it.value.whKm!=null}.minByOrNull{it.value.whKm!!}
-        Text("最省电区间 "+(best?.let{"${it.key*10}–${it.key*10+10} km/h · "+fmt(it.value.whKm,1)+" Wh/km"}?:"样本不足"),fontSize=13.sp,color=mint)
-        val maxWh=bins.values.mapNotNull{it.whKm}.maxOrNull()?:1.0
-        bins.toSortedMap().forEach{(i,v)->
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
-                Text("${i*10}–${i*10+10}",fontSize=11.sp,modifier=Modifier.width(51.dp))
-                Box(Modifier.weight(1f).height(7.dp).background(panel)){v.whKm?.let{Box(Modifier.fillMaxWidth((it/maxWh.coerceAtLeast(1.0)).toFloat().coerceIn(0f,1f)).fillMaxHeight().background(if(best?.key==i)mint else blue))}}
-                Text(fmt(v.whKm,1)+" Wh/km",fontSize=11.sp)
-                Text(v.count.toString()+" 段",fontSize=10.sp,color=muted)
+    DetailDisclosure("速度区间 · 当前筛选"){
+        SpeedBinPanel(rides)
+        if(rides.map{it.pack}.distinct().size>1){
+            DetailDisclosure("按电池对比"){
+                rides.groupBy{it.pack}.toSortedMap().forEach{(key,rs)->
+                    Text("电池 "+key.takeLast(8),fontWeight=FontWeight.Bold)
+                    SpeedBinPanel(rs)
+                }
             }
-            Text(fmt(v.km,2)+" km · "+fmt(v.seconds/60,1)+" min",fontSize=10.sp,color=muted)
         }
-        Text("仅连续真实速度与 BMS 配对样本；每档至少 1 km / 60 秒 / 30 段才排名。不是恒速实验，受道路与载荷影响。",fontSize=11.sp,color=muted)
+        if(pack!=null)DetailDisclosure("旧版累计速度区间（不随日期筛选）"){
+            val bins=all[pack]?.bins.orEmpty()
+            bins.toSortedMap().forEach{(i,v)->Text("${i*10}–${i*10+10} km/h · "+fmt(v.whKm,1)+" Wh/km · "+fmt(v.km,2)+" km · "+v.count+" 段",fontSize=12.sp)}
+        }
     }
+
+}
+@Composable private fun SpeedBinPanel(rows:List<SessionRecord>){
+    val bins=remember(rows){SessionEvidence.bins(rows)}
+    val km=bins.values.sumOf{it.km};val seconds=bins.values.sumOf{it.seconds}
+    val best=bins.entries.filter{it.value.rankable}.minByOrNull{it.value.whKm!!}
+    val maxWh=bins.values.mapNotNull{it.whKm}.maxOrNull()?:1.0
+    Text("新采集证据 "+rows.count{it.evidence!=null}+"/"+rows.size+" 次 · "+fmt(km,2)+" km · "+fmt(seconds/60,1)+" min",fontSize=11.sp,color=muted)
+    Text("最省电区间 "+(best?.let{"${it.key*10}–${it.key*10+10} km/h · "+fmt(it.value.whKm,1)+" Wh/km"}?:"样本不足"),fontSize=13.sp,color=mint)
+    bins.forEach{(i,v)->
+        Text("${i*10}–${i*10+10} km/h · "+fmt(v.whKm,1)+" Wh/km · "+v.count+" 段",fontSize=12.sp,fontWeight=FontWeight.SemiBold)
+        Row(verticalAlignment=Alignment.CenterVertically){Text("里程",fontSize=10.sp,modifier=Modifier.width(38.dp));Box(Modifier.weight(1f).height(7.dp).background(panel)){if(km>0)Box(Modifier.fillMaxWidth((v.km/km).toFloat().coerceIn(0f,1f)).fillMaxHeight().background(blue))};Text(fmt(if(km>0)v.km/km*100 else null,1)+"%",fontSize=10.sp)}
+        Row(verticalAlignment=Alignment.CenterVertically){Text("电耗",fontSize=10.sp,modifier=Modifier.width(38.dp));Box(Modifier.weight(1f).height(7.dp).background(panel)){v.whKm?.let{Box(Modifier.fillMaxWidth((it/maxWh.coerceAtLeast(1.0)).toFloat().coerceIn(0f,1f)).fillMaxHeight().background(mint))}}}
+        Text(fmt(v.km,2)+" km · "+fmt(v.seconds/60,1)+" min · 时间 "+fmt(if(seconds>0)v.seconds/seconds*100 else null,1)+"% · "+fmt(v.watts,0)+" W",fontSize=11.sp,color=muted)
+        Text(fmt(v.kmAh,2)+" km/Ah · 回充 "+fmt(v.inWh,2)+" Wh / "+fmt(v.inAh,3)+" Ah",fontSize=11.sp,color=muted)
+    }
+    UiHelp("仅同一速度来源、连续配对且位于同一速度档的实测区间；不含断流补算。占比以入档样本为分母，每档至少1 km/60秒/30段才排名。旧行程不反推。","速度统计口径")
 }
 @Composable private fun RideMetricGroup(label:String,g:RideGroup){
     Text(label+" · "+g.count+" 次",fontSize=12.sp,fontWeight=FontWeight.Bold)
