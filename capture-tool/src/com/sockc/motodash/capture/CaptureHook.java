@@ -17,15 +17,17 @@ public final class CaptureHook implements IXposedHookLoadPackage {
     private String mac="";
     private long reportedStart=-1L;
     private boolean reportedActive=false;
-    private int txCount=0,rxCount=0;
+    private long frameSession=-1L;
+    private int frames=0;
+    private static final int FRAME_LIMIT=3000;
     private void diagnostic(String message){
         Log.i(Policy.TAG,message);
-        try{XposedBridge.log("MotoDashBleCapture "+message);}catch(Throwable ignored){}
+        try{XposedBridge.log("MotoDashBleCapture ts="+System.currentTimeMillis()+" "+message);}catch(Throwable ignored){}
     }
     @Override public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lp) {
         if(!Policy.WECHAT.equals(lp.packageName))return;
         if(lp.processName==null || !(Policy.WECHAT.equals(lp.processName)||lp.processName.startsWith(Policy.WECHAT+":")))return;
-        diagnostic("ENTRY v0.1.1 process="+lp.processName+" pid="+android.os.Process.myPid());
+        diagnostic("ENTRY v0.1.2 process="+lp.processName+" pid="+android.os.Process.myPid());
         try {
             prefs=new XSharedPreferences(Policy.PACKAGE,Policy.PREF);
             refreshConfig();
@@ -40,14 +42,15 @@ public final class CaptureHook implements IXposedHookLoadPackage {
                         byte[] bytes=p.args.length>=3&&p.args[1] instanceof byte[]?(byte[])p.args[1]:c.getValue();
                         if(bytes==null)return;
                         int type=p.args.length>=3&&p.args[2] instanceof Integer?(Integer)p.args[2]:c.getWriteType();
-                        p.setObjectExtra("capture.tx","TX type="+type+" len="+bytes.length+" data="+Policy.hex(bytes));
+                        if(emit("TX type="+type+" len="+bytes.length+" data="+Policy.hex(bytes)))
+                            p.setObjectExtra("capture.tx",Boolean.TRUE);
                     }catch(Throwable ignored){}
                 }
                 @Override protected void afterHookedMethod(MethodHookParam p){
                     try{
                         Object line=p.getObjectExtra("capture.tx");
                         if(line!=null && active(((BluetoothGatt)p.thisObject).getDevice().getAddress()))
-                            emit(line+" result="+(p.hasThrowable()?"exception":String.valueOf(p.getResult())));
+                            diagnostic("TX_RESULT session="+start+" result="+(p.hasThrowable()?"exception":String.valueOf(p.getResult())));
                     }catch(Throwable ignored){}
                     finally{txDepth.set(Math.max(0,txDepth.get()-1));}
                 }
@@ -114,8 +117,16 @@ public final class CaptureHook implements IXposedHookLoadPackage {
         }
         diagnostic("CALLBACK hooks="+hooks.size()+" session="+start);
     }
-    private synchronized void emit(String line){
-        if(line.startsWith("TX "))txCount++;else if(line.startsWith("RX "))rxCount++;
-        Log.i(Policy.TAG,"session="+start+" elapsed="+SystemClock.elapsedRealtime()+" "+line);
+    private synchronized boolean emit(String line){
+        if(frameSession!=start){frameSession=start;frames=0;}
+        if(frames>=FRAME_LIMIT){
+            if(frames==FRAME_LIMIT){frames++;diagnostic("LIMIT session="+start+" frames="+FRAME_LIMIT);}
+            return false;
+        }
+        frames++;
+        String record="session="+start+" elapsed="+SystemClock.elapsedRealtime()+" pid="+android.os.Process.myPid()+" seq="+frames+" "+line;
+        Log.i(Policy.TAG,record);
+        try{XposedBridge.log("MotoDashBleCapture ts="+System.currentTimeMillis()+" "+record);}catch(Throwable ignored){}
+        return true;
     }
 }

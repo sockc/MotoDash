@@ -39,13 +39,13 @@ jobs:
           unset KEY_B64
           mkdir -p dist
           bt="$ANDROID_HOME/build-tools/35.0.0"
-          "$bt/apksigner" sign --ks "$key" --ks-key-alias motodash --ks-pass env:MOTODASH_KEYSTORE_PASSWORD --key-pass env:MOTODASH_KEYSTORE_PASSWORD --out dist/MotoDash-BLE-Capture-v0.1.1.apk capture-tool/out/aligned.apk
-          "$bt/apksigner" verify --print-certs dist/MotoDash-BLE-Capture-v0.1.1.apk > dist/signature.txt
+          "$bt/apksigner" sign --ks "$key" --ks-key-alias motodash --ks-pass env:MOTODASH_KEYSTORE_PASSWORD --key-pass env:MOTODASH_KEYSTORE_PASSWORD --out dist/MotoDash-BLE-Capture-v0.1.2.apk capture-tool/out/aligned.apk
+          "$bt/apksigner" verify --print-certs dist/MotoDash-BLE-Capture-v0.1.2.apk > dist/signature.txt
           grep -Fx 'Signer #1 certificate SHA-256 digest: 28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33' dist/signature.txt
-          (cd dist && sha256sum MotoDash-BLE-Capture-v0.1.1.apk > SHA256SUMS)
+          (cd dist && sha256sum MotoDash-BLE-Capture-v0.1.2.apk > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: ble-capture-v0.1.1
+          name: ble-capture-v0.1.2
           path: dist/
           if-no-files-found: error
   publish:
@@ -56,7 +56,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: ble-capture-v0.1.1
+          name: ble-capture-v0.1.2
           path: dist
       - name: Verify and publish prerelease
         env:
@@ -66,7 +66,7 @@ jobs:
           set -euo pipefail
           (cd dist && sha256sum --check SHA256SUMS)
           grep -Fx 'Signer #1 certificate SHA-256 digest: 28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33' dist/signature.txt
-          if gh release view ble-capture-v0.1.1 --repo "$GH_REPO" >/dev/null 2>&1; then
+          if gh release view ble-capture-v0.1.2 --repo "$GH_REPO" >/dev/null 2>&1; then
             echo "Release already exists; not overwriting"; exit 0
           fi
-          gh release create ble-capture-v0.1.1 dist/MotoDash-BLE-Capture-v0.1.1.apk dist/SHA256SUMS dist/signature.txt --repo "$GH_REPO" --target "$GITHUB_SHA" --prerelease --latest=false --title "MotoDash BLE Capture V0.1.1" --notes "独立 LSPosed 诊断模块，增加推荐作用域、双通道初始化日志以及可选 Root 读取状态和计数；微信作用域及用户输入 MAC，10分钟限时，AE30 AE01/AE02 只观察。固定签名。需要实机验证 LSPosed 共享配置及回调兼容性；不替换 MotoDash。"
+          gh release create ble-capture-v0.1.2 dist/MotoDash-BLE-Capture-v0.1.2.apk dist/SHA256SUMS dist/signature.txt --repo "$GH_REPO" --target "$GITHUB_SHA" --prerelease --latest=false --title "MotoDash BLE Capture V0.1.2" --notes "独立 LSPosed 诊断模块，切换至实机已验证的 LSPosed 日志通道，记录限定目标的 TX/RX，界面从 LSPosed 日志计数；微信作用域及用户输入 MAC，10分钟限时，AE30 AE01/AE02 只观察。固定签名。需要实机验证 LSPosed 共享配置及回调兼容性；不替换 MotoDash。"
