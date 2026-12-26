@@ -84,4 +84,62 @@ class RideContinuityTest{
         assertEquals(20.0,totals.whPerKm!!,0.0001)
         assertNull(SessionStats.totals(listOf(b)).whPerKm)
     }
+    @Test fun lowSpeedCoverageShowsPairedMetricsButDoesNotLearn(){
+        val t=SessionTracker{"partial"}
+        for(i in 0L..20L)t.step(sample(i),true)
+        for(i in 21L..80L)t.step(sample(i,null,power=7200.0,current=72.0),true)
+        for(i in 81L..100L)t.step(sample(i),true)
+        val r=t.finish()!!.record
+        assertEquals(0.39,r.km,0.00001)
+        assertEquals(0.39,r.speedCoverage!!,0.00001)
+        assertEquals(100.0,r.consumption!!,0.00001)
+        assertEquals(1.0,r.kmPerAh!!,0.00001)
+        assertEquals(1.0,r.ahPerKm!!,0.00001)
+        assertEquals(36.0,r.averageKmh!!,0.00001)
+        assertTrue(r.netWh>r.pairedWh!!)
+        assertTrue(r.partialSampling);assertFalse(r.usable)
+        assertNull(r.learningConsumption)
+        assertNull(SessionStats.totals(listOf(r)).whPerKm)
+        assertNull(SessionStats.recentConsumption(listOf(r.copy(km=4.0,pairedWh=400.0)),"A"))
+        val csv=SessionStats.csv(listOf(r)).lines()
+        val columns=csv[0].split(",").zip(csv[1].split(",")).toMap()
+        assertEquals("100.0000",columns["Wh_per_km"])
+        assertEquals("36.0000",columns["average_moving_kmh"])
+        assertEquals("39.0000",columns["speed_coverage_pct"])
+        assertEquals("false",columns["range_eligible"])
+    }
+    @Test fun stoppedAndBmsGapNeverBridgeMissingTime(){
+        val t=SessionTracker{"held"}
+        for(i in 0L..20L)t.step(sample(i),true)
+        for(i in 21L..40L)t.step(sample(i,0.0,0.0,0.0),true)
+        t.step(null,true)
+        for(i in 100L..120L)t.step(sample(i),true)
+        val r=t.finish()!!.record
+        assertEquals("held",r.id)
+        assertEquals(60.0,r.seconds,0.00001)
+        assertEquals(41.0,r.movingSeconds!!,0.00001)
+        assertEquals(0.405,r.km,0.00001)
+        assertEquals(1.0,r.speedCoverage!!,0.00001)
+        assertEquals(0.5,r.bmsCoverage!!,0.00001)
+        assertTrue(r.partialSampling)
+        assertNotNull(r.consumption);assertNotNull(r.kmPerAh);assertNotNull(r.averageKmh)
+        assertNull(r.learningConsumption)
+    }
+    @Test fun independentMetricsDoNotInventMissingPairedEvidence(){
+        val r=SessionRecord("paired","A",SessionKind.RIDE,0,100000,100.0,1.0,100.0,
+            startSoc=80,maxDelta=5,maxTemp=20,dischargeAh=2.0,coveredSeconds=40.0,
+            pairedWh=40.0,pairedAh=0.5,movingSeconds=40.0)
+        assertEquals(40.0,r.consumption!!,0.00001)
+        assertEquals(2.0,r.kmPerAh!!,0.00001)
+        assertEquals(90.0,r.averageKmh!!,0.00001)
+        assertNull(r.copy(pairedWh=null).consumption)
+        assertNotNull(r.copy(pairedWh=null).kmPerAh)
+        assertNull(r.copy(pairedAh=null).kmPerAh)
+        assertNotNull(r.copy(pairedAh=null).consumption)
+        assertNull(r.copy(movingSeconds=null).averageKmh)
+        assertNotNull(r.copy(movingSeconds=null).consumption)
+        assertNull(r.copy(coveredSeconds=0.0).consumption)
+        assertNull(r.copy(coveredSeconds=null,gpsMissing=true).consumption)
+    }
 }
+

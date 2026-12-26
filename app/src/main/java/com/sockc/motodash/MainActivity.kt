@@ -865,7 +865,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                 Text(if(r.kind==SessionKind.RIDE)fmt(r.km,2)+" km · "+fmt(r.dischargeWh/1000,3)+" kWh 放电 · "+fmt(r.consumption,1)+" Wh/km" else fmt(r.chargeWh/1000,3)+" kWh · "+fmt(r.chargeAh,2)+" Ah",fontSize=16.sp,fontWeight=FontWeight.SemiBold)
                 if(r.kind==SessionKind.RIDE)Text("净耗 "+fmt(r.netAh,2)+" Ah · 电效 "+fmt(r.kmPerAh,2)+" km/Ah · 回充 "+fmt(r.chargeAh,2)+" Ah",fontSize=12.sp,color=if(r.estimatedMetrics)amber else muted)
                 Text(fmt(r.seconds/60,1)+" min 实测 · SOC "+r.startSoc+"% → "+r.endSoc+"% · 电池 "+r.pack.takeLast(8),fontSize=11.sp,color=muted)
-                if(r.estimatedMetrics)StatusLabel("含估算 / 缺失")
+                r.samplingLabel?.let{StatusLabel(it)}
                 if(r.segments.size>1)Text("合并 "+r.segments.size+" 段 · 未观测 "+fmt(((r.end-r.start)/1000.0-r.seconds).coerceAtLeast(0.0)/60,1)+" min · 计数差 "+fmt(ChargeContinuity.counterGap(r),3)+" Ah",fontSize=12.sp,color=amber)
                 TextButton(onClick={selected=if(selected==r.id)null else r.id}){Text(if(selected==r.id)"收起曲线" else "行程详情 / 曲线")}
                 if(selected==r.id){Text("最大压差 "+r.maxDelta+" mV · 最高温度 "+r.maxTemp+" °C",fontSize=12.sp,color=muted);if(r.kind==SessionKind.RIDE){
@@ -1335,7 +1335,7 @@ class DemoActivity:ComponentActivity(){
         Metric("平均电耗",fmt(r?.consumption,1)+" Wh/km",Modifier.weight(1f),if(r?.estimatedMetrics==true)amber else ink)
         Metric("回充容量",fmt(r?.chargeAh,2)+" Ah",Modifier.weight(1f))
     }
-    if(r?.estimatedMetrics==true)Text(if(r.coveredSeconds==null)"旧记录含断流，按已记录总量估算，无法找回缺失样本。" else "含短时插值或缺失 · 统计仅供参考",fontSize=11.sp,color=amber)
+    r?.samplingLabel?.let{Text(it+" · 平均值仅供参考",fontSize=11.sp,color=amber)}
     if(r?.dischargeAh==null&&r!=null)Text("此历史行程未采集放电 Ah，电效不回填。",fontSize=11.sp,color=muted)
     else if(r!=null&&r.kmPerAh==null)UiHelp("电效需至少 0.1 km、净耗 0.05 Ah 及有效速度样本。","电效 · 样本不足")
 }
@@ -1442,10 +1442,11 @@ class DemoActivity:ComponentActivity(){
         Metric("记录充电段",charges.size.toString(),Modifier.weight(1f))
         Metric("骑行回充率",fmt(if(out>0)regen/out*100 else null,1)+"%",Modifier.weight(1f))
     }
-    val eligible=rides.filter{it.consumption?.let{v->v in 5.0..300.0}==true}
-    val eff=eligible.filter{it.kmPerAh!=null}
+    val eligible=rides.filter{it.learningConsumption?.let{v->v in 5.0..300.0}==true}
+    val eff=rides.filter{it.usable&&it.kmPerAh!=null}
+    val speedEligible=rides.filter{it.usable&&it.averageKmh!=null}
     val ah=eff.sumOf{it.pairedAh?:it.netAh?:0.0}
-    val moving=eligible.sumOf{it.movingSeconds?:it.seconds}
+    val moving=speedEligible.sumOf{it.movingSeconds?:0.0}
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
         Metric("骑行次数",rides.size.toString(),Modifier.weight(1f))
         Metric("净耗 Ah（已测）",fmt(rides.mapNotNull{it.netAh}.takeIf{it.isNotEmpty()}?.sum(),2)+" Ah",Modifier.weight(1f))
@@ -1453,10 +1454,10 @@ class DemoActivity:ComponentActivity(){
     }
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
         Metric("最高时速",fmt(rides.maxOfOrNull{it.maxSpeed},0)+" km/h",Modifier.weight(1f))
-        Metric("平均时速",fmt(if(moving>0)eligible.sumOf{it.km}*3600/moving else null,1)+" km/h",Modifier.weight(1f))
+        Metric("平均时速",fmt(if(moving>0)speedEligible.sumOf{it.km}*3600/moving else null,1)+" km/h",Modifier.weight(1f))
     }
     DetailDisclosure("充电汇总"){ChargeTotals(charges)}
-    Text("配对有效骑行 "+eligible.size+"/"+rides.size+" · 旧记录缺失 Ah 不补算。",fontSize=11.sp,color=muted)
+    Text("高可信电耗行程 "+eligible.size+"/"+rides.size+" · 旧记录缺失 Ah 不补算。",fontSize=11.sp,color=muted)
 
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
         Metric("记录充入电费估算",fmt(rate?.times(charges.sumOf{it.chargeWh}/1000),2)+" 元",Modifier.weight(1f))
@@ -1562,3 +1563,4 @@ class DemoActivity:ComponentActivity(){
     }
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text("+${points.first().second}s",fontSize=10.sp,color=muted);Text("+${points.last().second}s",fontSize=10.sp,color=muted)}
 }
+
