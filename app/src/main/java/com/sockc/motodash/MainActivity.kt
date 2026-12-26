@@ -871,6 +871,8 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     var from by rememberSaveable{mutableStateOf(nowDate.minusDays(6).toString())}
     var to by rememberSaveable{mutableStateOf(nowDate.toString())}
     val wall=System.currentTimeMillis()
+    val bills by ChargeBills.state.collectAsState()
+    LaunchedEffect(Unit){ChargeBills.load(context)}
     val grouped=remember(fullRows,all){ChargeContinuity.group((all+fullRows.orEmpty()).distinctBy{it.id})}
     val packRows=if(showAll||pack==null)grouped else grouped.filter{it.pack==pack}
     val start=runCatching{java.time.LocalDate.parse(from)}.getOrNull()
@@ -879,6 +881,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         3->packRows.filter{java.time.Instant.ofEpochMilli(it.start).atZone(java.time.ZoneId.systemDefault()).toLocalDate() in nowDate.minusDays(6)..nowDate}
         else->if(start==null||end==null||start>end)emptyList() else packRows.filter{java.time.Instant.ofEpochMilli(it.start).atZone(java.time.ZoneId.systemDefault()).toLocalDate() in start..end}}
     val rows=periodRows.filter{if(chargeOnly)it.kind==SessionKind.CHARGE else type==0||type==1&&it.kind==SessionKind.RIDE||type==2&&it.kind==SessionKind.CHARGE}
+    val cycles=remember(packRows,bills){ChargeAccounting.cycles(packRows,bills)}
     val totals=SessionStats.totals(rows)
     val pages=((rows.size+29)/30).coerceAtLeast(1)
     val currentPage=page.coerceIn(0,pages-1)
@@ -912,6 +915,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         AdvancedStatsPanel(rows,if(showAll)null else pack)
         UiHelp("骑行里程由有效原车或定位速度积分估算；放电量不扣回充，净电耗扣除骑行回充。跨日记录按开始日期归类。","统计口径")
     }else ChargeTotals(rows)
+    ChargeLedgerSummary(rows,bills,cycles)
     OutlinedButton(onClick={
         csv=SessionStats.csv(rows);export.launch("MotoDash-history-"+java.time.LocalDate.now()+".csv")
     },modifier=Modifier.fillMaxWidth(),enabled=rows.isNotEmpty()){Text("导出当前筛选 CSV")}
@@ -921,7 +925,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         Card(colors=CardDefaults.cardColors(containerColor=panel)){
             Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                    Text(if(r.kind==SessionKind.RIDE)"骑行" else if(r.segments.size>1)"连续充电（推定）" else "充电/回充",fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
+                    Text(if(r.kind==SessionKind.RIDE)"骑行" else if(r.segments.size>1)"连续充电（推定）" else if(r.id in bills)"外部充电（已确认）" else "充入（来源未确认）",fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
                     Text(dateFormat.format(java.time.Instant.ofEpochMilli(r.start)),fontSize=12.sp,color=muted)
                 }
                 Text(if(r.kind==SessionKind.RIDE)fmt(r.km,2)+" km · "+fmt(r.dischargeWh/1000,3)+" kWh 放电 · "+fmt(r.consumption,1)+" Wh/km" else fmt(r.chargeWh/1000,3)+" kWh · "+fmt(r.chargeAh,2)+" Ah",fontSize=16.sp,fontWeight=FontWeight.SemiBold)
@@ -934,7 +938,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                 if(selected==r.id){Text("最大压差 "+r.maxDelta+" mV · 最高温度 "+r.maxTemp+" °C",fontSize=12.sp,color=muted);if(r.kind==SessionKind.RIDE){
                     Text("放电 "+fmt(r.dischargeAh,2)+" Ah · 净耗 "+fmt(r.netWh/1000,3)+" kWh · 每公里 "+fmt(r.ahPerKm,3)+" Ah · 平均 "+fmt(r.averageKmh,1)+" km/h",fontSize=12.sp,color=muted)
                     if(r.dischargeAh==null)Text("旧记录未采集放电容量，不计算历史电效。",fontSize=11.sp,color=muted)
-                };if(r.kind==SessionKind.CHARGE)ChargeCounterPanel(r);SessionDetail(r)}
+                };if(r.kind==SessionKind.CHARGE){ChargeCounterPanel(r);ChargeBillEditor(r,bills[r.id],cycles.firstOrNull{it.endingId==r.id})};SessionDetail(r)}
             }
         }
     }
@@ -1835,6 +1839,57 @@ class DemoActivity:ComponentActivity(){
         Metric("平均移动时速",fmt(g.kmh.value,1)+" km/h",Modifier.weight(1f))
     }
     Text("有效行程：电耗 "+g.whKm.count+" · 电效 "+g.kmAh.count+" · 时速 "+g.kmh.count,fontSize=11.sp,color=muted)
+}
+@Composable private fun ChargeLedgerSummary(rows:List<SessionRecord>,bills:Map<String,ChargeBill>,cycles:List<ChargeCycle>){
+    val charges=rows.filter{it.kind==SessionKind.CHARGE}
+    val confirmed=charges.filter{it.id in bills};val selected=confirmed.mapNotNull{bills[it.id]}
+    val actual=selected.mapNotNull{it.paid};val meters=selected.mapNotNull{it.gridKwh}
+    val estimates=selected.mapNotNull{it.estimatedFee}
+    DetailDisclosure("外部充电与实际费用"){
+        Text("已确认外部充电 "+confirmed.size+" 段 · 电池侧 "+fmt(confirmed.sumOf{it.chargeWh}/1000,3)+" kWh",fontSize=12.sp)
+        Text("未确认来源 "+(charges.size-confirmed.size)+" 段 · "+fmt(charges.filter{it.id !in bills}.sumOf{it.chargeWh}/1000,3)+" kWh",fontSize=12.sp)
+        Text("骑行回充 "+fmt(rows.filter{it.kind==SessionKind.RIDE}.sumOf{it.chargeWh}/1000,3)+" kWh",fontSize=12.sp)
+        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            Metric("实际电费",fmt(actual.takeIf{it.isNotEmpty()}?.sum(),2)+" 元",Modifier.weight(1f))
+            Metric("表计用电",fmt(meters.takeIf{it.isNotEmpty()}?.sum(),3)+" kWh",Modifier.weight(1f))
+        }
+        Text("费用记录 "+actual.size+"/"+confirmed.size+" · 用电记录 "+meters.size+"/"+confirmed.size+" · 另有估算 "+fmt(estimates.takeIf{it.isNotEmpty()}?.sum(),2)+" 元",fontSize=11.sp,color=muted)
+        val matching=cycles.filter{cycle->confirmed.any{it.id==cycle.endingId}}
+        matching.take(10).forEach{cycle->Text(formatBatteryTime(cycle.previousEnd)+" → "+formatBatteryTime(cycle.end)+" · "+fmt(cycle.km,2)+" km · "+fmt(cycle.netAh,2)+" Ah · "+fmt(cycle.netWh/1000,3)+" kWh · "+fmt(cycle.actualCostPer100,2)+" 元/100km",fontSize=11.sp)}
+        UiHelp("展开充入记录可确认外部充电并录入实际用电/实付费用。百公里费用仅两次确认充电、终点 SOC 相近且骑行证据足够时，以后一次实付除以区间里程估算；未记录的离线充电无法排除。","充电费用口径")
+    }
+}
+@Composable private fun ChargeBillEditor(r:SessionRecord,bill:ChargeBill?,cycle:ChargeCycle?){
+    val c=LocalContext.current
+    var grid by remember(r.id,bill){mutableStateOf(bill?.gridKwh?.toString()?:"")}
+    var paid by remember(r.id,bill){mutableStateOf(bill?.paid?.toString()?:"")}
+    var rate by remember(r.id,bill){mutableStateOf(bill?.rate?.toString()?:"")}
+    var confirm by remember(r.id,bill){mutableStateOf(bill!=null)}
+    var message by remember(r.id){mutableStateOf("")}
+    DetailDisclosure("外部充电确认 / 电费"){
+        Row(verticalAlignment=Alignment.CenterVertically){Checkbox(checked=confirm,onCheckedChange={confirm=it});Text("我确认本段为外部充电")}
+        if(confirm){
+            OutlinedTextField(grid,{grid=it},label={Text("表计实际用电 kWh（可空）")},singleLine=true,modifier=Modifier.fillMaxWidth())
+            OutlinedTextField(paid,{paid=it},label={Text("实付费用 元（可空）")},singleLine=true,modifier=Modifier.fillMaxWidth())
+            OutlinedTextField(rate,{rate=it},label={Text("电价 元/kWh（可空）")},singleLine=true,modifier=Modifier.fillMaxWidth())
+        }
+        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            Button(onClick={
+                val result=runCatching{
+                    fun parse(v:String)=if(v.isBlank())null else v.trim().toDouble()
+                    val b=if(confirm)ChargeBill(parse(grid),parse(paid),parse(rate))else null
+                    check(ChargeBills.save(c,r.id,b))
+                }
+                message=if(result.isSuccess)"已保存" else "保存失败：请检查数值"
+            }){Text("保存")}
+        }
+        if(message.isNotEmpty())Text(message,fontSize=11.sp,color=muted)
+        if(bill!=null){
+            Text("表计 "+fmt(bill.gridKwh,3)+" kWh · 实付 "+fmt(bill.paid,2)+" 元 · 估算 "+fmt(bill.estimatedFee,2)+" 元",fontSize=12.sp)
+            Text("电池侧净充入/表计 "+fmt(ChargeAccounting.efficiency(r,bill),1)+"%（覆盖不足或数据异常不计算）",fontSize=12.sp)
+        }
+        cycle?.let{Text("上次确认充电至本次： "+fmt(it.km,2)+" km · 净耗 "+fmt(it.netAh,2)+" Ah / "+fmt(it.netWh/1000,3)+" kWh · "+fmt(it.actualCostPer100,2)+" 元/100km",fontSize=12.sp)}
+    }
 }
 @Composable private fun ChargeCounterPanel(r:SessionRecord){
     val c=LocalContext.current

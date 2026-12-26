@@ -34,11 +34,12 @@ object LocalBackup{
             if(importing){SessionStore.load(app);BmsArchiveStore.refreshAfterRestore()}
         }
     }
-    private val models=listOf("motodash_advanced_v1","range_learning","motodash_alarm_history")
+    private val models=listOf("motodash_advanced_v1","range_learning","motodash_alarm_history",ChargeBills.FILE)
     private fun modelKey(file:String,key:String)=when(file){
         "motodash_advanced_v1"->packPattern.matches(key)
         "range_learning"->Regex("range4_[0-9a-f]{64}_(GPS|FUSED|VEHICLE)").matches(key)
         "motodash_alarm_history"->key=="events"
+        ChargeBills.FILE->ChargeBills.validKey(key)
         else->false
     }
     private fun digest()=java.security.MessageDigest.getInstance("SHA-256")
@@ -80,6 +81,7 @@ object LocalBackup{
                 val f=o.getString("model");val k=o.getString("key");require(modelKey(f,k))
                 val v=o.getString("value")
                 when(f){
+                    ChargeBills.FILE->ChargeBill.decode(v)
                     "motodash_alarm_history"->{val a=JSONArray(v);for(i in 0 until a.length()){val e=a.getJSONObject(i);require(packPattern.matches(e.getString("pack"))&&e.getLong("at")>0);Reminder.valueOf(e.getString("kind"));e.getInt("value");e.getInt("threshold")}}
                     "motodash_advanced_v1"->{val j=JSONObject(v);val reports=j.optJSONArray("reports")?:JSONArray();fun run(r:JSONObject){require(r.getLong("start")>0&&r.getLong("end")>=r.getLong("start"));r.getBoolean("charge");require(r.getDouble("rated") in 1.0..1000.0);listOf("outAh","inAh","outWh","inWh","sec").forEach{require(r.getDouble(it).let{n->n.isFinite()&&n>=0})}}
                         j.optJSONObject("run")?.let(::run);for(i in 0 until reports.length())run(reports.getJSONObject(i))
@@ -146,7 +148,7 @@ object LocalBackup{
                     check(p.edit().putString(k,a.toString()).commit());added++
                 }else skipped++ // Range aggregates may overlap; retain existing model. 
             }}
-            AdvancedStore.invalidate();RangeLearningStore.invalidate();AlarmHistory.invalidate()
+            AdvancedStore.invalidate();RangeLearningStore.invalidate();AlarmHistory.invalidate();ChargeBills.load(context)
             return "恢复完成 · 新增 $added · 跳过 $skipped（已有模型不覆盖）"
         }finally{temp.delete()}
     }
