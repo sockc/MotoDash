@@ -1,0 +1,86 @@
+package com.sockc.motodash
+
+import android.content.Context
+import org.json.JSONObject
+import org.json.JSONArray
+import kotlinx.coroutines.flow.MutableStateFlow
+
+data class AdvancedState(val run:CapacityRun?=null,val reports:List<CapacityRun> = emptyList(),
+    val bins:Map<Int,MeasuredBin> = emptyMap(),val error:String?=null)
+/** Per-pack checkpoint. Sample and UI calls serialized; no GPS requests or BMS writes. */
+object AdvancedStore{
+    val state=MutableStateFlow<Map<String,AdvancedState>>(emptyMap())
+    private val last=mutableMapOf<String,MeasureSample>()
+    private val persisted=mutableMapOf<String,Long>()
+    private var activePack:String?=null
+    private fun prefs(c:Context)=c.getSharedPreferences("motodash_advanced_v1",Context.MODE_PRIVATE)
+    private fun JSONObject.n(k:String)=if(isNull(k))null else optDouble(k).takeIf{it.isFinite()}
+    private fun runJson(r:CapacityRun)=JSONObject().apply{
+        put("start",r.start);put("end",r.end);put("charge",r.charge);put("rated",r.rated);put("ss",r.startSoc);put("es",r.endSoc)
+        put("sa",r.startAh);put("ea",r.endAh);put("si",r.startIn?:JSONObject.NULL);put("so",r.startOut?:JSONObject.NULL)
+        put("ei",r.endIn?:JSONObject.NULL);put("eo",r.endOut?:JSONObject.NULL);put("gaps",r.gaps);put("valid",r.validCounters);put("finished",r.finished)
+        put("outAh",r.totals.outAh);put("inAh",r.totals.inAh);put("outWh",r.totals.outWh);put("inWh",r.totals.inWh);put("sec",r.totals.seconds)
+    }
+    private fun parseRun(j:JSONObject)=CapacityRun(j.getLong("start"),j.getLong("end"),j.getBoolean("charge"),j.getDouble("rated"),
+        j.getInt("ss"),j.getInt("es"),j.getDouble("sa"),j.getDouble("ea"),j.n("si"),j.n("so"),j.n("ei"),j.n("eo"),
+        Measure(j.getDouble("outAh"),j.getDouble("inAh"),j.getDouble("outWh"),j.getDouble("inWh"),j.getDouble("sec")),j.getInt("gaps"),j.getBoolean("valid"),j.getBoolean("finished"))
+    @Synchronized fun load(c:Context,k:String):AdvancedState{
+        state.value[k]?.let{return it}
+        val s=runCatching{
+            val j=JSONObject(prefs(c).getString(k,null)?:"{}")
+            val reports=j.optJSONArray("reports")?:JSONArray()
+            val bins=j.optJSONObject("bins")?:JSONObject()
+            AdvancedState(j.optJSONObject("run")?.let(::parseRun),List(reports.length()){parseRun(reports.getJSONObject(it))},
+                bins.keys().asSequence().associate{key->val a=bins.getJSONArray(key);key.toInt() to MeasuredBin(a.getDouble(0),a.getDouble(1),a.getDouble(2),a.getLong(3))})
+        }.getOrElse{AdvancedState(error="容量检测数据读取失败，未覆盖原记录")}
+        state.value=state.value+(k to s);return s
+    }
+    private fun save(c:Context,k:String,s:AdvancedState){
+        if(s.error!=null)return
+        val j=JSONObject().put("run",s.run?.let(::runJson)?:JSONObject.NULL)
+        j.put("reports",JSONArray().apply{s.reports.forEach{put(runJson(it))}})
+        val bins=JSONObject();s.bins.forEach{(i,b)->bins.put(i.toString(),JSONArray().put(b.km).put(b.wh).put(b.seconds).put(b.count))}
+        j.put("bins",bins)
+        prefs(c).edit().putString(k,j.toString()).apply()
+    }
+    @Synchronized fun start(c:Context,k:String,charge:Boolean,rated:Double):Boolean{
+        val s=load(c,k);val p=last[k]?:return false
+        if(s.error!=null||s.run!=null||k!=activePack||android.os.SystemClock.elapsedRealtime()-p.at !in 0..3000)return false
+        val b=p.battery
+        val r=CapacityRun(p.wall,p.wall,charge,rated,b.soc,b.soc,b.remaining,b.remaining,b.counters.chargeAh,b.counters.dischargeAh,b.counters.chargeAh,b.counters.dischargeAh)
+        val n=s.copy(run=r);state.value=state.value+(k to n);save(c,k,n);return true
+    }
+    @Synchronized fun finish(c:Context,k:String){
+        val s=load(c,k);val r=s.run?:return
+        val n=s.copy(run=null,reports=(listOf(r.copy(finished=true))+s.reports).take(30))
+        state.value=state.value+(k to n);save(c,k,n)
+    }
+    @Synchronized fun pause(c:Context){
+        activePack?.let{k->state.value[k]?.let{save(c,k,it)};last.remove(k)};activePack=null
+    }
+    @Synchronized fun sample(c:Context,k:String,p:MeasureSample){
+        if(activePack!=k){pause(c);activePack=k}
+        val s=load(c,k);if(s.error!=null)return
+        val old=last[k];if(old!=null&&p.at==old.at)return
+        last[k]=p
+        val m=AdvancedMeasure.between(old,p)
+        var r=s.run
+        if(r!=null&&p.wall>=r.end){
+            val b=p.battery;val ci=b.counters.chargeAh;val co=b.counters.dischargeAh
+            val valid=r.validCounters&&(r.endIn==null||ci==null||ci>=r.endIn)&&(r.endOut==null||co==null||co>=r.endOut)
+            r=r.copy(end=p.wall,endSoc=b.soc,endAh=b.remaining,endIn=ci?:r.endIn,endOut=co?:r.endOut,
+                totals=r.totals+(m?:Measure()),gaps=r.gaps+if(m==null&&p.wall>r.end)1 else 0,validCounters=valid)
+        }
+        var bins=s.bins
+        val i=AdvancedMeasure.bin(old,p)
+        if(m!=null&&i!=null&&old!=null){
+            val previous=bins[i]?:MeasuredBin()
+            val km=(old.speed!!.kmh+p.speed!!.kmh)/2*m.seconds/3600
+            bins=bins+(i to previous.copy(km=previous.km+km,wh=previous.wh+m.outWh-m.inWh,seconds=previous.seconds+m.seconds,count=previous.count+1))
+        }
+        val n=s.copy(run=r,bins=bins)
+        if(n!=s){state.value=state.value+(k to n)
+            if(r!=null||p.at-(persisted[k]?:0)>=5000){save(c,k,n);persisted[k]=p.at}
+        }
+    }
+}

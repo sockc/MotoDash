@@ -24,8 +24,9 @@ enum class SurfaceMetric(val label:String){
     }
 }
 data class SurfaceOptions(val compact:List<SurfaceMetric> = compactDefault,val wide:List<SurfaceMetric> = wideDefault,
-    val brightness:Int=20,val opacity:Int=90,val speedLimit:Int=120,val powerLimit:Int=10){
+    val brightness:Int=20,val opacity:Int=90,val speedLimit:Int=120,val powerLimit:Int=10,val topMetrics:List<SurfaceMetric> = topDefault,val bottomMetric:SurfaceMetric=SurfaceMetric.REMAIN){
     companion object{
+        val topDefault=listOf(SurfaceMetric.VOLTAGE,SurfaceMetric.TEMP)
         val compactDefault=listOf(SurfaceMetric.SOC,SurfaceMetric.RANGE,SurfaceMetric.DELTA)
         val wideDefault=listOf(SurfaceMetric.VOLTAGE,SurfaceMetric.CURRENT,SurfaceMetric.REMAIN,SurfaceMetric.TRIP_AH,SurfaceMetric.TEMP,SurfaceMetric.TRIP_EFF,SurfaceMetric.TRIP_DISTANCE,SurfaceMetric.DYNAMIC)
         fun read(c:Context):SurfaceOptions{
@@ -36,12 +37,13 @@ data class SurfaceOptions(val compact:List<SurfaceMetric> = compactDefault,val w
             }
             return SurfaceOptions(list("aa_compact_metrics",compactDefault),list("aa_wide_metrics",wideDefault),
                 p.getInt("aa_wall_brightness",20).coerceIn(0,40),p.getInt("aa_wall_opacity",90).coerceIn(75,100),
-                p.getInt("aa_speed_scale",120).takeIf{it in listOf(80,100,120,160)}?:120,p.getInt("aa_power_scale",10).takeIf{it in listOf(5,10,15,20)}?:10)
+                p.getInt("aa_speed_scale",120).takeIf{it in listOf(80,100,120,160)}?:120,p.getInt("aa_power_scale",10).takeIf{it in listOf(5,10,15,20)}?:10,list("aa_top_metrics",topDefault),SurfaceMetric.entries.firstOrNull{it.name==p.getString("aa_bottom_metric",null)}?:SurfaceMetric.REMAIN)
         }
     }
     fun save(c:Context){
         c.getSharedPreferences("motodash",Context.MODE_PRIVATE).edit().putString("aa_compact_metrics",compact.joinToString(","){it.name})
             .putString("aa_wide_metrics",wide.joinToString(","){it.name}).putInt("aa_wall_brightness",brightness).putInt("aa_wall_opacity",opacity)
-            .putInt("aa_speed_scale",speedLimit).putInt("aa_power_scale",powerLimit).apply()
+            .putInt("aa_speed_scale",speedLimit).putInt("aa_power_scale",powerLimit).putString("aa_top_metrics",topMetrics.joinToString(","){it.name}).putString("aa_bottom_metric",bottomMetric.name).apply()
     }
 }
+

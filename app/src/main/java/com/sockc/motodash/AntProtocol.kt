@@ -1,7 +1,7 @@
 package com.sockc.motodash
 
 /** Independently implemented from documented ANT 7E A1 read-only protocol. */
-data class Battery(val voltage: Double, val current: Double, val soc: Int, val capacity: Double, val remaining: Double, val power: Int, val cells: List<Int>, val temperatures: List<Int>, val mos: Int, val balanceTemp: Int, val protection: Long, val warning: Long, val state: Int, val chargeMos: Int, val dischargeMos: Int, val counters: BmsCounters = BmsCounters()) {
+data class Battery(val voltage: Double, val current: Double, val soc: Int, val capacity: Double, val remaining: Double, val power: Int, val cells: List<Int>, val temperatures: List<Int>, val mos: Int, val balanceTemp: Int, val protection: Long, val warning: Long, val state: Int, val chargeMos: Int, val dischargeMos: Int, val counters: BmsCounters = BmsCounters(), val extra:BmsExtra=BmsExtra()) {
     val delta get() = (cells.maxOrNull() ?: 0) - (cells.minOrNull() ?: 0)
 }
 object AntProtocol {
@@ -35,8 +35,13 @@ object AntProtocol {
         val tail=6+2*n+2*m
         fun optionalD(offset:Int):Long?=if(tail+offset+4<=end)dword(tail+offset).takeUnless{it==0xffffffffL} else null
         val counters=BmsCounters(soh.takeIf{it in 1..100},cycle.takeUnless{it==0xffffffffL}?.div(1000.0),optionalD(90)?.div(1000.0),optionalD(94)?.div(1000.0),optionalD(98),optionalD(102),optionalD(106),if(tail+116<=end)word(tail+114).takeUnless{it==0xffff} else null)
+        fun optionalW(offset:Int):Int?=if(tail+offset+2<=end)word(tail+offset).takeUnless{it==0xffff} else null
+        fun optionalB(offset:Int):Int?=if(tail+offset<end)u(a,tail+offset).takeUnless{it==255} else null
+        val extra=BmsExtra(optionalB(42),optionalB(43),optionalD(60),optionalD(64),
+            optionalW(80)?.toShort()?.toInt()?.div(10.0),optionalW(82)?.div(10.0),optionalW(84)?.div(10.0),
+            optionalB(88),optionalD(110),optionalW(116),optionalW(118)?.toShort()?.toInt()?.div(10.0))
         require(cells.all { it in 500..5000 } && voltage in 1.0..200.0 && soc in 0..100 && capacity in 0.0..1000.0 && remaining in 0.0..1000.0)
-        Battery(voltage,current,soc,capacity,remaining,power,cells,temps,mos,balance,dword(10) or (dword(14) shl 32),dword(18) or (dword(22) shl 32),u(a,7),ch,dis,counters)
+        Battery(voltage,current,soc,capacity,remaining,power,cells,temps,mos,balance,dword(10) or (dword(14) shl 32),dword(18) or (dword(22) shl 32),u(a,7),ch,dis,counters,extra)
     }.getOrNull()
 }
 class AntAssembler {
@@ -63,3 +68,4 @@ class AntAssembler {
         }; return out
     }
 }
+

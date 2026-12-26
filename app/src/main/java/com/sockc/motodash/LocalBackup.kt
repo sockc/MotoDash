@@ -20,7 +20,7 @@ object LocalBackup{
     private val points=Table("points","id second delta temp".split(" "),"SIII")
     private val logs=Table("logs","pack fingerprint idx event runtime snapshot captured".split(" "),"SSIIISI")
     private val cells=Table("cells","pack at soc current voltages".split(" "),"SIIRS")
-    private val telemetry=Table("telemetry","pack at voltage current power soc remaining delta temp mos cells event speed source".split(" "),"SIRRIIRIIISSNS")
+    private val telemetry=Table("telemetry","pack at voltage current power soc remaining delta temp mos cells event speed source cum_in cum_out ah_change integrated_ah".split(" "),"SIRRIIRIIISSNSNNQQ")
     private val tables=listOf(sessions,points,logs,cells,telemetry)
     private fun stopped()=!MonitorService.data.value.active&&!VehicleProbeService.state.value.active
     @Synchronized fun start(context:Context,uri:Uri,importing:Boolean){
@@ -47,7 +47,7 @@ object LocalBackup{
         return out
     }
     private fun export(context:Context,uri:Uri):String{
-        val root=JSONObject().put("format","MotoDashHistory").put("version",3).put("exported_at",System.currentTimeMillis())
+        val root=JSONObject().put("format","MotoDashHistory").put("version",4).put("exported_at",System.currentTimeMillis())
         SessionStore.backupAccess(context){d->root.put("sessions",dump(d,sessions));root.put("points",dump(d,points))}
         BmsArchiveStore.backupAccess(context){d->root.put("logs",dump(d,logs));root.put("cells",dump(d,cells));root.put("telemetry",dump(d,telemetry))}
         val bytes=root.toString().toByteArray(Charsets.UTF_8);require(bytes.size<=MAX_BYTES)
@@ -60,12 +60,12 @@ object LocalBackup{
             while(input.read(b).also{n=it}!=-1){require(out.size()+n<=MAX_BYTES);out.write(b,0,n)}
             out.toByteArray()
         }
-        return JSONObject(String(bytes,Charsets.UTF_8)).also{require(it.getString("format")=="MotoDashHistory"&&it.getInt("version") in 1..3)}
+        return JSONObject(String(bytes,Charsets.UTF_8)).also{require(it.getString("format")=="MotoDashHistory"&&it.getInt("version") in 1..4)}
     }
     private val packPattern=Regex("[0-9a-f]{64}")
     private val idPattern=Regex("[0-9a-fA-F-]{36}")
     private fun values(t:Table,row:JSONArray,version:Int):ContentValues{
-        val count=if(t==sessions)when(version){1->16;2->17;else->t.cols.size}else t.cols.size
+        val count=if(t==sessions)when(version){1->16;2->17;else->t.cols.size}else if(t==telemetry&&version<4)14 else t.cols.size
         require(row.length()==count)
         val v=ContentValues()
         t.types.forEachIndexed{i,type->

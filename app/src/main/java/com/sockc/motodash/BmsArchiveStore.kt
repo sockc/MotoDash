@@ -16,7 +16,7 @@ object BmsArchiveStore{
     private var helper:Db?=null
     private var lastPrune=0L
     private fun db(context:Context):Db=synchronized(this){helper?:Db(context.applicationContext).also{helper=it}}
-    private class Db(context:Context):SQLiteOpenHelper(context,"motodash_bms_archive.db",null,2){
+    private class Db(context:Context):SQLiteOpenHelper(context,"motodash_bms_archive.db",null,3){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE logs(pack TEXT NOT NULL, fingerprint TEXT NOT NULL, idx INTEGER NOT NULL, event INTEGER NOT NULL, runtime INTEGER NOT NULL, snapshot TEXT NOT NULL, captured INTEGER NOT NULL, PRIMARY KEY(pack,fingerprint))")
             db.execSQL("CREATE INDEX logs_pack_captured ON logs(pack,captured DESC)")
@@ -25,10 +25,15 @@ object BmsArchiveStore{
             createTelemetry(db)
         }
         private fun createTelemetry(db:SQLiteDatabase){
-            db.execSQL("CREATE TABLE telemetry(pack TEXT NOT NULL,at INTEGER NOT NULL,voltage REAL NOT NULL,current REAL NOT NULL,power INTEGER NOT NULL,soc INTEGER NOT NULL,remaining REAL NOT NULL,delta INTEGER NOT NULL,temp INTEGER NOT NULL,mos INTEGER NOT NULL,cells TEXT NOT NULL,event TEXT NOT NULL,speed REAL,source TEXT NOT NULL,PRIMARY KEY(pack,at,event))")
+            db.execSQL("CREATE TABLE telemetry(pack TEXT NOT NULL,at INTEGER NOT NULL,voltage REAL NOT NULL,current REAL NOT NULL,power INTEGER NOT NULL,soc INTEGER NOT NULL,remaining REAL NOT NULL,delta INTEGER NOT NULL,temp INTEGER NOT NULL,mos INTEGER NOT NULL,cells TEXT NOT NULL,event TEXT NOT NULL,speed REAL,source TEXT NOT NULL,cum_in REAL,cum_out REAL,ah_change REAL,integrated_ah REAL,PRIMARY KEY(pack,at,event))")
             db.execSQL("CREATE INDEX telemetry_pack_at ON telemetry(pack,at DESC)")
         }
-        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){check(oldVersion==1&&newVersion==2);createTelemetry(db)}
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){check(oldVersion in 1..2&&newVersion==3);if(oldVersion==1)createTelemetry(db) else {
+            db.execSQL("ALTER TABLE telemetry ADD COLUMN cum_in REAL")
+            db.execSQL("ALTER TABLE telemetry ADD COLUMN cum_out REAL")
+            db.execSQL("ALTER TABLE telemetry ADD COLUMN ah_change REAL")
+            db.execSQL("ALTER TABLE telemetry ADD COLUMN integrated_ah REAL")
+        }}
     }
     fun <T> backupAccess(context:Context,block:(SQLiteDatabase)->T):T = worker.submit(java.util.concurrent.Callable{block(db(context.applicationContext).writableDatabase)}).get()
     fun refreshAfterRestore(){state.value=state.value.copy(revision=state.value.revision+1)}
@@ -40,9 +45,19 @@ object BmsArchiveStore{
                 val d=db(app).writableDatabase
                 d.beginTransaction()
                 try{
-                    points.forEach{p->d.insertWithOnConflict("telemetry",null,ContentValues().apply{
+                    val first=points.firstOrNull{it.event=="连接/恢复"}
+                    val gap=first?.let{p->
+                        d.rawQuery("SELECT cum_in,cum_out,at FROM telemetry WHERE pack=? AND at<? ORDER BY at DESC LIMIT 1",arrayOf(pack,p.at.toString())).use{c->
+                            if(c.moveToFirst()&&!c.isNull(0)&&!c.isNull(1)&&p.cumIn!=null&&p.cumOut!=null){
+                                val inAh=p.cumIn-c.getDouble(0);val outAh=p.cumOut-c.getDouble(1)
+                                if(inAh<0||outAh<0)p.copy(event="BMS 累计计数器重置/回退") else if(inAh>0.001||outAh>0.001)
+                                    p.copy(event="BMS 离线计数差 +%.3f Ah / -%.3f Ah（充入来源未知）".format(java.util.Locale.ROOT,inAh,outAh)) else null
+                            }else null
+                        }
+                    }
+                    (points+listOfNotNull(gap)).forEach{p->d.insertWithOnConflict("telemetry",null,ContentValues().apply{
                         put("pack",pack);put("at",p.at);put("voltage",p.voltage);put("current",p.current);put("power",p.power);put("soc",p.soc)
-                        put("remaining",p.remaining);put("delta",p.delta);put("temp",p.temp);put("mos",p.mos);put("cells",p.cells);put("event",p.event);put("speed",p.speed);put("source",p.source)
+                        put("remaining",p.remaining);put("delta",p.delta);put("temp",p.temp);put("mos",p.mos);put("cells",p.cells);put("event",p.event);put("speed",p.speed);put("source",p.source);put("cum_in",p.cumIn);put("cum_out",p.cumOut);put("ah_change",p.ahChange);put("integrated_ah",p.integratedAh)
                     },SQLiteDatabase.CONFLICT_IGNORE)}
                     // Keep event evidence indefinitely; regular detail rolls for 30 days.
                     if(points.last().at-lastPrune>=3600000L){
@@ -53,12 +68,20 @@ object BmsArchiveStore{
             }.onFailure{state.value=state.value.copy(error="电池采样日志写入失败")}
         }
     }
-    fun telemetry(context:Context,pack:String,page:Int,events:Boolean):List<BatteryLogPoint>{
+    fun telemetry(context:Context,pack:String,page:Int,events:Boolean,alarms:Boolean=false):List<BatteryLogPoint>{
         val out=mutableListOf<BatteryLogPoint>()
-        db(context).readableDatabase.rawQuery("SELECT at,voltage,current,power,soc,remaining,delta,temp,mos,cells,event,speed,source FROM telemetry WHERE pack=?"+(if(events)" AND (event LIKE 'SOC%' OR event LIKE '跳变%')" else "")+" ORDER BY at DESC LIMIT 100 OFFSET ?",arrayOf(pack,(page.coerceIn(0,100000)*100).toString())).use{c->
-            while(c.moveToNext())out+=BatteryLogPoint(c.getLong(0),c.getDouble(1),c.getDouble(2),c.getInt(3),c.getInt(4),c.getDouble(5),c.getInt(6),c.getInt(7),c.getInt(8),c.getString(9),c.getString(10),if(c.isNull(11))null else c.getDouble(11),c.getString(12))
+        db(context).readableDatabase.rawQuery("SELECT at,voltage,current,power,soc,remaining,delta,temp,mos,cells,event,speed,source,cum_in,cum_out,ah_change,integrated_ah FROM telemetry WHERE pack=?"+(if(alarms)" AND event LIKE 'BMS %'" else if(events)" AND (event LIKE 'SOC%' OR event LIKE '跳变%')" else "")+" ORDER BY at DESC LIMIT 100 OFFSET ?",arrayOf(pack,(page.coerceIn(0,100000)*100).toString())).use{c->
+            while(c.moveToNext())out+=BatteryLogPoint(c.getLong(0),c.getDouble(1),c.getDouble(2),c.getInt(3),c.getInt(4),c.getDouble(5),c.getInt(6),c.getInt(7),c.getInt(8),c.getString(9),c.getString(10),if(c.isNull(11))null else c.getDouble(11),c.getString(12),if(c.isNull(13))null else c.getDouble(13),if(c.isNull(14))null else c.getDouble(14),if(c.isNull(15))null else c.getDouble(15),if(c.isNull(16))null else c.getDouble(16))
         }
         return out
+    }
+    fun chargeCounterCheck(context:Context,r:SessionRecord):Double?{
+        val d=db(context).readableDatabase
+        fun nearest(at:Long):Pair<Double,Long>?=d.rawQuery("SELECT cum_in,at FROM telemetry WHERE pack=? AND cum_in IS NOT NULL AND at BETWEEN ? AND ? ORDER BY ABS(at-?) LIMIT 1",arrayOf(r.pack,(at-5000).toString(),(at+5000).toString(),at.toString())).use{c->if(c.moveToFirst())c.getDouble(0) to c.getLong(1) else null}
+        val a=nearest(r.start)?:return null;val b=nearest(r.end)?:return null
+        if(b.second<=a.second)return null
+        val reset=d.rawQuery("SELECT 1 FROM telemetry WHERE pack=? AND at BETWEEN ? AND ? AND event LIKE 'BMS 累计计数器重置%' LIMIT 1",arrayOf(r.pack,a.second.toString(),b.second.toString())).use{it.moveToFirst()}
+        return if(reset)null else AdvancedMeasure.delta(a.first,b.first)
     }
     fun saveLog(context:Context,pack:String,log:AntLog,at:Long){
         val app=context.applicationContext

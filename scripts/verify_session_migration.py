@@ -28,7 +28,19 @@ cols,types=re.search(r'val sessions=Table\("sessions","([^"]+)"\.split\(" "\),"(
 assert cols.split()==[r[1] for r in fresh.execute("PRAGMA table_info(sessions)")]
 assert len(types)==22
 a=sqlite3.connect(":memory:")
-for sql in statements("BmsArchiveStore.kt"): a.execute(sql)
+archive=statements("BmsArchiveStore.kt")
+for sql in archive:
+    if sql.startswith("CREATE"): a.execute(sql)
+t=sqlite3.connect(":memory:")
+original=next(x for x in archive if x.startswith("CREATE TABLE telemetry"))
+t.execute(original.replace(",cum_in REAL,cum_out REAL,ah_change REAL,integrated_ah REAL",""))
+row=("pack",123,77.0,1.0,77,80,100.0,5,20,21,"3880,3885","","GPS")
+row=row[:-1]+(12.0,"GPS")
+t.execute("INSERT INTO telemetry VALUES ("+",".join("?"*14)+")",row)
+for sql in archive:
+    if sql.startswith("ALTER TABLE telemetry"): t.execute(sql)
+assert t.execute("SELECT * FROM telemetry").fetchone()==row+(None,)*4
+assert t.execute("PRAGMA table_info(telemetry)").fetchall()==a.execute("PRAGMA table_info(telemetry)").fetchall()
 cols,types=re.search(r'val telemetry=Table\("telemetry","([^"]+)"\.split\(" "\),"([^"]+)"\)',(base/"LocalBackup.kt").read_text()).groups()
 assert cols.split()==[r[1] for r in a.execute("PRAGMA table_info(telemetry)")]
 assert len(types)==len(cols.split())

@@ -120,6 +120,21 @@ import java.util.Locale
             }
         }
     }
+    Text("分屏顶部两个字段 / 底部容量栏",fontSize=12.sp)
+    (options.topMetrics+options.bottomMetric).forEachIndexed{i,v->
+        var open by remember(i){mutableStateOf(false)}
+        Box{
+            OutlinedButton(onClick={open=true},modifier=Modifier.fillMaxWidth()){Text((if(i<2)"顶部 "+(i+1) else "底部")+" · "+v.label)}
+            DropdownMenu(expanded=open,onDismissRequest={open=false}){
+                SurfaceMetric.entries.forEach{item->DropdownMenuItem(text={Text(item.label)},onClick={
+                    if(i==2)update(options.copy(bottomMetric=item))else{
+                        val next=options.topMetrics.toMutableList();val existing=next.indexOf(item)
+                        if(existing>=0)next[existing]=v;next[i]=item;update(options.copy(topMetrics=next))
+                    };open=false
+                })}
+            }
+        }
+    }
     Text("时速表量程",fontSize=12.sp)
     Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
         listOf(80,100,120,160).forEach{n->FilterChip(selected=options.speedLimit==n,onClick={update(options.copy(speedLimit=n))},label={Text(n.toString())})}

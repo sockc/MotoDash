@@ -5,10 +5,10 @@ import kotlin.math.abs
 /** Raw, time-stamped BMS readings. SOC changes are observations, not energy consumption. */
 data class BatteryLogPoint(val at:Long,val voltage:Double,val current:Double,val power:Int,val soc:Int,
     val remaining:Double,val delta:Int,val temp:Int,val mos:Int,val cells:String,val event:String="",
-    val speed:Double?=null,val source:String=""){
+    val speed:Double?=null,val source:String="",val cumIn:Double?=null,val cumOut:Double?=null,val ahChange:Double?=null,val integratedAh:Double?=null){
     companion object{
         fun from(at:Long,b:Battery,event:String="",speed:SpeedReading?=null)=BatteryLogPoint(at,b.voltage,b.current,b.power,b.soc,
-            b.remaining,b.delta,b.temperatures.maxOrNull()?:b.mos,b.mos,b.cells.joinToString(","),event,speed?.kmh,speed?.source?.name.orEmpty())
+            b.remaining,b.delta,b.temperatures.maxOrNull()?:b.mos,b.mos,b.cells.joinToString(","),event,speed?.kmh,speed?.source?.name.orEmpty(),b.counters.chargeAh,b.counters.dischargeAh)
     }
 }
 class BatteryLogSampler{
@@ -18,19 +18,26 @@ class BatteryLogSampler{
     private var savedAt=0L
     private val recent=ArrayDeque<BatteryLogPoint>()
     private var eventUntil=0L
-    fun reset(){pack=null;previous=null;previousAt=0;savedAt=0;recent.clear();eventUntil=0}
+    private var alarms:Set<String>?=null
+    fun reset(){pack=null;previous=null;previousAt=0;savedAt=0;recent.clear();eventUntil=0;alarms=null}
     fun step(key:String,elapsed:Long,wall:Long,b:Battery,speed:SpeedReading?,riding:Boolean):List<BatteryLogPoint>{
-        if(pack!=key||elapsed<previousAt||elapsed-previousAt>5000){reset();pack=key}
+        if(pack!=key||elapsed<previousAt||elapsed-previousAt>2500){reset();pack=key}
         if(previous!=null&&elapsed<=previousAt)return emptyList()
-        val p=BatteryLogPoint.from(wall,b,speed=speed)
         val old=previous
         val dt=(elapsed-previousAt)/3600000.0
+        val p=BatteryLogPoint.from(wall,b,speed=speed).copy(ahChange=old?.let{b.remaining-it.remaining},
+            integratedAh=old?.let{-(b.current+it.current)/2*dt})
         val event=if(old==null)"连接/恢复" else if(abs(p.soc-old.soc)>=2&&abs(p.remaining-old.remaining)>0.1&&
             abs(p.remaining-old.remaining)>abs((p.current+old.current)/2*dt)+0.2)"SOC/Ah 跳变"
         else if(abs(p.soc-old.soc)>=2)"SOC 跳变" else ""
         previous=p;previousAt=elapsed
         while(recent.isNotEmpty()&&wall-recent.first().at>60000)recent.removeFirst()
         val out=mutableListOf<BatteryLogPoint>()
+        val currentAlarms=BmsFlags.alarms(b)
+        val prior=alarms
+        (currentAlarms-(prior?:emptySet())).forEach{out+=p.copy(event="BMS "+(if(prior==null)"首次观察 " else "触发 ")+it)}
+        if(prior!=null)(prior-currentAlarms).forEach{out+=p.copy(event="BMS 恢复 "+it)}
+        alarms=currentAlarms
         if(event.startsWith("SOC")){
             out+=recent.map{it.copy(event="跳变前")}
             eventUntil=elapsed+60000

@@ -125,6 +125,7 @@ class MonitorService:Service(){
             val charging=b!=null&&b.power< -100&&b.current< -1&&(motionRef==null||motionRef.kmh<2.0)
             // Recording modes affect rides only; charge and battery health remain independent.
             val historySpeed=speed?.takeIf{it.source!=SpeedSource.VEHICLE||t-it.at<=1500}
+            if(b!=null&&k!=null)AdvancedStore.sample(this@MonitorService,k,MeasureSample(d.batteryAt,wall-(t-d.batteryAt),b,historySpeed,allow))else AdvancedStore.pause(this@MonitorService)
             val sample=if(b!=null&&k!=null&&(allow||charging))SessionSample(k,t,wall,historySpeed?.kmh,b.power.toDouble(),b.current,b.soc,b.delta,(b.temperatures+listOf(b.mos,b.balanceTemp)).maxOrNull()?:b.mos,historySpeed?.source) else null
             if(b!=null&&k!=null)BmsArchiveStore.saveTelemetry(this@MonitorService,k,batteryLog.step(k,d.batteryAt,wall-(t-d.batteryAt),b,historySpeed,allow))else batteryLog.reset()
             val energy=if(allow&&historySpeed!=null&&k!=null&&b!=null)EnergySample(k,historySpeed.source,t,historySpeed.kmh,b.power.toDouble()) else null
@@ -272,6 +273,7 @@ class MonitorService:Service(){
         data.update{it.copy(session=null,tripLive=null,recording=false,reminders=emptySet(),rideEndReason=if(wasRide)reason else it.rideEndReason)}
     }
     private fun closeLink(allowRideResume:Boolean=false){
+        AdvancedStore.pause(this);batteryLog.reset()
         flushSnapshot();generation++;pendingAt=0L;waitingMtu=false;profile=null;route=null;notifyCharacteristic=null;infoPending=false;linkRx=0;linkWrites=0
         val resume=allowRideResume&&rideGate.admitted&&tracker.liveRide!=null&&address?.let{SessionStore.pack(it)}==packKey
         if(resume){

@@ -85,7 +85,7 @@ class SurfaceDashboardRenderer{
             val statusColor=if(v.state=="online")p.green else if(v.state=="protection") { if(day)rgb(174,24,32) else rgb(255,118,124) } else if(v.state=="warning")p.amber else p.muted
             // The top-right hint is redundant; important alerts remain in the reliable body.
             val statusInBand=!wide&&validTop!=null
-            val showSafeStatus=!wide&&(!statusInBand||v.state!="online")
+            val showSafeStatus=!wide&&!statusInBand
             val sh=if(showSafeStatus)min(SurfaceProbeLayout.statusHeight(base.height,dpi),(base.height*.07f).toInt()).coerceAtLeast(1) else 0
             val headerB=base.top+sh
             val info=if(v.speedEstimated)"预估时速" else v.speedSource?.label?:"等待定位"
@@ -95,17 +95,20 @@ class SurfaceDashboardRenderer{
                 val ww=band.width.toFloat();val hh=band.height.toFloat()
                 c.save()
                 c.clipRect(band.left,band.top,band.right,band.bottom)
-                panel(band.left.toFloat(),band.top.toFloat(),band.right.toFloat(),band.bottom.toFloat())
-                text(state,cx,band.top+hh*.39f,min(hh*.29f,ww*.12f),ww*.94f,statusColor,true)
-                text(info,cx,band.top+hh*.78f,min(hh*.27f,ww*.11f),ww*.94f,p.muted,true)
+                options.topMetrics.forEachIndexed{i,m->
+                    val l=band.left+i*ww/2
+                    val mid=l+ww/4
+                    panel(l,band.top.toFloat(),l+ww/2-margin*.4f,band.bottom.toFloat())
+                    text(m.label,mid,band.top+hh*.33f,min(hh*.25f,ww*.09f),ww*.45f,p.muted)
+                    text(m.value(v),mid,band.top+hh*.76f,min(hh*.40f,ww*.13f),ww*.45f,p.ink,true)
+                }
                 c.restore()
             }
             if(!wide)c.clipRect(r.left,r.top,r.right,r.bottom)
             if(sh>0){
                 panel(x+margin,base.top.toFloat(),x+w-margin,headerB.toFloat())
                 val baseline=base.top+sh*.72f
-                text(state,x+w*.29f,baseline,min(sh*.64f,w*.045f),w*.54f,statusColor,true)
-                text(info,x+w*.76f,baseline,min(sh*.60f,w*.043f),w*.40f,p.muted,true)
+                options.topMetrics.forEachIndexed{i,m->text(m.label+" "+m.value(v),x+w*(.25f+i*.5f),baseline,min(sh*.60f,w*.043f),w*.46f,p.ink,true)}
             }
             // Wide warning text only when needed, inside the reliable lower region.
             val alertH=if(wide&&v.state!="online")SurfaceProbeLayout.statusHeight(base.height,dpi) else 0
@@ -115,10 +118,12 @@ class SurfaceDashboardRenderer{
                 text(state,x+w/2,body.bottom+alertH*.73f,min(alertH*.62f,w*.04f),w*.94f,statusColor,true)
             }
             val h=body.height.toFloat();val y=body.top.toFloat()
+            val socColor=when{v.soc==null->p.muted;v.soc<10->if(day)rgb(174,24,32)else rgb(255,118,124);v.soc<20->p.amber;else->p.green}
+            val footerH=if(wide)0f else min(h*.045f,14f)
             val leftWidth=if(wide)w*.57f else w
             val statLabel=min(h*.048f,leftWidth*.041f)
             val gaugeTop=y+margin
-            val compact=if(wide)null else CompactDashboardLayout.rows(y,body.bottom-margin,margin,
+            val compact=if(wide)null else CompactDashboardLayout.rows(y,body.bottom-margin-footerH,margin,
                 SurfaceProbeLayout.showCompactTrip(body.width,body.height,dpi))
             val gaugeBottom=compact?.gaugeBottom?: (y+h*.72f)
             val cellW=(leftWidth-3*margin)/2
@@ -166,7 +171,7 @@ class SurfaceDashboardRenderer{
                     val labelSize=if(wide)statLabel else min(rh*.32f,statW*.17f)
                     val valueSize=if(wide)min(h*.070f,statW*.26f) else min(rh*.43f,statW*.26f)
                     text(m.label,cx,top+rh*.33f,labelSize,statW*.9f,p.muted)
-                    text(m.value(v),cx,top+rh*.78f,valueSize,statW*.92f,if(m==SurfaceMetric.SOC)p.green else p.ink,true)
+                    text(m.value(v),cx,top+rh*.78f,valueSize,statW*.92f,if(m==SurfaceMetric.SOC)socColor else p.ink,true)
                 }
             }
             metricRow(options.compact,statTop,statBottom)
@@ -176,11 +181,12 @@ class SurfaceDashboardRenderer{
                 val slots=checkNotNull(compact);val top=slots.capacityTop;val bottom=slots.bottom
                 panel(x+margin,top,x+leftWidth-margin,bottom)
                 val capacity=if(v.remaining!=null&&v.capacity!=null)fmt(v.remaining,1)+" / "+fmt(v.capacity,1)+" Ah" else "—"
-                text("剩余容量  "+capacity,x+leftWidth/2,top+(bottom-top)*.48f,min(h*.048f,leftWidth*.052f),leftWidth-4*margin,p.ink,true)
+                text(if(options.bottomMetric==SurfaceMetric.REMAIN)"剩余容量  "+capacity else options.bottomMetric.label+"  "+options.bottomMetric.value(v),x+leftWidth/2,top+(bottom-top)*.48f,min(h*.048f,leftWidth*.052f),leftWidth-4*margin,p.ink,true)
                 val barL=x+2*margin;val barR=x+leftWidth-2*margin
                 val barTop=top+(bottom-top)*.65f;val barBottom=top+(bottom-top)*.82f
                 panel(barL,barTop,barR,barBottom,p.line)
-                v.soc?.coerceIn(0,100)?.takeIf{it>0}?.let{panel(barL,barTop,barL+(barR-barL)*it/100f,barBottom,p.green)}
+                v.soc?.coerceIn(0,100)?.takeIf{it>0}?.let{panel(barL,barTop,barL+(barR-barL)*it/100f,barBottom,socColor)}
+                text(state+" · "+info,x+w/2,body.bottom-margin*.25f,min(footerH*.93f,w*.037f),w*.96f,statusColor,true)
             }
             if(wide){
                 val rw=w-leftWidth
