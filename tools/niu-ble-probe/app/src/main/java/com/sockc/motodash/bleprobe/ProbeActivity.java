@@ -35,7 +35,7 @@ public final class ProbeActivity extends Activity {
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
         adapter=getSystemService(BluetoothManager.class).getAdapter();
-        LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(16,32,16,16);
+        LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(16,32,16,16);
         TextView heading=new TextView(this);heading.setText("MotoDash BLE V0.5 · 独立实验");heading.setTextSize(22);root.addView(heading);
         TextView info=new TextView(this);info.setText("只选择已配对的原车设备。请停车测试。无定位、无后台、无车辆命令。每次监听最多60秒。"); root.addView(info);
         spinner=new Spinner(this);root.addView(spinner);
