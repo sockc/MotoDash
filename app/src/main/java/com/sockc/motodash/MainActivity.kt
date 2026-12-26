@@ -956,7 +956,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         val liveGroup=grouped.firstOrNull{r->r.kind==SessionKind.CHARGE&&active?.id?.let{it in ChargeContinuity.rawIds(r)}==true}
         liveGroup?.let{r->Text("本次会话（含恢复段） · 实测 "+chargeDuration(r.seconds)+" · "+fmt(r.chargeAh,3)+" Ah · "+fmt(r.chargeWh/1000,3)+" kWh",color=mint,fontSize=12.sp)}
         DetailDisclosure("充电趋势 / 日历"){ChargeTrends(rows,bills);CalendarReportPanel(packRows.filter{it.kind==SessionKind.CHARGE},rows,bills){day->period=4;from=day.toString();to=day.toString();page=0;selected=null}}
-        CsvExportButton("MotoDash-charge-sessions.csv","导出充电会话及费用 CSV"){w->w.write(ChargeAccounting.csv(rows,raw,bills))}
+        CsvExportButton("MotoDash-charge-sessions.csv","导出充电会话及费用 CSV"){w->w.write(ChargeAccounting.csv(rows,raw,bills){r->runCatching{BmsArchiveStore.chargePauseEvidence(context,r.pack,raw.filter{it.id in ChargeContinuity.rawIds(r)})}.getOrNull()})}
         CsvExportButton("MotoDash-charge-raw-segments.csv","导出原始充电分段 CSV"){w->val ids=rows.flatMap{ChargeContinuity.rawIds(it)}.toSet();w.write(SessionStats.csv(raw.filter{it.id in ids}))}
     }
     ChargeLedgerSummary(if(chargeOnly)periodRows else rows,bills,cycles)
@@ -976,7 +976,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         Card(colors=CardDefaults.cardColors(containerColor=panel)){
             Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                    Text(if(r.kind==SessionKind.RIDE)"骑行" else if(r.id in bills)"外部充电（已确认）" else if(r.segments.size>1)"连续充入（推定）" else "充入（来源未确认）",fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
+                    Text(if(r.kind==SessionKind.RIDE)"骑行" else if(r.id in bills&&r.segments.size>1)"外部充电 · 分组推定" else if(r.id in bills)"外部充电（已确认）" else if(r.segments.size>1)"连续充入（推定）" else "充入（来源未确认）",fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
                     Text(dateFormat.format(java.time.Instant.ofEpochMilli(r.start)),fontSize=12.sp,color=muted)
                 }
                 Text(if(r.kind==SessionKind.RIDE)fmt(r.km,2)+" km · "+fmt(r.dischargeWh/1000,3)+" kWh 放电 · "+fmt(r.consumption,1)+" Wh/km" else r.startSoc.toString()+"% → "+r.endSoc+"% · "+fmt(r.chargeAh,3)+" Ah · "+fmt(r.chargeWh/1000,3)+" kWh",fontSize=16.sp,fontWeight=FontWeight.SemiBold)
@@ -1026,7 +1026,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     if(record.kind==SessionKind.RIDE)RoutePanel(record)
     var points by remember(record.id){mutableStateOf<List<SessionPoint>?>(null)}
     var failed by remember(record.id){mutableStateOf(false)}
-    LaunchedEffect(record.id,record.segments,record.end,record.seconds.toLong()/15){
+    LaunchedEffect(record.id,record.segments,record.seconds.toLong()/15){
         val result=withContext(Dispatchers.IO){runCatching{record.segments.ifEmpty{listOf(record.id)}.flatMap{SessionStore.points(context,it)}.map{p->if(p.at!=null)p.copy(second=(p.at-record.start)/1000)else p}.sortedBy{it.second}}}
         points=result.getOrNull();failed=result.isFailure
     }
@@ -1183,6 +1183,7 @@ private data class AnomalyListItem(val anomaly:BatteryAnomaly?=null,val alarm:Al
         BatteryAnomalyKind.JUMP->2
         BatteryAnomalyKind.BMS->3
         BatteryAnomalyKind.COUNTER->6
+        BatteryAnomalyKind.OTHER->8
         else->when(alarm?.kind){Reminder.DELTA->4;Reminder.TEMP->5;Reminder.SOC->7;else->0}
     }
 }
@@ -1302,7 +1303,7 @@ private data class AnomalyListItem(val anomaly:BatteryAnomaly?=null,val alarm:Al
     val alarmRows=remember(alarms,pack,range){alarms.events.filter{it.pack==pack&&it.at in range.from..range.to}.distinct()}
     val items=remember(anomalies,alarmRows){(anomalies.orEmpty().map{AnomalyListItem(anomaly=it)}+alarmRows.map{AnomalyListItem(alarm=it)}).sortedByDescending{it.at}}
     if(mode==0){
-        Tabs(listOf("全部","疑似校准","SOC/Ah","BMS告警/保护","压差","温度","离线计数","低电量"),category){category=it;eventPage=0}
+        Tabs(listOf("全部","疑似校准","SOC/Ah","BMS告警/保护","压差","温度","离线计数","低电量","充入停止"),category){category=it;eventPage=0}
         if(anomalyError||alarms.error!=null)Text("部分事件读取失败，请刷新",color=amber)
         if(anomalies==null&&!anomalyError)Text("读取异常事件…",color=muted)
         val filtered=items.filter{category==0||it.category==category||(category==2&&it.category==1)}
@@ -2116,15 +2117,17 @@ private fun chargeDuration(sec:Double):String{
     var pause by remember(r.id,r.segments){mutableStateOf<PauseResult?>(null)}
     var events by remember(r.id,r.end){mutableStateOf<List<BatteryAnomaly>?>(null)}
     LaunchedEffect(r.id,r.end,r.segments){
-        val pair=withContext(Dispatchers.IO){runCatching{BmsArchiveStore.chargePauseEvidence(c,r.pack,parts) to BmsArchiveStore.anomalies(c,r.pack,HistoryWindow(r.start,r.end+120000))}.getOrNull()}
+        val pair=withContext(Dispatchers.IO){runCatching{BmsArchiveStore.chargePauseEvidence(c,r.pack,parts) to BmsArchiveStore.anomalies(c,r.pack,HistoryWindow(r.start,minOf(r.end+300000,raw.filter{it.pack==r.pack&&it.start>r.end}.minOfOrNull{it.start}?:Long.MAX_VALUE)))}.getOrNull()}
         pause=pair?.first;events=pair?.second
     }
     Text("有效实测 "+chargeDuration(d.measuredSeconds)+" · 总历时 "+chargeDuration(d.wallSeconds),fontSize=12.sp)
-    Text("观测到暂停 "+(pause?.let{chargeDuration(it.pauseSeconds)}?:"—")+" · 未覆盖 "+(pause?.let{chargeDuration((d.missingSeconds-it.observedGapSeconds).coerceAtLeast(0.0))}?:chargeDuration(d.missingSeconds))+" · 分段间隔 "+d.gapCount+" 个",fontSize=12.sp,color=muted)
+    Text("观测到暂停 "+(pause?.let{chargeDuration(it.pauseSeconds)}?:"—")+" · 其他已观察间隔 "+(pause?.let{chargeDuration((it.observedGapSeconds-it.pauseSeconds).coerceAtLeast(0.0))}?:"—")+" · 未覆盖 "+(pause?.let{chargeDuration((d.missingSeconds-it.observedGapSeconds).coerceAtLeast(0.0))}?:chargeDuration(d.missingSeconds))+" · 分段间隔 "+d.gapCount+" 个",fontSize=12.sp,color=muted)
     Text("BMS 累计充电时间差 "+(d.bmsChargeSeconds?.let{chargeDuration(it.toDouble())}?:"—")+" · 间隔计数 "+fmt(d.counterGapAh,3)+" Ah",fontSize=12.sp,color=muted)
     Text("实测净充入 "+fmt(r.netAh?.let{-it},3)+" Ah / "+fmt(-r.netWh/1000,3)+" kWh · 起止电压 "+fmt(r.evidence?.firstV,2)+" → "+fmt(r.evidence?.lastV,2)+" V",fontSize=12.sp)
     val jumps=events?.filter{it.jumps.isNotEmpty()}
-    if(jumps!=null&&jumps.isNotEmpty())Text("SOC/Ah 跳变 "+jumps.sumOf{it.jumps.size}+" 次（含结束后2分钟观察窗；不计入充入量）",color=amber,fontSize=12.sp)
+    val stops=events.orEmpty().filter{it.point.event.startsWith("BMS 充入停止")}
+    if(stops.isNotEmpty())Text("低 SOC 充入停止观察 "+stops.size+" 次 · 原因未知（非故障判定）",fontSize=12.sp,color=amber)
+    if(jumps!=null&&jumps.isNotEmpty())Text("SOC/Ah 跳变 "+jumps.sumOf{it.jumps.size}+" 次（含结束后最多5分钟观察窗；不计入充入量）",color=amber,fontSize=12.sp)
     if(confirmed&&r.endSoc-r.startSoc>=50&&d.missingSeconds<=d.wallSeconds*.02&&r.evidence?.firstV!=null&&jumps!=null&&jumps.isEmpty()&&r.evidence?.socJumps==0&&!r.gapEnd){
         val estimate=r.netAh?.let{-it}?.takeIf{it>0}?.times(100.0/(r.endSoc-r.startSoc))
         Text("SOC 外推容量（非实际满容量） "+fmt(estimate,2)+" Ah",fontSize=12.sp)
@@ -2206,7 +2209,7 @@ private fun chargeDuration(sec:Double):String{
                 w.write(listOf(r.id,StatsReports.day(r),r.pack.takeLast(8),b!=null,r.chargeWh/1000,b?.gridKwh,b?.actualPaid,b?.rate,b?.estimatedFee,b?.let{ChargeAccounting.efficiency(r,it)},cycle?.km,cycle?.actualCostPer100).joinToString(","){it?.toString()?:""}+"\n")
             }
         }
-        UiHelp("展开充入记录可确认外部充电并录入实际用电/实付费用。百公里费用仅两次确认充电、终点 SOC 相近且骑行证据足够时，以后一次实付除以区间里程估算；未记录的离线充电无法排除。","充电费用口径")
+        UiHelp("展开充入记录可确认外部充电并录入实际用电/实付费用。百公里费用仅两次确认充电、终点 SOC 相近、骑行证据足够且累计充放电计数对账通过时，以后一次实付除以区间里程估算；未记录的离线充电无法排除。","充电费用口径")
     }
 }
 @Composable private fun ChargeBillEditor(r:SessionRecord,bill:ChargeBill?,cycle:ChargeCycle?){

@@ -26,7 +26,7 @@ class ChargeRecoveryTest{
     }
     @Test fun anotherPackDoesNotSplitButRideOrCounterResetDoes(){
         val a=charge("a",1000,601000,4.0,100.0,gap=true)
-        val b=charge("b",901000,1501000,4.0,105.0,time=900)
+        val b=charge("b",901000,1501000,4.0,105.0,soc0=61,time=900)
         val other=charge("c",700000,800000,1.0,10.0,pack="other")
         assertEquals(2,ChargeContinuity.group(listOf(a,b,other)).size)
         assertEquals(3,ChargeContinuity.group(listOf(a,b,other.copy(pack="p",kind=SessionKind.RIDE))).size)

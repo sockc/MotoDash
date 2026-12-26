@@ -63,7 +63,7 @@ internal class BatteryAnomalyBuilder(private val window:HistoryWindow){
                 }
             }
             bucket.filter{it.event.startsWith("BMS ")}.distinctBy{it.event}.forEach{r->
-                val kind=if(r.event.startsWith("BMS 离线")||r.event.startsWith("BMS 累计"))BatteryAnomalyKind.COUNTER else BatteryAnomalyKind.BMS
+                val kind=when{r.event.startsWith("BMS 离线")||r.event.startsWith("BMS 累计")->BatteryAnomalyKind.COUNTER;r.event.startsWith("BMS 充入停止")->BatteryAnomalyKind.OTHER;else->BatteryAnomalyKind.BMS}
                 output+=BatteryAnomaly(kind,r)
                 if(kind==BatteryAnomalyKind.COUNTER)active=null
             }

@@ -17,12 +17,12 @@ data class ChargeBill(val gridKwh:Double?,val paid:Double?,val rate:Double?,val 
 }
 data class ChargeCycle(val endingId:String,val previousEnd:Long,val end:Long,val km:Double,val netAh:Double?,val netWh:Double,val rideCount:Int,val unconfirmed:Boolean,val actualCostPer100:Double?)
 object ChargeAccounting{
-    fun csv(rows:List<SessionRecord>,raw:List<SessionRecord>,bills:Map<String,ChargeBill>):String=buildString{
-        appendLine("id,pack,start_iso,end_iso,raw_ids,confirmed_external,measured_seconds,wall_seconds,missing_seconds,gaps,measured_in_Ah,measured_in_kWh,measured_net_in_Ah,measured_net_in_kWh,counter_gap_Ah,bms_charge_seconds,bms_gap_charge_seconds,soc_start,soc_end,first_voltage,last_voltage,grid_kWh,paid,electricity_fee,service_fee,actual_rate,estimated_fee,efficiency_pct")
+    fun csv(rows:List<SessionRecord>,raw:List<SessionRecord>,bills:Map<String,ChargeBill>,pauseEvidence:(SessionRecord)->PauseResult?={null}):String=buildString{
+        appendLine("id,pack,start_iso,end_iso,raw_ids,confirmed_external,measured_seconds,wall_seconds,missing_seconds,observed_pause_seconds,observed_other_gap_seconds,unobserved_gap_seconds,gaps,measured_in_Ah,measured_in_kWh,measured_net_in_Ah,measured_net_in_kWh,counter_gap_Ah,bms_charge_seconds,bms_gap_charge_seconds,soc_start,soc_end,first_voltage,last_voltage,grid_kWh,paid,electricity_fee,service_fee,actual_rate,estimated_fee,efficiency_pct")
         rows.filter{it.kind==SessionKind.CHARGE}.forEach{r->
-            val d=ChargeContinuity.breakdown(r,raw);val b=bills[r.id]
+            val d=ChargeContinuity.breakdown(r,raw);val b=bills[r.id];val pause=pauseEvidence(r)
             appendLine(listOf(r.id,r.pack.takeLast(8),java.time.Instant.ofEpochMilli(r.start),java.time.Instant.ofEpochMilli(r.end),ChargeContinuity.rawIds(r).joinToString("|"),b!=null,
-                d.measuredSeconds,d.wallSeconds,d.missingSeconds,d.gapCount,r.chargeAh,r.chargeWh/1000,r.netAh?.let{-it},-r.netWh/1000,d.counterGapAh,d.bmsChargeSeconds,d.gapChargeSeconds,r.startSoc,r.endSoc,r.evidence?.firstV,r.evidence?.lastV,b?.gridKwh,b?.actualPaid,b?.electricityFee,b?.serviceFee,b?.actualRate,b?.estimatedFee,b?.let{efficiency(r,it)}).joinToString(","){csvCell(it)})
+                d.measuredSeconds,d.wallSeconds,d.missingSeconds,pause?.pauseSeconds,pause?.let{(it.observedGapSeconds-it.pauseSeconds).coerceAtLeast(0.0)},pause?.let{(d.missingSeconds-it.observedGapSeconds).coerceAtLeast(0.0)},d.gapCount,r.chargeAh,r.chargeWh/1000,r.netAh?.let{-it},-r.netWh/1000,d.counterGapAh,d.bmsChargeSeconds,d.gapChargeSeconds,r.startSoc,r.endSoc,r.evidence?.firstV,r.evidence?.lastV,b?.gridKwh,b?.actualPaid,b?.electricityFee,b?.serviceFee,b?.actualRate,b?.estimatedFee,b?.let{efficiency(r,it)}).joinToString(","){csvCell(it)})
         }
     }
     fun efficiency(r:SessionRecord,b:ChargeBill):Double?{
@@ -46,9 +46,15 @@ object ChargeAccounting{
                 val net=rides.mapNotNull{it.netAh}.takeIf{it.size==rides.size&&it.isNotEmpty()}?.sum()
                 // A fill-to-fill comparison only with similar final SOC, no other recorded charging,
                 // all rides high-confidence, and actual paid fee. Not proof against off-device charging.
-                val cost=bills[b.id]?.actualPaid?.takeIf{km>0&&rides.isNotEmpty()&&!unknown&&rides.all{it.usable}&&kotlin.math.abs(a.endSoc-b.endSoc)<=2}
+                val totalIn=AdvancedMeasure.delta(a.endIn,b.startIn)
+                val totalOut=AdvancedMeasure.delta(a.endOut,b.startOut)
+                val rideIn=rides.sumOf{it.chargeAh}
+                val rideOut=rides.mapNotNull{it.dischargeAh}.takeIf{it.size==rides.size}?.sum()
+                fun match(a:Double?,b:Double?)=a!=null&&b!=null&&kotlin.math.abs(a-b)<=maxOf(0.5,a*0.05)
+                val reconciled=match(totalIn,rideIn)&&match(totalOut,rideOut)
+                val cost=bills[b.id]?.actualPaid?.takeIf{km>0&&wh>0&&net!=null&&net>0&&rides.isNotEmpty()&&!unknown&&reconciled&&rides.all{it.usable}&&kotlin.math.abs(a.endSoc-b.endSoc)<=2}
                     ?.let{it*100/km}
-                out+=ChargeCycle(b.id,a.end,b.end,km,net,wh,rides.size,unknown,cost)
+                out+=ChargeCycle(b.id,a.end,b.end,km,net,wh,rides.size,unknown||!reconciled,cost)
             }
         }
         return out.sortedByDescending{it.end}

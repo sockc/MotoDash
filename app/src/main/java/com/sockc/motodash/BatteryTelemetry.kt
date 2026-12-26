@@ -19,7 +19,8 @@ class BatteryLogSampler{
     private val recent=ArrayDeque<BatteryLogPoint>()
     private var eventUntil=0L
     private var alarms:Set<String>?=null
-    fun reset(){pack=null;previous=null;previousAt=0;savedAt=0;recent.clear();eventUntil=0;alarms=null}
+    private val chargeStop=ChargeStopObservation()
+    fun reset(){pack=null;previous=null;previousAt=0;savedAt=0;recent.clear();eventUntil=0;alarms=null;chargeStop.reset()}
     fun step(key:String,elapsed:Long,wall:Long,b:Battery,speed:SpeedReading?,riding:Boolean):List<BatteryLogPoint>{
         if(pack!=key||elapsed<previousAt||elapsed-previousAt>2500){reset();pack=key}
         if(previous!=null&&elapsed<=previousAt)return emptyList()
@@ -34,6 +35,7 @@ class BatteryLogSampler{
         previous=p;previousAt=elapsed
         while(recent.isNotEmpty()&&wall-recent.first().at>60000)recent.removeFirst()
         val out=mutableListOf<BatteryLogPoint>()
+        if(chargeStop.step(elapsed,b.current,b.power,b.soc,riding||speed?.kmh?.let{it>=2}==true))out+=p.copy(event="BMS 充入停止观察（低SOC，原因未知）")
         val currentAlarms=BmsFlags.alarms(b)
         val prior=alarms
         (currentAlarms-(prior?:emptySet())).forEach{out+=p.copy(event="BMS "+(if(prior==null)"首次观察 " else "触发 ")+it)}
