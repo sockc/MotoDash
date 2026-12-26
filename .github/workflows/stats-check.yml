@@ -93,9 +93,4 @@ jobs:
         with:
           api-level: 35
           arch: x86_64
-          script: |
-            for attempt in 1 2 3; do
-              if gradle --no-daemon :app:connectedDebugAndroidTest; then exit 0; fi
-              if [ "$attempt" -eq 3 ]; then exit 1; fi
-              sleep $((attempt * 30))
-            done
+          script: bash -c 'for attempt in 1 2 3; do gradle --no-daemon :app:connectedDebugAndroidTest && exit 0; if [ "$attempt" -eq 3 ]; then exit 1; fi; sleep $((attempt * 30)); done'
