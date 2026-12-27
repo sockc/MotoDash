@@ -19,10 +19,11 @@ object ChargingEstimate{
     }
 }
 object ReleaseVersion{
-    fun parse(value:String):List<Int>?=Regex("^v?(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})$").matchEntire(value)?.groupValues?.drop(1)?.map{it.toInt()}
+    fun parse(value:String):List<Int>?=Regex("^v?(0|[1-9][0-9]{0,5})[.](0|[1-9][0-9]{0,5})(?:[.](0|[1-9][0-9]{0,5}))?$").matchEntire(value)?.groupValues?.drop(1)?.map{it.toIntOrNull()?:0}
     fun newer(current:String,latest:String):Boolean?{
-        val a=parse(current)?:return null;val b=parse(latest)?:return null
+        val candidate=Regex("^(.+)-RC[1-9][0-9]*$",RegexOption.IGNORE_CASE).matchEntire(current)?.groupValues?.get(1)
+        val a=parse(candidate?:current)?:return null;val b=parse(latest)?:return null
         for(i in 0..2)if(a[i]!=b[i])return b[i]>a[i]
-        return false
+        return candidate!=null
     }
 }

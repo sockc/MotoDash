@@ -5,6 +5,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: motodash-release-v0.16
+  cancel-in-progress: true
 jobs:
   build:
     outputs:
@@ -79,9 +82,6 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
-    concurrency:
-      group: motodash-release-v0.16
-      cancel-in-progress: false
     steps:
       - uses: actions/download-artifact@v4
         with:

@@ -3,6 +3,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DynamicRangeCurveTest{
+    @Test fun stableTwoComponentReleaseAndCandidateUpgrade(){
+        assertEquals(true,ReleaseVersion.newer("0.15.9-RC3","v0.16"))
+        assertEquals(false,ReleaseVersion.newer("0.16","v0.16.0"))
+        assertEquals(true,ReleaseVersion.newer("0.16","v0.16.1"))
+        assertNull(ReleaseVersion.newer("0.16","v0.16-rc1"))
+    }
     @Test fun accelerationAndRegenerationAllocateWithoutDuplicateEnergy(){
         val a=EnergySample("a",SpeedSource.GPS,1000,20.0,2000.0)
         val b=a.copy(at=2000,speed=60.0,power=-1000.0)
