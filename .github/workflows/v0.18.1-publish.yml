@@ -1,0 +1,48 @@
+name: MotoDash V0.18.1 verified promotion
+on:
+  push:
+    branches: [release/v0.18.1]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    env:
+      VERIFIED_RUN: '52118585957'
+      VERIFIED_SHA: 'fe0f38c177b7eb57e124b11e9ce452c4fb5383b4'
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Require exact successful candidate
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN" --jq .head_sha)" = "$VERIFIED_SHA"
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN" --jq .conclusion)" = success
+          gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN/jobs" --jq '.jobs[] | [.name,.conclusion] | @tsv'
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN/jobs" --jq '.jobs[] | select(.name=="build") | .conclusion')" = success
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN/jobs" --jq '.jobs[] | select(.name=="navigation") | .conclusion')" = success
+      - uses: actions/download-artifact@v4
+        with:
+          name: MotoDash-v0.18.1-fixed-signed
+          run-id: 52118585957
+          github-token: ${{ github.token }}
+          path: dist/
+      - uses: actions/download-artifact@v4
+        with:
+          name: v0.18.1-real-render
+          run-id: 52118585957
+          github-token: ${{ github.token }}
+          path: theme-render/
+      - name: Verify fixed signature and publish verified APK
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum --check SHA256SUMS)
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33' dist/signature.txt
+          if gh release view v0.18.1 --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "Release already exists; will not overwrite."
+            exit 0
+          fi
+          test "$(find theme-render -name '*.png' | wc -l)" -eq 10
+          (cd theme-render && zip -q ../MotoDash-v0.18.1-render-previews.zip *.png)
+          gh release create v0.18.1 dist/MotoDash-v0.18.1.apk dist/SHA256SUMS dist/signature.txt MotoDash-v0.18.1-render-previews.zip --repo "$GH_REPO" --target "$VERIFIED_SHA" --latest --title "MotoDash V0.18.1" --notes "五款仪表视觉重绘，真实动态电池图标，四项独立功能字段，去除正常来源重复标签。原版数字指针、电池计算、历史及固定签名保持不变。"

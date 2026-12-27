@@ -1,7 +1,7 @@
 name: MotoDash V0.18.1 stable
 on:
   push:
-    branches: [verify/v0.18.1, release/v0.18.1]
+    branches: [verify/v0.18.1]
   workflow_dispatch:
 permissions:
   contents: read
