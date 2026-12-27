@@ -16,10 +16,10 @@ object SurfaceThemePreview {
             val phase=i/8.0
             val speed=44+14*kotlin.math.sin(phase)+5*kotlin.math.sin(phase*2.7)
             val power=1.8+1.6*kotlin.math.sin(phase+.3)+.9*kotlin.math.sin(phase*3)
-            LiveDetailPoint(now-(300-i)*1000L,now-(300-i)*1000L,speed,power,78.4,power*1000/78.4,97.0,126.4,6.0,14.0,19.0)
+            LiveDetailPoint(now-(300-i)*1000L,now-(300-i)*1000L,speed,power,78.4,power*1000/78.4,76.0,102.6,6.0,14.0,19.0)
         }
-        val base=WebDashboardSnapshot(56.0,3000,2.84,3000,97,249.0,6,78.4,36.2,126.4,135.0,14,19,626.0,35.0,emptyList(),"online",day,
-            speedSource=SpeedSource.GPS,recentConsumption=38.0,dynamicRange=249.0,energyKwh=8.1,peakPower=5.1,averageConsumption=35.0,minCell="#3 3.919V",maxCell="#8 3.925V",
+        val base=WebDashboardSnapshot(56.0,3000,2.84,3000,76,186.0,6,78.4,36.2,102.6,135.0,24,29,626.0,35.0,emptyList(),"online",day,
+            speedSource=SpeedSource.GPS,recentConsumption=38.0,dynamicRange=186.0,energyKwh=6.9,peakPower=5.1,averageConsumption=35.0,minCell="#3 3.919V",maxCell="#8 3.925V",
             speedRanges=(20..80 step 10).map{it to (345.0-it*2)},tripDistance=6.25,tripNetAh=2.8,tripKmPerAh=2.23,tripNetKwh=.219,tripReturnedAh=.23)
         val snapshot=when(scene){
             1->base.copy(speed=78.0,power=options.powerLimit*.85,current=options.powerLimit*.85*1000/78.4)

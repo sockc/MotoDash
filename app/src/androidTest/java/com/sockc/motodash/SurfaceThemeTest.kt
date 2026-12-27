@@ -28,8 +28,21 @@ class SurfaceThemeTest {
                 assertTrue(h.rect.usable)
                 assertTrue(h.rect.left>=0&&h.rect.top>=0&&h.rect.right<=r.bitmap.width&&h.rect.bottom<=r.bitmap.height)
             }
-            val group=if(curve){if(wide)SurfaceFieldGroup.CURVE_WIDE else SurfaceFieldGroup.CURVE_TOP}else SurfaceFieldGroup.PRIMARY
-            assertEquals(if(curve){if(wide)6 else 2}else 3,r.hits.count{it.slot.group==group})
+            val group=when{curve->if(wide)SurfaceFieldGroup.CURVE_WIDE else SurfaceFieldGroup.CURVE_TOP
+                theme==SurfaceView.POINTER->SurfaceFieldGroup.PRIMARY
+                wide->SurfaceFieldGroup.STYLED_WIDE
+                else->SurfaceFieldGroup.STYLED_COMPACT}
+            assertEquals(if(curve){if(wide)6 else 2}else if(theme==SurfaceView.POINTER)3 else 4,r.hits.count{it.slot.group==group})
+            if(theme!=SurfaceView.POINTER){
+                assertFalse(r.hits.any{it.slot.group==SurfaceFieldGroup.BOTTOM})
+                if(!day&&scene==0){
+                    val context=InstrumentationRegistry.getInstrumentation().targetContext
+                    val folder=java.io.File(context.filesDir,"theme-render-v181").apply{mkdirs()}
+                    java.io.File(folder,"${theme.name}-${if(wide)"wide" else "compact"}.png").outputStream().use{
+                        assertTrue(r.bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))
+                    }
+                }
+            }
             r.bitmap.recycle()
         }
     }
@@ -83,12 +96,13 @@ class SurfaceThemeTest {
             assertFalse(SurfaceOptions.read(c).isCurve(false))
             assertEquals(SurfaceView.GT,SurfaceOptions.read(c).theme)
             val gt=SurfaceOptions.read(c)
-            gt.copy(compact=listOf(SurfaceMetric.SOC,SurfaceMetric.TEMP,SurfaceMetric.DELTA)).save(c)
+            gt.copy(compact=listOf(SurfaceMetric.SOC,SurfaceMetric.TEMP,SurfaceMetric.DELTA),styledCompactFields=listOf(SurfaceMetric.TRIP_DISTANCE,SurfaceMetric.CURRENT,SurfaceMetric.DELTA,SurfaceMetric.TEMP)).save(c)
             SurfaceViewOptions.selectTheme(c,SurfaceView.RACE)
             val race=SurfaceOptions.read(c)
             race.copy(compact=listOf(SurfaceMetric.VOLTAGE,SurfaceMetric.CURRENT,SurfaceMetric.RANGE)).save(c)
             SurfaceViewOptions.selectTheme(c,SurfaceView.GT)
             assertEquals(listOf(SurfaceMetric.SOC,SurfaceMetric.TEMP,SurfaceMetric.DELTA),SurfaceOptions.read(c).compact)
+            assertEquals(SurfaceMetric.TRIP_DISTANCE,SurfaceOptions.read(c).styledCompactFields.first())
             SurfaceViewOptions.selectTheme(c,SurfaceView.RACE)
             assertEquals(listOf(SurfaceMetric.VOLTAGE,SurfaceMetric.CURRENT,SurfaceMetric.RANGE),SurfaceOptions.read(c).compact)
             gt.save(c);race.save(c)

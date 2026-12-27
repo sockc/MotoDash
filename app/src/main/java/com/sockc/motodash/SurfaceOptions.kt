@@ -29,9 +29,12 @@ data class SurfaceOptions(val compact:List<SurfaceMetric> = compactDefault,val w
     val curvePrimary:LiveMetric=LiveMetric.SPEED,val curveSecondary:LiveMetric?=LiveMetric.POWER,
     val curveArea:Boolean=false,val curveFixed:Boolean=false,val curveSwapColors:Boolean=false,
     val curveWideFields:List<SurfaceMetric> = curveWideDefault,val curveCompactFields:List<SurfaceMetric> = curveCompactDefault,
-    val curveTopFields:List<SurfaceMetric> = curveTopDefault,val widePrimary:List<SurfaceMetric> = compact,val dynamicColors:Boolean=true,val theme:SurfaceView=if(curveWide)SurfaceView.CURVE else SurfaceView.POINTER){
+    val curveTopFields:List<SurfaceMetric> = curveTopDefault,val widePrimary:List<SurfaceMetric> = compact,val dynamicColors:Boolean=true,val theme:SurfaceView=if(curveWide)SurfaceView.CURVE else SurfaceView.POINTER,
+    val styledWideFields:List<SurfaceMetric> = styledDefault,val styledCompactFields:List<SurfaceMetric> = styledDefault){
     companion object{
-        val curveWideDefault=listOf(SurfaceMetric.SOC,SurfaceMetric.RANGE,SurfaceMetric.TRIP_DISTANCE,SurfaceMetric.AVERAGE,SurfaceMetric.DELTA,SurfaceMetric.TEMP)
+        private val oldCurveWideDefault=listOf(SurfaceMetric.SOC,SurfaceMetric.RANGE,SurfaceMetric.TRIP_DISTANCE,SurfaceMetric.AVERAGE,SurfaceMetric.DELTA,SurfaceMetric.TEMP)
+        val curveWideDefault=listOf(SurfaceMetric.VOLTAGE,SurfaceMetric.CURRENT,SurfaceMetric.TRIP_DISTANCE,SurfaceMetric.AVERAGE,SurfaceMetric.DELTA,SurfaceMetric.TEMP)
+        val styledDefault=listOf(SurfaceMetric.VOLTAGE,SurfaceMetric.CURRENT,SurfaceMetric.DELTA,SurfaceMetric.TEMP)
         val curveTopDefault=listOf(SurfaceMetric.TRIP_DISTANCE,SurfaceMetric.AVERAGE)
         val curveCompactDefault=listOf(SurfaceMetric.VOLTAGE,SurfaceMetric.CURRENT,SurfaceMetric.DELTA,SurfaceMetric.TEMP)
         val topDefault=listOf(SurfaceMetric.VOLTAGE,SurfaceMetric.TEMP)
@@ -47,6 +50,11 @@ data class SurfaceOptions(val compact:List<SurfaceMetric> = compactDefault,val w
             val theme=SurfaceView.entries.firstOrNull{it.name==p.getString("aa_dashboard_theme",null)&&it.page==SurfacePage.DASH}
                 ?:if(p.getBoolean("aa_curve_wide",false))SurfaceView.CURVE else SurfaceView.POINTER
             val prefix=fieldPrefix(theme)
+            // Preserve legacy stored lists; migrate customized non-primary fields into four footer slots.
+            fun styled(key:String,old:List<SurfaceMetric>,defaults:List<SurfaceMetric>):List<SurfaceMetric>{
+                val fallback=if(old==defaults)styledDefault else (old.filter{it!=SurfaceMetric.SOC&&it!=SurfaceMetric.RANGE}+styledDefault).distinct().take(4)
+                return list(prefix+key,fallback)
+            }
             return SurfaceOptions(list(prefix+"compact_metrics",compactDefault),list(prefix+"wide_metrics",wideDefault),
                 p.getInt("aa_wall_brightness",20).coerceIn(0,40),p.getInt("aa_wall_opacity",90).coerceIn(75,100),
                 p.getInt("aa_speed_scale",120).takeIf{it in listOf(80,100,120,160)}?:120,p.getInt("aa_power_scale",10).takeIf{it in listOf(5,10,15,20)}?:10,list(prefix+"top_metrics",topDefault),SurfaceMetric.entries.firstOrNull{it.name==p.getString(prefix+"bottom_metric",null)}?:SurfaceMetric.REMAIN,
@@ -55,7 +63,8 @@ data class SurfaceOptions(val compact:List<SurfaceMetric> = compactDefault,val w
                 LiveMetric.entries.firstOrNull{it.name==p.getString("aa_curve_primary",null)}?:LiveMetric.SPEED,
                 p.getString("aa_curve_secondary","POWER")?.let{n->LiveMetric.entries.firstOrNull{it.name==n}},
                 p.getBoolean("aa_curve_area",false),p.getBoolean("aa_curve_fixed",false),p.getBoolean("aa_curve_swap_colors",false),
-                list("aa_curve_wide_fields",curveWideDefault),list("aa_curve_compact_fields",curveCompactDefault),list("aa_curve_top_fields",curveTopDefault),list(prefix+"wide_primary_metrics",list(prefix+"compact_metrics",compactDefault)),p.getBoolean("aa_dynamic_colors",true),theme)
+                list("aa_curve_wide_fields",curveWideDefault).let{if(it==oldCurveWideDefault)curveWideDefault else it},list("aa_curve_compact_fields",curveCompactDefault),list("aa_curve_top_fields",curveTopDefault),list(prefix+"wide_primary_metrics",list(prefix+"compact_metrics",compactDefault)),p.getBoolean("aa_dynamic_colors",true),theme,
+                styled("styled_wide",list(prefix+"wide_metrics",wideDefault),wideDefault),styled("styled_compact",list(prefix+"compact_metrics",compactDefault),compactDefault))
         }
     }
     fun withTheme(wide:Boolean,curve:Boolean)=withTheme(if(curve)SurfaceView.CURVE else SurfaceView.POINTER)
@@ -70,6 +79,7 @@ data class SurfaceOptions(val compact:List<SurfaceMetric> = compactDefault,val w
             .putString("aa_dashboard_theme",theme.name).putBoolean("aa_curve_wide",isCurve(true)).putBoolean("aa_curve_compact",isCurve(true)).putBoolean("aa_dynamic_colors",dynamicColors).putInt("aa_curve_seconds",curveSeconds)
             .putString("aa_curve_primary",curvePrimary.name).putString("aa_curve_secondary",curveSecondary?.name?:"OFF")
             .putBoolean("aa_curve_area",curveArea).putBoolean("aa_curve_fixed",curveFixed).putBoolean("aa_curve_swap_colors",curveSwapColors)
+            .putString(prefix+"styled_wide",styledWideFields.joinToString(","){it.name}).putString(prefix+"styled_compact",styledCompactFields.joinToString(","){it.name})
             .putString("aa_curve_wide_fields",curveWideFields.joinToString(","){it.name}).putString("aa_curve_compact_fields",curveCompactFields.joinToString(","){it.name}).putString("aa_curve_top_fields",curveTopFields.joinToString(","){it.name}).apply()
     }
 }

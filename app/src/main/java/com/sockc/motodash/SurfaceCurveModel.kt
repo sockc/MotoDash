@@ -48,7 +48,7 @@ object SurfaceCurveModel{
 }
 
 /** Shared field identity for native drawing and the phone preview. */
-enum class SurfaceFieldGroup { PRIMARY, SIDE, TOP, BOTTOM, CURVE_WIDE, CURVE_COMPACT, CURVE_TOP }
+enum class SurfaceFieldGroup { PRIMARY, SIDE, TOP, BOTTOM, CURVE_WIDE, CURVE_COMPACT, CURVE_TOP, STYLED_WIDE, STYLED_COMPACT }
 data class SurfaceFieldSlot(val group:SurfaceFieldGroup,val index:Int)
 data class SurfaceFieldHit(val slot:SurfaceFieldSlot,val rect:ProbeRect)
 object SurfaceThemeTap {

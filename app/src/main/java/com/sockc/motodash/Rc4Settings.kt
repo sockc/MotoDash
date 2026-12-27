@@ -107,6 +107,7 @@ import java.util.Locale
     }
     var wide by remember{mutableStateOf(false)}
     val curve=options.isCurve(wide)
+    val styled=options.theme!=SurfaceView.POINTER&&!curve
     var day by remember{mutableStateOf(false)}
     var revision by remember{mutableLongStateOf(0L)}
     var busy by remember{mutableStateOf(false)}
@@ -130,6 +131,7 @@ import java.util.Locale
         SurfaceFieldGroup.TOP->options.topMetrics;SurfaceFieldGroup.BOTTOM->listOf(options.bottomMetric)
         SurfaceFieldGroup.CURVE_WIDE->options.curveWideFields;SurfaceFieldGroup.CURVE_COMPACT->options.curveCompactFields
         SurfaceFieldGroup.CURVE_TOP->options.curveTopFields
+        SurfaceFieldGroup.STYLED_WIDE->options.styledWideFields;SurfaceFieldGroup.STYLED_COMPACT->options.styledCompactFields
     }
     fun change(slot:SurfaceFieldSlot,m:SurfaceMetric){
         val list=fields(slot.group).toMutableList();if(slot.index !in list.indices)return
@@ -139,6 +141,7 @@ import java.util.Locale
             SurfaceFieldGroup.TOP->options.copy(topMetrics=list);SurfaceFieldGroup.BOTTOM->options.copy(bottomMetric=m)
             SurfaceFieldGroup.CURVE_WIDE->options.copy(curveWideFields=list);SurfaceFieldGroup.CURVE_COMPACT->options.copy(curveCompactFields=list)
             SurfaceFieldGroup.CURVE_TOP->options.copy(curveTopFields=list)
+            SurfaceFieldGroup.STYLED_WIDE->options.copy(styledWideFields=list);SurfaceFieldGroup.STYLED_COMPACT->options.copy(styledCompactFields=list)
         })
     }
     fun label(slot:SurfaceFieldSlot)=when(slot.group){
@@ -147,6 +150,7 @@ import java.util.Locale
         SurfaceFieldGroup.BOTTOM->"底部";else->"底部 "+(slot.index+1)
     }
     val groups=if(curve){if(wide)listOf(SurfaceFieldGroup.CURVE_WIDE)else listOf(SurfaceFieldGroup.CURVE_TOP,SurfaceFieldGroup.CURVE_COMPACT)}
+        else if(styled){if(wide)listOf(SurfaceFieldGroup.STYLED_WIDE)else listOf(SurfaceFieldGroup.TOP,SurfaceFieldGroup.STYLED_COMPACT)}
         else if(wide)listOf(SurfaceFieldGroup.PRIMARY,SurfaceFieldGroup.SIDE)else listOf(SurfaceFieldGroup.TOP,SurfaceFieldGroup.PRIMARY,SurfaceFieldGroup.BOTTOM)
     Text("车机仪表设置",fontWeight=FontWeight.Bold)
     Column(verticalArrangement=Arrangement.spacedBy(3.dp)){
@@ -219,6 +223,8 @@ import java.util.Locale
         TextButton(onClick={update(when{
             curve&&wide->options.copy(curveWideFields=SurfaceOptions.curveWideDefault)
             curve->options.copy(curveCompactFields=SurfaceOptions.curveCompactDefault,curveTopFields=SurfaceOptions.curveTopDefault)
+            styled&&wide->options.copy(styledWideFields=SurfaceOptions.styledDefault)
+            styled->options.copy(styledCompactFields=SurfaceOptions.styledDefault,topMetrics=SurfaceOptions.topDefault)
             wide->options.copy(widePrimary=SurfaceOptions.compactDefault,wide=SurfaceOptions.wideDefault)
             else->options.copy(compact=SurfaceOptions.compactDefault,topMetrics=SurfaceOptions.topDefault,bottomMetric=SurfaceMetric.REMAIN)
         })}){Text("恢复当前布局默认字段",fontSize=12.sp)}
