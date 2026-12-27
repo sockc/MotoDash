@@ -23,11 +23,15 @@ public final class ProbeActivity extends Activity {
     private BluetoothDevice selected;
     private BluetoothGattCharacteristic target;
     private ProbeStats stats=new ProbeStats();
-    private Spinner spinner, scenario;
+    private Spinner spinner, scenario, planPicker;
+    private EditText ageInput;
     private TextView output;
-    private Button refresh, baseline, enhanced, series, stop;
+    private Button refresh, baseline, enhanced, stop;
     private final ArrayList<String> summaries=new ArrayList<>();
-    private long cycleStart, observeStart=-1, end;
+    private long cycleStart, observeStart=-1, end, lastClose=-1, wallStart, ageAtStart=-1;
+    private SessionPlan plan=SessionPlan.at(0);
+    private Timeline timeline=new Timeline();
+    private final StringBuilder timeBins=new StringBuilder();
     private int cycle, planned;
     private boolean between;
     private String condition="unspecified";
@@ -40,16 +44,17 @@ public final class ProbeActivity extends Activity {
         super.onCreate(b);
         adapter=getSystemService(BluetoothManager.class).getAdapter();
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(16,32,16,16);
-        TextView heading=new TextView(this);heading.setText("MotoDash BLE V0.6 · 会话实验");heading.setTextSize(22);root.addView(heading);
-        TextView info=new TextView(this);info.setText("只选择已配对的原车设备。请停车测试。无定位、无后台、无车辆命令。单次60秒；连续实验约4分10秒。"); root.addView(info);
+        TextView heading=new TextView(this);heading.setText("MotoDash BLE V0.7 · 会话实验");heading.setTextSize(22);root.addView(heading);
+        TextView info=new TextView(this);info.setText("只选择已配对的原车设备。请停车测试。无定位、无后台、无车辆命令。独立对照：每次重新完成官方初始化，选定一个方案。"); root.addView(info);
         spinner=new Spinner(this);root.addView(spinner);
         refresh=button(root,"刷新已配对设备",v->load());
         scenario=new Spinner(this);scenario.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"请选择实际条件（自报）","官方停止＋手机蓝牙重启","官方已连接，保留后台","官方已连接后强行停止","官方停止后原车关电再上电","其他"}));root.addView(scenario);
-        baseline=button(root,"A · 标准订阅",v->begin(false,1));
-        enhanced=button(root,"B · 标准订阅 + MTU / PHY 观察",v->begin(true,1));
-        series=button(root,"连续测试 · 断开10秒 / 60秒再连接",v->begin(false,3));
+        planPicker=new Spinner(this);planPicker.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"单次60秒","断开20秒（60+20+60秒）","断开30秒（60+30+60秒）","断开45秒（60+45+60秒）","断开60秒（60+60+60秒）","不断开140秒（20秒对照）","不断开150秒（30秒对照）","不断开165秒（45秒对照）","不断开180秒（60秒对照）"}));root.addView(planPicker);
+        ageInput=new EditText(this);ageInput.setSingleLine(true);ageInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);ageInput.setHint("官方停止至现在约几秒（可留空）");root.addView(ageInput);
+        baseline=button(root,"开始 · 标准订阅",v->begin(false));
+        enhanced=button(root,"单次60秒 · MTU / PHY",v->{planPicker.setSelection(0);begin(true);});
         stop=button(root,"停止",v->finishRun("manual stop"));
-        button(root,"复制脱敏报告",v->{((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("BLE V0.6",report()));Toast.makeText(this,"已复制",Toast.LENGTH_SHORT).show();});
+        button(root,"复制脱敏报告",v->{((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("BLE V0.7",report()));Toast.makeText(this,"已复制",Toast.LENGTH_SHORT).show();});
         ScrollView scroll=new ScrollView(this);output=new TextView(this);output.setTextIsSelectable(true);scroll.addView(output);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);
         controls();load();
     }
@@ -65,25 +70,33 @@ public final class ProbeActivity extends Activity {
         if(devices.isEmpty())output.setText("没有已配对设备。请检查蓝牙与系统配对状态。");
     }
     @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(r==10&&allowed())load();}
-    private void controls(){refresh.setEnabled(!running);spinner.setEnabled(!running);scenario.setEnabled(!running);series.setEnabled(!running&&!devices.isEmpty());baseline.setEnabled(!running&&!devices.isEmpty());enhanced.setEnabled(!running&&!devices.isEmpty());stop.setEnabled(running);}
+    private void controls(){refresh.setEnabled(!running);spinner.setEnabled(!running);scenario.setEnabled(!running);planPicker.setEnabled(!running);ageInput.setEnabled(!running);baseline.setEnabled(!running&&!devices.isEmpty());enhanced.setEnabled(!running&&!devices.isEmpty());stop.setEnabled(running);}
     private String report(){
         long now=running?SystemClock.elapsedRealtime():end;
-        StringBuilder r=new StringBuilder("MotoDash BLE V0.6 | standard BLE only | "+(running?"running":"stopped"))
-            .append("\nconditionSelfReported=").append(condition).append(" elapsedMs=").append(start==0?0:Math.max(0,now-start)).append(" cycle=").append(cycle).append("/").append(planned).append(between?" waiting":"")
+        StringBuilder r=new StringBuilder("MotoDash BLE V0.7 | standard BLE only | "+(running?"running":"stopped"))
+            .append("\nconditionSelfReported=").append(condition).append(" elapsedMs=").append(start==0?0:Math.max(0,now-start)).append(" cycle=").append(cycle).append("/").append(planned).append(running&&between?" waiting":"").append(" plan=").append(plan.label()).append(" wallStartMs=").append(wallStart).append(" ageAtStartApproxMs=").append(ageAtStart)
             .append("\n");
         for(String summary:summaries)r.append(summary).append('\n');
         if(running&&!between)r.append("current cycle ").append(cycle).append(" ").append(stats.report()).append(" fieldCandidates=").append(stats.fieldReport()).append('\n');
-        return r.append(events).toString();
+        return r.append(events).append("\n5s bins (relative to run start; unverified fields):\n").append(timeBins).toString();
     }
     private void render(){output.setText(report());}
     private void event(String s){events.append("+").append(SystemClock.elapsedRealtime()-start).append("ms ").append(s).append('\n');render();}
-    private void begin(boolean advanced,int count){
+    private void begin(boolean advanced){
         if(running||!allowed()||adapter==null||!adapter.isEnabled()||spinner.getSelectedItemPosition()<0)return;
         if(scenario.getSelectedItemPosition()==0){Toast.makeText(this,"请先选择实际测试条件",Toast.LENGTH_SHORT).show();return;}
         selected=devices.get(spinner.getSelectedItemPosition());
         if(selected.getBondState()!=BluetoothDevice.BOND_BONDED){output.setText("设备未配对，请先使用官方授权流程。");return;}
         condition=(String)scenario.getSelectedItem();
-        running=true;plus=advanced;planned=count;cycle=0;between=false;summaries.clear();events.setLength(0);start=SystemClock.elapsedRealtime();generation++;
+        plan=SessionPlan.at(planPicker.getSelectedItemPosition());
+        ageAtStart=-1;
+        String age=ageInput.getText().toString().trim();
+        if(!age.isEmpty()){
+            try{long sec=Long.parseLong(age);if(sec<0||sec>86400)throw new NumberFormatException();ageAtStart=sec*1000;}
+            catch(NumberFormatException e){Toast.makeText(this,"请输入0—86400秒或留空",Toast.LENGTH_SHORT).show();return;}
+        }
+        running=true;plus=advanced;planned=plan.rounds();cycle=0;between=false;summaries.clear();events.setLength(0);timeBins.setLength(0);
+        lastClose=-1;start=SystemClock.elapsedRealtime();wallStart=System.currentTimeMillis();generation++;
         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         controls();event("profile="+(plus?"B":"A")+" planned="+planned+" bond=BONDED");
         int run=generation;h.postDelayed(()->{if(running&&generation==run)finishRun("overall safety limit");},300000);
@@ -91,24 +104,31 @@ public final class ProbeActivity extends Activity {
     }
     private void nextCycle(){
         if(!running)return;
-        between=false;cycle++;stats=new ProbeStats();cycleStart=SystemClock.elapsedRealtime();observeStart=-1;
-        event("cycle "+cycle+" start");connect();
+        between=false;cycle++;stats=new ProbeStats();timeline=new Timeline();cycleStart=SystemClock.elapsedRealtime();observeStart=-1;
+        event("cycle "+cycle+" start actualClientGapMs="+(lastClose<0?-1:cycleStart-lastClose)+" systemGattBefore="+systemGatt());connect();
     }
     private void observe(String label){
         phase=6;observeStart=SystemClock.elapsedRealtime();event(label);
         BluetoothGatt g=link;int run=generation;
-        h.postDelayed(()->{if(running&&generation==run&&live(g)&&phase==6)completeCycle();},60000);
+        h.postDelayed(()->{if(running&&generation==run&&live(g)&&phase==6)completeCycle();},plan.observeMs());
     }
     private void archive(String reason){
         long now=SystemClock.elapsedRealtime();
+        timeBins.append("cycle=").append(cycle).append('\n').append(timeline.report(cycleStart-start,now-cycleStart));
         summaries.add("cycle="+cycle+" result="+reason+" observeMs="+(observeStart<0?0:now-observeStart)+" startMs="+(cycleStart-start)+" "+stats.report()+" fieldCandidates="+stats.fieldReport());
     }
     private void completeCycle(){
-        archive("60s complete");closeLink();phase=0;between=true;
+        archive("observation complete");closeLink();lastClose=SystemClock.elapsedRealtime();phase=0;between=true;
+        event("client closed; systemGattAfter="+systemGatt());
         if(cycle>=planned){finishRun("series complete");return;}
-        long pause=SessionPlan.pauseAfter(cycle);
+        if(stats.rx==0){finishRun("no initial notifications; paired comparison inconclusive");return;}
+        long pause=plan.pauseMs();
         event("cycle "+cycle+" closed; wait "+pause+"ms");
         int run=generation;h.postDelayed(()->{if(running&&generation==run&&between){if(allowed()&&adapter.isEnabled())nextCycle();else finishRun("Bluetooth unavailable during gap");}},pause);
+    }
+    private String systemGatt(){
+        try{return Integer.toString(getSystemService(BluetoothManager.class).getConnectionState(selected,BluetoothProfile.GATT));}
+        catch(RuntimeException e){return "unavailable";}
     }
     private void connect(){
         if(!running)return;
@@ -141,7 +161,7 @@ public final class ProbeActivity extends Activity {
     private void capture(BluetoothGatt g,BluetoothGattCharacteristic c,byte[] value){
         if(!NOTIFY.equals(c.getUuid())||!SERVICE.equals(c.getService().getUuid()))return;
         byte[] copy=value==null?null:value.clone();long when=SystemClock.elapsedRealtime();
-        h.post(()->{if(!live(g)||phase<3)return;stats.receive(copy,when-cycleStart);render();});
+        h.post(()->{if(!live(g)||phase<3)return;stats.receive(copy,when-cycleStart);timeline.receive(copy,when-cycleStart);render();});
     }
     @Override protected void onStop(){finishRun("screen left; link closed");super.onStop();}
     @Override protected void onDestroy(){h.removeCallbacksAndMessages(null);closeLink();super.onDestroy();}
