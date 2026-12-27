@@ -11,9 +11,11 @@ data class RideDisplay(val speed:Double?,val powerKw:Double?,val soc:Int?){
 }
 data class ChargeEstimate(val bmsMinutes:Int?,val constantCurrentMinutes:Int?,val missingAh:Double?)
 object ChargingEstimate{
-    fun compute(b:Battery?,speed:Double?):ChargeEstimate?{
+    fun compute(b:Battery?,speed:Double?,selected:BatteryDisplay?=null):ChargeEstimate?{
         if(b==null||b.current>=-1.0||b.power>=-100||(speed!=null&&speed>=2.0))return null
-        val left=if(b.capacity>0&&b.remaining in 0.0..b.capacity)(b.capacity-b.remaining) else null
+        val capacity=if(selected!=null)selected.capacity else b.capacity
+        val remaining=if(selected!=null)selected.remaining else b.remaining
+        val left=if(capacity!=null&&remaining!=null&&capacity>0&&remaining in 0.0..capacity)capacity-remaining else null
         val estimate=left?.let{ceil(it/-b.current*60).takeIf{n->n.isFinite()&&n in 0.0..1440.0}?.toInt()}
         return ChargeEstimate(b.counters.chargeRemainingMinutes?.takeIf{it in 1..1440},estimate,left)
     }

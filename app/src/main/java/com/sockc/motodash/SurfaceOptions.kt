@@ -12,9 +12,9 @@ enum class SurfaceMetric(val label:String){
     fun value(v:WebDashboardSnapshot):String{
         fun fmt(n:Double?,digits:Int,unit:String)=n?.takeIf{it.isFinite()}?.let{String.format(Locale.ROOT,"%."+digits+"f",it)+unit}?:"—"
         return when(this){
-            SOC->v.soc?.let{"$it%"}?:"—";RANGE->(if(v.rangeReference&&v.range!=null)"≈" else "")+fmt(v.range,0," km");DYNAMIC->(if(v.rangeReference&&v.dynamicRange!=null)"≈" else "")+fmt(v.dynamicRange,0," km")
+            SOC->v.soc?.let{(if(v.capacityEstimated)"≈"else "")+"$it%"}?:"—";RANGE->(if(v.rangeReference&&v.range!=null)"≈" else "")+fmt(v.range,0," km");DYNAMIC->(if(v.rangeReference&&v.dynamicRange!=null)"≈" else "")+fmt(v.dynamicRange,0," km")
             DELTA->v.delta?.let{"$it mV"}?:"—";VOLTAGE->fmt(v.voltage,2," V");CURRENT->fmt(v.current,1," A")
-            REMAIN->fmt(v.remaining,1," Ah");CAPACITY->fmt(v.capacity,1," Ah");TEMP->fmt(v.temp?.toDouble(),0," °C");MOS->fmt(v.mos?.toDouble(),0," °C")
+            REMAIN->(if(v.capacityEstimated&&v.remaining!=null)"≈"else "")+fmt(v.remaining,1," Ah");CAPACITY->(if(v.capacityEstimated&&v.capacity!=null)"≈"else "")+fmt(v.capacity,1," Ah");TEMP->fmt(v.temp?.toDouble(),0," °C");MOS->fmt(v.mos?.toDouble(),0," °C")
             DISTANCE->fmt(v.distance,2," km");HISTORY->fmt(v.consumption,0," Wh/km");RECENT->fmt(v.recentConsumption,0," Wh/km")
             ENERGY->fmt(v.energyKwh,2," kWh");PEAK->fmt(v.peakPower,2," kW");AVERAGE->fmt(v.averageConsumption,0," Wh/km")
             MIN->v.minCell?:"—";MAX->v.maxCell?:"—"

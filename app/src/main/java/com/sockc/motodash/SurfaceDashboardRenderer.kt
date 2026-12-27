@@ -116,7 +116,7 @@ class SurfaceDashboardRenderer{
                 }
                 return
             }
-            val state=when(v.state){"online"->"BMS 已连接";"protection"->"BMS 保护 · 停车核对";"warning"->"电池提醒 · 停车核对";else->v.rangeSnapshotAt?.let{"离线续航 · "+java.text.SimpleDateFormat("MM-dd HH:mm",Locale.ROOT).format(java.util.Date(it))}?:v.wakeStatus?:"等待 BMS"}
+            val state=when(v.state){"online"->v.batterySource;"protection"->"BMS 保护 · 停车核对";"warning"->"BMS "+(v.rawSoc?.let{"$it% · "}?:"")+"停车核对";else->v.rangeSnapshotAt?.let{"离线续航 · "+java.text.SimpleDateFormat("MM-dd HH:mm",Locale.ROOT).format(java.util.Date(it))}?:v.wakeStatus?:"等待 BMS"}
             val statusColor=if(v.state=="online")p.green else if(v.state=="protection") { if(day)rgb(174,24,32) else rgb(255,118,124) } else if(v.state=="warning")p.amber else p.muted
             // The top-right hint is redundant; important alerts remain in the reliable body.
             val statusInBand=!wide&&validTop!=null
@@ -128,7 +128,7 @@ class SurfaceDashboardRenderer{
             if(!wide)c.clipRect(r.left,r.top,r.right,r.bottom)
             if(sh>0)topFields(ProbeRect(base.left,base.top,base.right,headerB),options.topMetrics,SurfaceFieldGroup.TOP)
             // Wide warning text only when needed, inside the reliable lower region.
-            val alertH=if(wide&&v.state!="online")SurfaceProbeLayout.statusHeight(base.height,dpi) else 0
+            val alertH=if(wide&&(v.state!="online"||v.capacityEstimated))SurfaceProbeLayout.statusHeight(base.height,dpi) else 0
             val body=ProbeRect(base.left,headerB,base.right,base.bottom-alertH)
             if(alertH>0){
                 panel(x+margin,body.bottom.toFloat(),x+w-margin,base.bottom.toFloat())
@@ -200,7 +200,7 @@ class SurfaceDashboardRenderer{
                 val slots=checkNotNull(compact);val top=slots.capacityTop;val bottom=slots.bottom
                 panel(x+margin,top,x+leftWidth-margin,bottom)
                 hit(SurfaceFieldGroup.BOTTOM,0,x+margin,top,x+leftWidth-margin,bottom)
-                val capacity=if(v.remaining!=null&&v.capacity!=null)fmt(v.remaining,1)+" / "+fmt(v.capacity,1)+" Ah" else "—"
+                val capacity=if(v.remaining!=null&&v.capacity!=null)(if(v.capacityEstimated)"≈"else "")+fmt(v.remaining,1)+" / "+fmt(v.capacity,1)+" Ah" else "—"
                 text(if(options.bottomMetric==SurfaceMetric.REMAIN)"剩余容量  "+capacity else options.bottomMetric.label+"  "+options.bottomMetric.value(v),x+leftWidth/2,top+(bottom-top)*.48f,min(h*.048f,leftWidth*.052f),leftWidth-4*margin,p.ink,true)
                 val barL=x+2*margin;val barR=x+leftWidth-2*margin
                 val barTop=top+(bottom-top)*.65f;val barBottom=top+(bottom-top)*.82f
@@ -237,7 +237,7 @@ class SurfaceDashboardRenderer{
         val cw=core.width.toFloat();val ch=core.height.toFloat();val cx=core.left+cw/2
         val speedColor=if(v.speedEstimated)p.amber else p.green
         val powerColor=if(v.power?.let{it<0}==true)p.green else p.amber
-        val state=when(v.state){"protection"->"BMS 保护 · 停车核对";"warning"->"电池提醒 · 停车核对";"online"->"BMS 在线";else->"BMS 离线"}
+        val state=when(v.state){"protection"->"BMS 保护 · 停车核对";"warning"->"BMS "+(v.rawSoc?.let{"$it% · "}?:"")+"停车核对";"online"->v.batterySource;else->"离线 · "+v.batterySource}
         val stateColor=if(v.state=="online")p.green else if(v.state=="protection"||v.state=="warning")p.amber else p.muted
         panel(core.left+g,core.top+g,core.right-g,core.bottom-g,p.panel)
         text(state,cx,core.top+ch*.13f,min(ch*.11f,cw*.13f),cw*.94f,stateColor,true)

@@ -87,7 +87,11 @@ object DashboardWeb {
             root,root+"?theme=day",root+"?theme=night",root+"?layout=full",root+"?layout=compact"->reply(socket,"200 OK","text/html; charset=utf-8",page)
             root+"data"->{
                 val d=MonitorService.data.value
-                val sample=WebDashboardSnapshot.sample(d,SystemClock.elapsedRealtime(),SessionStore.state.value.rows,RidePreferences.read(context,d.pack))
+                val now=SystemClock.elapsedRealtime()
+                val raw=d.battery?.takeIf{d.active&&LiveHistory.fresh(now,d.batteryAt)}
+                val offline=if(raw==null)BatterySnapshotStore.read(context,d.pack)else null
+                val selected=BatteryEngineStore.display(context,d.pack,raw?:offline?.battery,raw?.let{System.currentTimeMillis()-(now-d.batteryAt).coerceAtLeast(0)}?:offline?.capturedAt,raw!=null)
+                val sample=WebDashboardSnapshot.sample(d,now,SessionStore.state.value.rows,RidePreferences.read(context,d.pack),offline=offline,selected=selected)
                 reply(socket,"200 OK","application/json; charset=utf-8",sample.json().toByteArray(Charsets.UTF_8))
             }
             else->reply(socket,"404 Not Found","text/plain",byteArrayOf())
@@ -100,3 +104,4 @@ object DashboardWeb {
         socket.getOutputStream().apply{write(headers.toByteArray(Charsets.US_ASCII));write(body);flush()}
     }
 }
+

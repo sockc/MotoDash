@@ -152,10 +152,10 @@ import java.util.Locale
     Text("车机仪表设置",fontWeight=FontWeight.Bold)
     Column(verticalArrangement=Arrangement.spacedBy(3.dp)){
         Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){
-            listOf(false,true).forEach{v->FilterChip(selected=curve==v,onClick={update(options.withTheme(wide,v))},label={Text(if(v)"动态曲线" else "数字指针")},modifier=Modifier.weight(1f))}
+            listOf(true,false).forEach{v->FilterChip(selected=wide==v,onClick={wide=v},label={Text(if(v)"全屏" else "分屏")},modifier=Modifier.weight(1f))}
         }
         Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){
-            listOf(true,false).forEach{v->FilterChip(selected=wide==v,onClick={wide=v},label={Text(if(v)"全屏" else "分屏")},modifier=Modifier.weight(1f))}
+            listOf(false,true).forEach{v->FilterChip(selected=curve==v,onClick={update(options.withTheme(wide,v))},label={Text(if(v)"动态曲线" else "数字指针")},modifier=Modifier.weight(1f))}
         }
         Row(verticalAlignment=Alignment.CenterVertically){
             Text("主题预览 · 模拟数据",fontSize=12.sp,modifier=Modifier.weight(1f))
@@ -244,15 +244,20 @@ import java.util.Locale
     val now=android.os.SystemClock.elapsedRealtime()
     val live=d.battery?.takeIf{d.active&&LiveHistory.fresh(now,d.batteryAt)&&d.pack==pack}
     val b=live?:offline?.battery
+    val engine by BatteryEngineStore.state.collectAsState()
+    val modeRevision by BatteryEngineStore.modeRevision.collectAsState()
+    LaunchedEffect(pack){BatteryEngineStore.load(c,pack)}
+    val display=remember(engine,modeRevision,b,pack,offline?.capturedAt,d.batteryAt){BatteryEngineStore.display(c,pack,b,if(live!=null)System.currentTimeMillis()-(now-d.batteryAt).coerceAtLeast(0)else offline?.capturedAt,live!=null)}
     val profile=remember(model,pack){RangeLearningStore.prediction(c,pack,System.currentTimeMillis())}
     fun fmt(n:Double?,digits:Int=0)=n?.let{String.format(Locale.ROOT,"%."+digits+"f",it)}?:"—"
-    fun range(consumption:Double?)=SessionStats.range(b?.remaining,consumption,prefs.nominalV,prefs.reserve)
+    fun range(consumption:Double?)=display.range(consumption,prefs)
     val historical=SessionStats.recentConsumption(SessionStats.combined(history.rows,d.session),pack)
     val overall=DynamicRange.overall(profile,historical)
     Text("动态续航预测",fontWeight=FontWeight.Bold)
-    if(live==null)Text(offline?.let{"离线估算 · 快照 "+java.text.SimpleDateFormat("MM-dd HH:mm",Locale.ROOT).format(java.util.Date(it.capturedAt))}?: "等待电池数据",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    Text(display.source+" · "+display.confidence.label,fontSize=11.sp)
+    if(live==null)Text(display.at?.let{"离线估算 · 快照 "+java.text.SimpleDateFormat("MM-dd HH:mm",Locale.ROOT).format(java.util.Date(it))}?: "等待电池数据",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-        listOf("综合剩余续航" to (fmt(range(overall.consumption))+" km"),"剩余可用能量" to (fmt(b?.remaining?.times(prefs.nominalV)?.times(1-prefs.reserve/100.0)?.div(1000),2)+" kWh")).forEach{(label,value)->
+        listOf("综合剩余续航" to (fmt(range(overall.consumption))+" km"),"剩余可用能量" to (fmt(display.usableWh(prefs)?.div(1000),2)+" kWh")).forEach{(label,value)->
             Card(Modifier.weight(1f)){Column(Modifier.padding(10.dp)){
                 Text(label,fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(value,fontSize=24.sp,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.primary)

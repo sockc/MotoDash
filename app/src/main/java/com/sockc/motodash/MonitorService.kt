@@ -280,7 +280,7 @@ class MonitorService:Service(){
         data.update{it.copy(session=null,tripLive=null,recording=false,reminders=emptySet(),rideEndReason=if(wasRide)reason else it.rideEndReason)}
     }
     private fun closeLink(allowRideResume:Boolean=false){
-        AdvancedStore.pause(this);batteryLog.reset()
+        AdvancedStore.pause(this);batteryLog.reset();BatteryEngineStore.pause(this)
         flushSnapshot();generation++;pendingAt=0L;waitingMtu=false;profile=null;route=null;notifyCharacteristic=null;infoPending=false;linkRx=0;linkWrites=0
         val resume=allowRideResume&&rideGate.admitted&&tracker.liveRide!=null&&address?.let{SessionStore.pack(it)}==packKey
         if(resume){
@@ -443,6 +443,7 @@ class MonitorService:Service(){
             val t=now()
             lastBattery=b;lastBatteryAt=t;retry=0;transportFailures=0;protocolFailures=0
             snapshotFrame=frame.copyOf();snapshotWall=System.currentTimeMillis()
+            BatteryEngineStore.sample(this,packKey,EngineSample.from(snapshotWall,t,b),RidePreferences.read(this,packKey).ratedAh)
             if(snapshotAt==0L||t-snapshotAt>=10000L){flushSnapshot();snapshotAt=t}
             data.update{it.copy(battery=b,batteryAt=t,status="BMS 已连接")}
         }

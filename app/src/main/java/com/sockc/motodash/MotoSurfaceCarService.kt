@@ -296,7 +296,10 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
                         offlineSnapshot=if(live)null else BatterySnapshotStore.read(carContext,pack)
                     }
                     val model=RangeLearningStore.prediction(carContext,pack,System.currentTimeMillis())
-                    telemetry.update(WebDashboardSnapshot.sample(d,now,SessionStore.state.value.rows,RidePreferences.read(carContext,pack),allowEstimate=true,profile=model,offline=offlineSnapshot.takeIf{!live},pack=pack),now)
+                    val raw=d.battery.takeIf{live}?:offlineSnapshot?.battery.takeIf{!live}
+                    val rawAt=if(live)System.currentTimeMillis()-(now-d.batteryAt).coerceAtLeast(0L)else offlineSnapshot?.capturedAt
+                    val selected=BatteryEngineStore.display(carContext,pack,raw,rawAt,live)
+                    telemetry.update(WebDashboardSnapshot.sample(d,now,SessionStore.state.value.rows,RidePreferences.read(carContext,pack),allowEstimate=true,profile=model,offline=offlineSnapshot.takeIf{!live},pack=pack,selected=selected),now)
                     options=SurfaceOptions.read(carContext)
                     val prefs=carContext.getSharedPreferences("motodash",Context.MODE_PRIVATE)
                     themeMode=prefs.getString("aa_surface_theme","auto")?:"auto"
