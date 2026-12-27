@@ -1,18 +1,11 @@
-# MotoDash BLE V0.5 — independent standard BLE probe
-Separate app ID com.sockc.motodash.bleprobe; does not replace MotoDash, use LSPosed, GPS, BMS, network or background services.
-Only user-selected bonded devices are supported. Android Nearby Devices permission required.
-A: LE connection → service discovery → known notification characteristic → standard CCCD notification subscription.
-B: same sequence, followed by standard requestMtu(512) and readPhy() (read only, not PHY control). Android 14+ may negotiate 517 instead. Actual callback values are reported.
-Only CCCD is written, never a vehicle characteristic; no authentication implementation or replay, no control commands.
-60-second session cap; only one reconnect on actual disconnection, not zero frames. Stops when app is no longer visible.
-No identifiers, credentials, or raw frames are copied to report. Device picker locally shows bonded devices.
-Speed samples above 25 km/h remain experimental. RX means notifications, not necessarily speed.
-## Test procedure
-Park safely with ignition in normal operating state. Disable the old diagnostic module during these tests and disconnect MotoDash's vehicle BLE connection to avoid competition. Keep BMS/ride data unchanged.
-1. Force-stop official NIU app, toggle phone Bluetooth off/on, open this app and refresh paired list. Select the previously authorized NIU FX. Check cold self-report box only if accurate.
-2. Run A for 60 seconds, copy report. Do not interpret absence of speed frames while stationary as proof of failure.
-3. Repeat cold reset, run B, copy report.
-4. Positive control: open official app normally, then force-stop it without toggling Bluetooth. Run A again and copy. Mark cold unchecked.
-5. For actual speed verification use a separate safe test with a helper operating the phone; no spinning wheels on an unstable stand.
-If NIU is not bonded, stop and use normal manufacturer-supported pairing; this probe does not initiate pairing or bypass authentication.
-No official independent-access mechanism has been established. A/B only tests standard BLE configuration, not authentication.
+# MotoDash BLE V0.6 – session persistence study
+Standalone debug test APK, application ID com.sockc.motodash.bleprobe (same as V0.5). No changes to production MotoDash. May require uninstalling V0.5 probe only if debug certificates differ. No network, root, LSPosed, GPS, BMS, background service or vehicle command writes. Only standard CCCD notification subscription; optional MTU/PHY observation retained. Requires already bonded vehicle.
+## Tests
+Select actual condition (self-reported). Park normally; do not operate phone while driving. Disconnect production vehicle BLE listener to reduce interference; official app should be stopped unless explicitly testing it in background.
+1. Open official NIU app, verify connection, force-stop it without toggling phone Bluetooth. Open probe, select official stopped, start continuous test. It runs three 60-second observation windows with GATT closed for 10s then 60s, maximum total 300s. Keep screen foreground; it stays awake only during run. Copy report after completion.
+2. With official still stopped, turn vehicle off/on through normal owner controls, then select corresponding scenario and test A once. Do not toggle phone Bluetooth. Copy.
+3. Optionally compare original cold-start A only if needed. No repeated cold test required for current FX.
+Each round reports separate RX, checksum-valid speed candidate, unknown frames, max candidate and speed gap, observation duration and chronological events. An interruption is marked, not concealed by auto retry. Android may maintain a shared physical BLE link; closing this GATT client does not prove RF disconnection. Zero packets with a stationary vehicle is inconclusive; if needed, gather movement data in a separate safe test with a helper.
+## Other fields
+Checksum-validated, allowlisted frame fields 0x38, 0x3A and 0x68: count, min/max selected unsigned byte. No power, brake, regeneration or RPM meaning assigned. No raw payload, unknown fields, identifiers or credentials exported.
+No independent manufacturer authorization API established; public manufacturer information confirms Bluetooth functionality but not a public independent BLE API. V0.4 logs showed early unknown-length notifications before known telemetry on both connections; this is temporal evidence only, not a decoded handshake.
