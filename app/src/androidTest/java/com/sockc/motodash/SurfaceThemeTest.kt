@@ -36,30 +36,49 @@ class SurfaceThemeTest {
             if(theme!=SurfaceView.POINTER){
                 assertFalse(r.hits.any{it.slot.group==SurfaceFieldGroup.BOTTOM})
                 if(!day&&scene==0){
-                    // Encode to a real file first. MediaStore test-only export persists if
-                    // the Android Gradle plugin cleans up test APKs after instrumentation.
-                    val context=InstrumentationRegistry.getInstrumentation().targetContext
-                    val name="${theme.name}-${if(wide)"wide" else "compact"}.png"
-                    val folder=java.io.File(context.filesDir,"theme-render-v181").apply{mkdirs()}
-                    val file=java.io.File(folder,name)
-                    file.outputStream().use{assertTrue(r.bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))}
-                    if(android.os.Build.VERSION.SDK_INT>=29){
-                        val values=android.content.ContentValues().apply{
-                            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME,name)
-                            put(android.provider.MediaStore.MediaColumns.MIME_TYPE,"image/png")
-                            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,"Download/MotoDashV181")
-                            put(android.provider.MediaStore.MediaColumns.IS_PENDING,1)
-                        }
-                        val resolver=context.contentResolver
-                        val uri=checkNotNull(resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,values))
-                        checkNotNull(resolver.openOutputStream(uri)).use{out->file.inputStream().use{it.copyTo(out)}}
-                        resolver.update(uri,android.content.ContentValues().apply{put(android.provider.MediaStore.MediaColumns.IS_PENDING,0)},null,null)
-                    }
+                    export(r.bitmap,"${theme.name}-${if(wide)"wide" else "compact"}.png")
 
                 }
             }
             r.bitmap.recycle()
         }
+    }
+    private fun export(bitmap:android.graphics.Bitmap,name:String){
+        // Encode to a real file first. MediaStore test-only export persists if
+        // the Android Gradle plugin cleans up test APKs after instrumentation.
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val folder=java.io.File(context.filesDir,"theme-render-v182").apply{mkdirs()}
+        val file=java.io.File(folder,name)
+        file.outputStream().use{assertTrue(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))}
+        if(android.os.Build.VERSION.SDK_INT>=29){
+            val values=android.content.ContentValues().apply{
+                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME,name)
+                put(android.provider.MediaStore.MediaColumns.MIME_TYPE,"image/png")
+                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,"Download/MotoDashV182")
+                put(android.provider.MediaStore.MediaColumns.IS_PENDING,1)
+            }
+            val resolver=context.contentResolver
+            val uri=checkNotNull(resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,values))
+            checkNotNull(resolver.openOutputStream(uri)).use{out->file.inputStream().use{it.copyTo(out)}}
+            resolver.update(uri,android.content.ContentValues().apply{put(android.provider.MediaStore.MediaColumns.IS_PENDING,0)},null,null)
+        }
+    }
+    @Test fun gtSplitDynamicScenesAndWallpaper(){
+        val options=SurfaceOptions().withTheme(SurfaceView.GT)
+        val wallpaper=android.graphics.Bitmap.createBitmap(640,410,android.graphics.Bitmap.Config.ARGB_8888)
+        wallpaper.eraseColor(android.graphics.Color.rgb(50,85,125))
+        try{
+            for(scene in 0..4)for(day in listOf(false,true)){
+                val result=SurfaceThemePreview.render(false,options,day,if(scene==0&&day)wallpaper else null,scene)
+                try{
+                    assertEquals(329,result.bitmap.width)
+                    assertEquals(4,result.hits.count{it.slot.group==SurfaceFieldGroup.STYLED_COMPACT})
+                    assertEquals(2,result.hits.count{it.slot.group==SurfaceFieldGroup.TOP})
+                    assertFalse(result.hits.any{it.slot.group==SurfaceFieldGroup.BOTTOM})
+                    export(result.bitmap,"GT-${if(day)"day" else "night"}-$scene.png")
+                }finally{result.bitmap.recycle()}
+            }
+        }finally{wallpaper.recycle()}
     }
     @Test fun legacyPreferencesMigrateAndEditorShowsOnlySelectedTheme(){
         val context=InstrumentationRegistry.getInstrumentation().targetContext

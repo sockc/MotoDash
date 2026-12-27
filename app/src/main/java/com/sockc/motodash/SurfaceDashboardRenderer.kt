@@ -395,6 +395,62 @@ class SurfaceDashboardRenderer{
             text(if(speed)fmt(v.speed)else fmt(v.power,2),cx,maxOf(cy+rad*.15f,safeTop+rad*.58f),rad*(if(speed).70f else .51f),rad*1.56f,if(speed)speedColor else powerColor,true,true)
             text(if(speed){if(v.speedEstimated)"km/h · 预估" else "km/h"}else if(v.power?.let{it<0}==true)"kW · 充入" else "kW",cx,maxOf(cy+rad*.42f,safeTop+rad*.82f),rad*.18f,rad*1.70f,p.muted)
         }
+        // GT compact: asymmetric dual dials, readable within the host's real safe bounds.
+        // Reuse SurfaceTelemetry's interpolated arcs but always print the unfiltered snapshot.
+        fun gtCompactDial(cx:Float,cy:Float,rad:Float,speed:Boolean){
+            if(rad<5f)return
+            val indicator=if(speed)GtCompactDial.speed(v.speed,frame.speedArc,o.speedLimit,o.dynamicColors,v.speedEstimated,day)
+                else GtCompactDial.power(v.power,frame.powerArc,o.powerLimit,o.dynamicColors,day)
+            val oval=RectF(cx-rad,cy-rad,cx+rad,cy+rad)
+            val outer=RectF(cx-rad*1.10f,cy-rad*1.10f,cx+rad*1.10f,cy+rad*1.10f)
+            val accent=indicator.color
+            paint.shader=null;paint.style=Paint.Style.STROKE;paint.strokeCap=Paint.Cap.ROUND
+            paint.color=track;paint.strokeWidth=rad*.115f
+            c.drawArc(oval,GtCompactDial.START,GtCompactDial.SWEEP,false,paint)
+            if(!speed){
+                paint.color=green;paint.alpha=if(indicator.available)75 else 28
+                paint.strokeWidth=rad*.035f
+                c.drawArc(oval,GtCompactDial.START,GtCompactDial.REGEN_SWEEP,false,paint);paint.alpha=255
+            }
+            paint.color=if(indicator.available)accent else track;paint.alpha=if(day)150 else 110
+            paint.strokeWidth=maxOf(1f,rad*.018f);c.drawArc(outer,GtCompactDial.START,GtCompactDial.SWEEP,false,paint);paint.alpha=255
+            if(indicator.available&&abs(indicator.sweep)>.01f){
+                if(!day){
+                    paint.color=accent;paint.alpha=26;paint.strokeWidth=rad*.24f
+                    c.drawArc(oval,indicator.start,indicator.sweep,false,paint)
+                    paint.alpha=65;paint.strokeWidth=rad*.16f
+                    c.drawArc(oval,indicator.start,indicator.sweep,false,paint);paint.alpha=255
+                }
+                paint.strokeWidth=rad*.105f;paint.color=accent
+                c.drawArc(oval,indicator.start,indicator.sweep,false,paint)
+                val a=Math.toRadians((indicator.start+indicator.sweep).toDouble())
+                paint.style=Paint.Style.FILL;paint.color=if(day)accent else Color.WHITE
+                c.drawCircle(cx+cos(a).toFloat()*rad,cy+sin(a).toFloat()*rad,rad*.026f,paint)
+            }
+            // Short ticks, long major ticks. Power has an explicit asymmetric zero.
+            val tickAngles=if(speed)(0..12).map{GtCompactDial.START+it*20f}
+                else (0..3).map{GtCompactDial.START+it*25f}+(1..8).map{GtCompactDial.ZERO_POWER+it*(165f/8f)}
+            tickAngles.forEachIndexed{i,angle->
+                val active=indicator.available&&angle>=minOf(indicator.start,indicator.start+indicator.sweep)&&angle<=maxOf(indicator.start,indicator.start+indicator.sweep)
+                val a=Math.toRadians(angle.toDouble());val major=if(speed)i%3==0 else i==0||i==3||i==tickAngles.lastIndex
+                val inner=rad*(if(major).76f else .83f)
+                line(cx+cos(a).toFloat()*inner,cy+sin(a).toFloat()*inner,cx+cos(a).toFloat()*rad*.90f,cy+sin(a).toFloat()*rad*.90f,if(active)accent else p.muted,if(major)1.3f else .8f)
+            }
+            fun scaleLabel(angle:Float,label:String){
+                val a=Math.toRadians(angle.toDouble())
+                text(label,cx+cos(a).toFloat()*rad*.78f,cy+sin(a).toFloat()*rad*.78f+rad*.045f,rad*.145f,rad*.48f,p.muted)
+            }
+            if(speed){
+                scaleLabel(150f,"0");scaleLabel(270f,(o.speedLimit/2).toString());scaleLabel(390f,o.speedLimit.toString())
+            }else{
+                scaleLabel(150f,"-"+o.powerLimit);scaleLabel(225f,"0");scaleLabel(390f,o.powerLimit.toString())
+            }
+            val value=if(speed)fmt(v.speed)else fmt(v.power,2)
+            val numberColor=if(!indicator.available)p.muted else if(speed){if(v.speedEstimated)amber else p.ink}else accent
+            text(value,cx,cy+rad*.12f,rad*(if(speed).91f else .64f),rad*1.50f,numberColor,true,true)
+            text(if(speed){if(v.speedEstimated)"km/h · 预估" else "km/h"}else if(v.power?.let{it<0}==true)"kW · 充入" else "kW",
+                cx,cy+rad*.39f,rad*.18f,rad*1.26f,p.muted)
+        }
         fun chart(l:Float,t:Float,rr:Float,b:Float,axes:Boolean){
             val ww=rr-l;val hh=b-t
             if(ww<12||hh<12)return
@@ -505,11 +561,17 @@ class SurfaceDashboardRenderer{
             val left=x+g;val right=x+w-g
             when(o.theme){
                 SurfaceView.GT->{
-                    cut(left,artT,right,mainB,purple,bottomOnly=true)
-                    number(x+w*.25f,artT,mainB-contentH*.15f,w*.45f,true,true)
-                    number(x+w*.75f,artT,mainB-contentH*.15f,w*.45f,false,true)
-                    line(x+w*.5f,artT+mh*.16f,x+w*.5f,mainB-contentH*.25f,track)
-                    historyBars(x+w*.08f,mainB-contentH*.19f,x+w*.92f,mainB-g,true)
+                    val speedRadius=min(w*.222f,mh*.51f)
+                    val powerRadius=min(w*.187f,mh*.43f)
+                    val centerY=min(mainB-speedRadius*.58f,artT+mh*.55f)
+                    gtCompactDial(x+w*.263f,centerY,speedRadius,true)
+                    gtCompactDial(x+w*.758f,centerY,powerRadius,false)
+                    val trimY=mainB-g*.38f
+                    val trim=android.graphics.Path().apply{
+                        moveTo(x+w*.06f,trimY-g*.65f);lineTo(x+w*.16f,trimY)
+                        lineTo(x+w*.84f,trimY);lineTo(x+w*.94f,trimY-g*.65f)
+                    }
+                    trace(trim,purple,1.2f,false)
                 }
                 SurfaceView.CYBER->{
                     cut(left,artT,right,mainB,purple)

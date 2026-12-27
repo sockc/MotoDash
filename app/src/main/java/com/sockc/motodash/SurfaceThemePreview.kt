@@ -25,6 +25,7 @@ object SurfaceThemePreview {
             1->base.copy(speed=78.0,power=options.powerLimit*.85,current=options.powerLimit*.85*1000/78.4)
             2->base.copy(soc=9,rawSoc=9,remaining=12.1,range=18.0,dynamicRange=18.0,energyKwh=.78,state="warning")
             3->base.copy(power=-1.28,current=-16.3)
+            4->base.copy(speed=null,power=null,current=null,voltage=null,soc=null,rawSoc=null,range=null,dynamicRange=null,delta=null,temp=null,state="waiting")
             else->base
         }
         val hits=mutableListOf<SurfaceFieldHit>()
