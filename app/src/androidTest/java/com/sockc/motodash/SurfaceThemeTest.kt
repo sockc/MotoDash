@@ -17,9 +17,10 @@ import org.junit.Test
 class SurfaceThemeTest {
     @get:Rule val compose=createComposeRule()
     @Test fun previewUsesRealRendererAndFieldHitTargets(){
-        for(wide in listOf(false,true))for(curve in listOf(false,true))for(day in listOf(false,true)){
-            val options=SurfaceOptions().withTheme(wide,curve)
-            val r=SurfaceThemePreview.render(wide,options,day,null)
+        for(wide in listOf(false,true))for(theme in SurfaceView.choices(SurfacePage.DASH))for(day in listOf(false,true))for(scene in 0..3){
+            val curve=theme==SurfaceView.CURVE
+            val options=SurfaceOptions().withTheme(theme)
+            val r=SurfaceThemePreview.render(wide,options,day,null,scene)
             assertEquals(if(wide)618 else 329,r.bitmap.width)
             assertTrue(r.bitmap.height>=if(wide)237 else 301)
             assertTrue(r.hits.isNotEmpty())
@@ -37,7 +38,7 @@ class SurfaceThemeTest {
         val p=context.getSharedPreferences("motodash",Context.MODE_PRIVATE)
         val old=SurfaceOptions.read(context)
         try{
-            p.edit().putString("aa_compact_metrics","SOC,TEMP,DELTA").remove("aa_wide_primary_metrics")
+            p.edit().remove("aa_dashboard_theme").putString("aa_compact_metrics","SOC,TEMP,DELTA").remove("aa_wide_primary_metrics")
                 .remove("aa_curve_top_fields").putBoolean("aa_curve_compact",false).putBoolean("aa_curve_wide",true).commit()
             val migrated=SurfaceOptions.read(context)
             assertEquals(migrated.compact,migrated.widePrimary)
@@ -48,7 +49,7 @@ class SurfaceThemeTest {
             compose.setContent{MaterialTheme{Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())){Rc4SurfaceSettings()}}}
             compose.onNodeWithText("数字指针").performClick()
             compose.onNodeWithText("曲线参数").assertDoesNotExist()
-            compose.onNodeWithText("动态曲线").performClick()
+            compose.onNodeWithText("Telemetry 遥测").performClick()
             compose.onNodeWithText("曲线参数").assertExists()
             compose.onNodeWithText("全屏").performClick()
             compose.onNodeWithText("曲线参数").assertExists()
@@ -65,7 +66,7 @@ class SurfaceThemeTest {
         val p=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
         val old=SurfaceOptions.read(c)
         val before=p.getString("aa_views_RANGE",null);val current=p.getString("aa_view_RANGE",null)
-        val dashBefore=p.getString("aa_views_DASH",null)
+        val dashBefore=p.getString("aa_views_DASH_v18",null)
         try{
             SurfaceViewOptions.save(c,SurfacePage.RANGE,listOf(SurfaceView.RANGE_HISTORY,SurfaceView.RANGE_SPEED))
             p.edit().remove("aa_view_RANGE").commit()
@@ -80,9 +81,21 @@ class SurfaceThemeTest {
             assertTrue(SurfaceOptions.read(c).isCurve(false))
             assertTrue(SurfaceViewOptions.advance(c,SurfacePage.DASH))
             assertFalse(SurfaceOptions.read(c).isCurve(false))
+            assertEquals(SurfaceView.GT,SurfaceOptions.read(c).theme)
+            val gt=SurfaceOptions.read(c)
+            gt.copy(compact=listOf(SurfaceMetric.SOC,SurfaceMetric.TEMP,SurfaceMetric.DELTA)).save(c)
+            SurfaceViewOptions.selectTheme(c,SurfaceView.RACE)
+            val race=SurfaceOptions.read(c)
+            race.copy(compact=listOf(SurfaceMetric.VOLTAGE,SurfaceMetric.CURRENT,SurfaceMetric.RANGE)).save(c)
+            SurfaceViewOptions.selectTheme(c,SurfaceView.GT)
+            assertEquals(listOf(SurfaceMetric.SOC,SurfaceMetric.TEMP,SurfaceMetric.DELTA),SurfaceOptions.read(c).compact)
+            SurfaceViewOptions.selectTheme(c,SurfaceView.RACE)
+            assertEquals(listOf(SurfaceMetric.VOLTAGE,SurfaceMetric.CURRENT,SurfaceMetric.RANGE),SurfaceOptions.read(c).compact)
+            gt.save(c);race.save(c)
+
         }finally{
             old.save(c)
-            p.edit().putString("aa_views_RANGE",before).putString("aa_view_RANGE",current).putString("aa_views_DASH",dashBefore).commit()
+            p.edit().putString("aa_views_RANGE",before).putString("aa_view_RANGE",current).putString("aa_views_DASH_v18",dashBefore).commit()
         }
     }
     @Test fun allDetailViewsRenderAtCalibratedSurface(){

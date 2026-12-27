@@ -114,6 +114,21 @@ class SurfaceDashboardRenderer{
                 }
                 c.restore()
             }
+            if(options.theme in listOf(SurfaceView.GT,SurfaceView.CYBER,SurfaceView.RACE,SurfaceView.MINIMAL)){
+                val safe=base.intersect(criticalBounds)
+                if(safe.usable){
+                    if(!wide&&validTop!=null)topFields(validTop,options.topMetrics,SurfaceFieldGroup.TOP)
+                    val content=if(!wide&&validTop==null){
+                        val height=SurfaceProbeLayout.statusHeight(safe.height,dpi)
+                        val band=ProbeRect(safe.left,safe.top,safe.right,safe.top+height)
+                        topFields(band,options.topMetrics,SurfaceFieldGroup.TOP)
+                        safe.copy(top=band.bottom)
+                    }else safe
+                    c.clipRect(content.left,content.top,content.right,content.bottom)
+                    drawStyled(c,content,wide,frame,p,options,history,now,fieldHit,wallpaper!=null)
+                }
+                return
+            }
             if(options.isCurve(wide)){
                 val safe=base.intersect(criticalBounds)
                 if(safe.usable){
@@ -243,13 +258,186 @@ class SurfaceDashboardRenderer{
         }finally{c.restore()}
     }
 
+    /** Four original themes, with separate wide and compact geometry. No generated image
+     * is used as a gauge. All numbers, segments and bars reflect the supplied frame. */
+    private fun drawStyled(c:Canvas,r:ProbeRect,wide:Boolean,frame:SurfaceFrame,p:Palette,o:SurfaceOptions,
+        history:List<LiveDetailPoint>,now:Long,fieldHit:((SurfaceFieldHit)->Unit)?,wallpaper:Boolean){
+        val v=frame.snapshot
+        val w=r.width.toFloat();val h=r.height.toFloat()
+        if(w<30||h<30)return
+        val x=r.left.toFloat();val y=r.top.toFloat()
+        val g=min(w,h)*.022f
+        val day=p==light
+        val purple=if(day)rgb(115,24,167)else rgb(194,67,255)
+        val cyan=if(day)rgb(0,115,155)else rgb(0,220,246)
+        val pink=if(day)rgb(155,20,115)else rgb(249,36,207)
+        val red=if(day)rgb(174,24,32)else rgb(255,66,55)
+        val accent=when(o.theme){SurfaceView.GT->purple;SurfaceView.CYBER->cyan;SurfaceView.RACE->red;else->p.green}
+        val speedColor=MetricColorEngine.speedArgb(v.speed,v.speedEstimated,o.dynamicColors,day)
+        val powerColor=tone(MetricColorEngine.power(v.power,o.powerLimit.toDouble(),o.dynamicColors),p)
+        val socColor=metricColor(SurfaceMetric.SOC,v,o,p)
+        fun text(t:String,cx:Float,b:Float,size:Float,maxW:Float,color:Int,bold:Boolean=false,italic:Boolean=false){
+            paint.style=Paint.Style.FILL;paint.shader=null;paint.color=color;paint.alpha=255
+            paint.typeface=if(italic)Typeface.create("sans-serif-condensed",Typeface.BOLD_ITALIC)else if(bold)medium else regular
+            paint.textSize=size.coerceAtLeast(1f);paint.textAlign=Paint.Align.CENTER
+            val tw=paint.measureText(t)
+            if(tw>maxW&&tw>0)paint.textSize*=maxW.coerceAtLeast(1f)/tw
+            c.drawText(t,cx,b,paint)
+        }
+        fun line(l:Float,t:Float,rr:Float,b:Float,color:Int,thick:Float=1f){
+            paint.style=Paint.Style.STROKE;paint.shader=null;paint.color=color;paint.strokeWidth=thick;paint.strokeCap=Paint.Cap.BUTT;c.drawLine(l,t,rr,b,paint)
+        }
+        fun fill(l:Float,t:Float,rr:Float,b:Float,color:Int,alpha:Int=255){
+            if(rr<=l||b<=t)return
+            paint.style=Paint.Style.FILL;paint.shader=null;paint.color=color;paint.alpha=alpha
+            c.drawRoundRect(l,t,rr,b,min(b-t,5f),min(b-t,5f),paint);paint.alpha=255
+        }
+        fun cut(l:Float,t:Float,rr:Float,b:Float,color:Int){
+            val a=min((b-t)*.18f,(rr-l)*.12f)
+            val path=android.graphics.Path().apply{moveTo(l+a,t);lineTo(rr-a,t);lineTo(rr,t+a);lineTo(rr,b-a);lineTo(rr-a,b);lineTo(l+a,b);lineTo(l,b-a);lineTo(l,t+a);close()}
+            paint.style=Paint.Style.FILL;paint.color=p.panel;paint.alpha=if(wallpaper)o.opacity*255/100 else 255;c.drawPath(path,paint)
+            paint.alpha=255;paint.style=Paint.Style.STROKE;paint.strokeWidth=3.5f;paint.color=color;paint.alpha=if(day)35 else 65;c.drawPath(path,paint)
+            paint.alpha=255;paint.strokeWidth=1.4f;c.drawPath(path,paint)
+        }
+        fun battery(l:Float,t:Float,rr:Float,b:Float,segments:Boolean){
+            fill(l,t,rr,b,p.line)
+            val fraction=v.soc?.coerceIn(0,100)?.div(100f)?:0f
+            if(segments){
+                val n=10;val width=(rr-l)/n
+                for(i in 0 until n){val part=(fraction*n-i).coerceIn(0f,1f)
+                    fill(l+i*width+1,t+1,l+i*width+1+(width-2).coerceAtLeast(0f)*part,b-1,socColor)}
+            }else fill(l,t,l+(rr-l)*fraction,b,socColor)
+        }
+        fun field(m:SurfaceMetric,group:SurfaceFieldGroup,i:Int,l:Float,t:Float,rr:Float,b:Float){
+            val hh=b-t;val ww=rr-l
+            if(i>0)line(l,t+hh*.18f,l,b-hh*.16f,p.line)
+            fieldHit?.invoke(SurfaceFieldHit(SurfaceFieldSlot(group,i),ProbeRect(l.toInt(),t.toInt(),rr.toInt(),b.toInt())))
+            text(m.label,(l+rr)/2,t+hh*.34f,min(hh*.29f,ww*.14f),ww*.94f,p.muted)
+            text(m.value(v),(l+rr)/2,t+hh*.79f,min(hh*.43f,ww*.25f),ww*.94f,metricColor(m,v,o,p),true)
+        }
+        val state=when(v.state){
+            "protection"->"BMS 保护 · 停车核对"
+            "warning"->"BMS 提醒 · 停车核对"
+            "online"->v.batterySource
+            else->v.rangeSnapshotAt?.let{"离线快照 "+java.text.SimpleDateFormat("MM-dd HH:mm",Locale.ROOT).format(java.util.Date(it))}?:v.wakeStatus?:"等待 BMS"
+        }
+        val stateColor=when(v.state){"protection"->tone(MetricTone.RED,p);"warning"->p.amber;"online"->p.green;else->p.muted}
+        val statusH=h*.075f
+        val mainTop=y+g
+        val mainBottom=y+h*(if(wide).60f else .54f)
+        val mh=mainBottom-mainTop
+        val speedLabel=if(v.speedEstimated)"km/h · 预估" else "km/h"
+        val powerLabel=if(v.power?.let{it<0}==true)"kW · 充入" else "kW"
+        fun number(cx:Float,t:Float,hh:Float,ww:Float,speed:Boolean,italic:Boolean=false){
+            text(if(speed)fmt(v.speed)else fmt(v.power,2),cx,t+hh*.56f,min(hh*(if(speed).47f else .36f),ww*(if(speed).47f else .34f)),ww*.94f,if(speed)speedColor else powerColor,true,italic)
+            text(if(speed)speedLabel else powerLabel,cx,t+hh*.75f,min(hh*.14f,ww*.15f),ww*.90f,p.muted)
+        }
+        fun dial(cx:Float,cy:Float,rad:Float,speed:Boolean){
+            val arc=if(speed)frame.speedArc else frame.powerArc
+            val limit=if(speed)o.speedLimit.toDouble()else o.powerLimit.toDouble()
+            val oval=RectF(cx-rad,cy-rad,cx+rad,cy+rad)
+            paint.style=Paint.Style.STROKE;paint.strokeCap=Paint.Cap.BUTT;paint.strokeWidth=rad*.083f;paint.color=p.line
+            c.drawArc(oval,140f,260f,false,paint)
+            val start=if(speed)140f else 205f
+            val amount=(arc?.takeIf{it.isFinite()}?.let{abs(it)/limit}?:0.0).coerceIn(0.0,1.0).toFloat()
+            val clr=if(speed)purple else if((arc?:0.0)<0)p.green else pink
+            if(!speed){paint.color=p.green;paint.alpha=100;c.drawArc(oval,140f,65f,false,paint);paint.alpha=255}
+            paint.color=clr;paint.strokeWidth=rad*.15f;paint.alpha=if(day)34 else 60
+            c.drawArc(oval,start,if(speed)260f*amount else if((arc?:0.0)<0)-65f*amount else 195f*amount,false,paint)
+            paint.alpha=255;paint.strokeWidth=rad*.072f
+            c.drawArc(oval,start,if(speed)260f*amount else if((arc?:0.0)<0)-65f*amount else 195f*amount,false,paint)
+            for(i in 0..10){
+                val a=Math.toRadians(140.0+i*26)
+                val inner=rad*(if(i%2==0).81f else .88f)
+                line(cx+cos(a).toFloat()*inner,cy+sin(a).toFloat()*inner,cx+cos(a).toFloat()*rad*.94f,cy+sin(a).toFloat()*rad*.94f,p.muted)
+            }
+            text(if(speed)fmt(v.speed)else fmt(v.power,2),cx,cy+rad*.18f,rad*(if(speed).72f else .50f),rad*1.55f,if(speed)speedColor else powerColor,true,true)
+            text(if(speed)speedLabel else powerLabel,cx,cy+rad*.49f,rad*.22f,rad*1.65f,p.muted)
+            text(if(speed)"0 – ${o.speedLimit}" else "−${o.powerLimit} / +${o.powerLimit}",cx,cy+rad*.76f,rad*.17f,rad*1.65f,p.muted)
+        }
+        // Wide instrumentation layout: dual arches / angular wings / clean digits.
+        val l=x+g;val rr=x+w-g
+        if(o.theme==SurfaceView.GT&&wide){
+            val rad=min(w*.16f,mh*.53f)
+            dial(x+w*.24f,mainTop+mh*.54f,rad,true)
+            dial(x+w*.76f,mainTop+mh*.54f,rad,false)
+            val centerW=w*.16f
+            text("SOC",x+w*.5f,mainTop+mh*.21f,mh*.12f,centerW,p.muted)
+            text(SurfaceMetric.SOC.value(v),x+w*.5f,mainTop+mh*.49f,mh*.24f,centerW,socColor,true)
+            battery(x+w*.44f,mainTop+mh*.56f,x+w*.56f,mainTop+mh*.63f,true)
+            text(SurfaceMetric.RANGE.value(v),x+w*.5f,mainTop+mh*.85f,mh*.17f,centerW,metricColor(SurfaceMetric.RANGE,v,o,p),true)
+        }else{
+            if(o.theme==SurfaceView.CYBER||o.theme==SurfaceView.RACE||o.theme==SurfaceView.GT)cut(l,mainTop,rr,mainBottom,accent)
+            else fill(l,mainTop,rr,mainBottom,p.panel,if(wallpaper)o.opacity*255/100 else 255)
+            val central=wide&&o.theme!=SurfaceView.MINIMAL
+            val sX=x+w*(if(central).40f else .26f);val pX=x+w*(if(central).66f else .70f)
+            val numberWidth=w*(if(central).30f else .43f)
+            val numH=mh*(if(o.theme==SurfaceView.CYBER||o.theme==SurfaceView.RACE||o.theme==SurfaceView.GT).76f else .81f)
+            number(sX,mainTop+g*.4f,numH,numberWidth,true,o.theme==SurfaceView.RACE||o.theme==SurfaceView.CYBER)
+            number(pX,mainTop+g*.4f,numH,numberWidth,false,o.theme==SurfaceView.RACE)
+            line((sX+pX)/2,mainTop+mh*.12f,(sX+pX)/2,mainTop+mh*.49f,p.line)
+            if(central){
+                text("SOC",x+w*.12f,mainTop+mh*.25f,mh*.13f,w*.18f,p.muted)
+                text(SurfaceMetric.SOC.value(v),x+w*.12f,mainTop+mh*.51f,mh*.23f,w*.18f,socColor,true)
+                text("续航",x+w*.88f,mainTop+mh*.25f,mh*.13f,w*.18f,p.muted)
+                text(SurfaceMetric.RANGE.value(v),x+w*.88f,mainTop+mh*.51f,mh*.20f,w*.19f,metricColor(SurfaceMetric.RANGE,v,o,p),true)
+                battery(x+w*.05f,mainTop+mh*.60f,x+w*.19f,mainTop+mh*.69f,true)
+            }
+            val bl=x+w*(if(central).25f else .07f);val br=x+w*(if(central).75f else .93f)
+            val bt=mainTop+mh*.77f;val bb=mainTop+mh*.93f
+            when(o.theme){
+                SurfaceView.CYBER->{
+                    // Actual last 30 seconds; missing seconds are empty, not zero or synthesized.
+                    val points=SurfaceCurveModel.runs(history,LiveMetric.POWER,now,30).flatten()
+                    val step=(br-bl)/30
+                    line(bl,bb,br,bb,cyan)
+                    points.groupBy{((it.first-(now-30000L))/1000L).toInt().coerceIn(0,29)}.forEach{(i,samples)->
+                        val power=samples.last().second;val ratio=(abs(power)/o.powerLimit).coerceIn(0.0,1.0).toFloat()
+                        fill(bl+i*step,bb-(bb-bt)*ratio,bl+(i+1)*step-1,bb,if(power<0)p.green else if(i%2==0)cyan else pink)
+                    }
+                }
+                SurfaceView.RACE->{
+                    val frac=frame.speedArc?.takeIf{it.isFinite()}?.let{(it/o.speedLimit).coerceIn(0.0,1.0)}?:0.0
+                    val stride=(br-bl)/12
+                    for(i in 0 until 12){
+                        val a=bl+i*stride;val z=a+stride-2;val notch=stride*.27f
+                        val path=android.graphics.Path().apply{moveTo(a,bt);lineTo(z-notch,bt);lineTo(z,(bt+bb)/2);lineTo(z-notch,bb);lineTo(a,bb);lineTo(a+notch,(bt+bb)/2);close()}
+                        val color=when{ i<5->p.green;i<8->tone(MetricTone.YELLOW,p);i<10->p.amber;else->red }
+                        paint.style=Paint.Style.FILL;paint.color=if(frac*12>i)color else p.line;c.drawPath(path,paint)
+                    }
+                }
+                SurfaceView.GT->{
+                    val speed=frame.speedArc?.takeIf{it.isFinite()}?.let{(it/o.speedLimit).coerceIn(0.0,1.0).toFloat()}?:0f
+                    fill(bl,bt,br,bb,p.line);fill(bl,bt,bl+(br-bl)*speed,bb,purple)
+                }
+                else->battery(bl,bt,br,bb,false)
+            }
+        }
+        val primary=if(wide)o.widePrimary else o.compact
+        val primaryBottom=y+h*(if(wide).73f else .69f)
+        val primaryW=w/primary.size.coerceAtLeast(1)
+        primary.forEachIndexed{i,m->field(m,SurfaceFieldGroup.PRIMARY,i,x+i*primaryW,mainBottom,x+(i+1)*primaryW,primaryBottom)}
+        line(x+g,primaryBottom,x+w-g,primaryBottom,p.line)
+        val footerBottom=y+h-statusH
+        if(wide){
+            val rowH=(footerBottom-primaryBottom)/2
+            val step=w/4
+            o.wide.forEachIndexed{i,m->field(m,SurfaceFieldGroup.SIDE,i,x+(i%4)*step,primaryBottom+(i/4)*rowH,x+(i%4+1)*step,primaryBottom+(i/4+1)*rowH)}
+        }else{
+            field(o.bottomMetric,SurfaceFieldGroup.BOTTOM,0,x,primaryBottom,x+w,primaryBottom+(footerBottom-primaryBottom)*.65f)
+            battery(x+w*.12f,primaryBottom+(footerBottom-primaryBottom)*.73f,x+w*.88f,footerBottom-g,true)
+        }
+        text(state+" · "+(if(v.speedEstimated)"预估时速" else v.speedSource?.label?:"等待定位"),x+w/2,y+h-g*.55f,min(statusH*.72f,w*.034f),w*.96f,stateColor,true)
+    }
+
     private fun drawCurve(c:Canvas,r:ProbeRect,v:WebDashboardSnapshot,p:Palette,o:SurfaceOptions,history:List<LiveDetailPoint>,now:Long,
         text:(String,Float,Float,Float,Float,Int,Boolean)->Unit,panel:(Float,Float,Float,Float,Int)->Unit,wide:Boolean,fieldHit:((SurfaceFieldHit)->Unit)?,chartTop:Int){
         val slots=SurfaceCurveModel.layout(r)
         val a=slots.arrangement
         val g=min(r.width*.015f,r.height*.015f).coerceAtLeast(1f)
         val side=a==CurveArrangement.WIDE||a==CurveArrangement.COMPACT_SIDE
-        val core=slots.core
+        val core=if(wide&&a==CurveArrangement.WIDE)slots.core.copy(right=r.left+(r.width*.20f).toInt())else slots.core
+        val telemetryWide=wide&&a==CurveArrangement.WIDE
         val cw=core.width.toFloat();val ch=core.height.toFloat();val cx=core.left+cw/2
         val speedColor=MetricColorEngine.speedArgb(v.speed,v.speedEstimated,o.dynamicColors,p==light)
         val powerColor=tone(MetricColorEngine.power(v.power,o.powerLimit.toDouble(),o.dynamicColors),p)
@@ -257,7 +445,22 @@ class SurfaceDashboardRenderer{
         val stateColor=if(v.state=="online")p.green else if(v.state=="protection"||v.state=="warning")p.amber else p.muted
         panel(core.left+g,core.top+g,core.right-g,core.bottom-g,p.panel)
         text(state,cx,core.top+ch*.13f,min(ch*.11f,cw*.13f),cw*.94f,stateColor,true)
-        if(side){
+        if(telemetryWide){
+            val right=r.right-r.width*.20f
+            val mid=(right+r.right)/2
+            val rw=r.right-right
+            panel(right+g,core.top+g,r.right-g,core.bottom-g,p.panel)
+            text(fmt(v.speed),cx,core.top+ch*.37f,min(ch*.30f,cw*.50f),cw*.92f,speedColor,true)
+            text(if(v.speedEstimated)"km/h · 预估" else "km/h",cx,core.top+ch*.49f,min(ch*.085f,cw*.14f),cw*.92f,p.muted,false)
+            text("SOC "+SurfaceMetric.SOC.value(v),cx,core.top+ch*.70f,min(ch*.14f,cw*.19f),cw*.92f,metricColor(SurfaceMetric.SOC,v,o,p),true)
+            val barL=core.left+cw*.13f;val barR=core.right-cw*.13f
+            panel(barL,core.top+ch*.77f,barR,core.top+ch*.84f,p.line)
+            v.soc?.coerceIn(0,100)?.takeIf{it>0}?.let{panel(barL,core.top+ch*.77f,barL+(barR-barL)*it/100f,core.top+ch*.84f,metricColor(SurfaceMetric.SOC,v,o,p))}
+            text(fmt(v.power,2),mid,core.top+ch*.37f,min(ch*.25f,rw*.34f),rw*.92f,powerColor,true)
+            text(if(v.power?.let{it<0}==true)"kW · 充入" else "kW",mid,core.top+ch*.49f,min(ch*.085f,rw*.14f),rw*.92f,p.muted,false)
+            text("续航",mid,core.top+ch*.67f,min(ch*.10f,rw*.15f),rw*.92f,p.muted,false)
+            text(SurfaceMetric.RANGE.value(v),mid,core.top+ch*.85f,min(ch*.16f,rw*.22f),rw*.92f,metricColor(SurfaceMetric.RANGE,v,o,p),true)
+        }else if(side){
             text(fmt(v.speed),cx,core.top+ch*.37f,min(ch*.27f,cw*.48f),cw*.92f,speedColor,true)
             text(if(v.speedEstimated)"km/h · 预估" else "km/h",cx,core.top+ch*.48f,min(ch*.075f,cw*.13f),cw*.92f,p.muted,false)
             text(fmt(v.power,2),cx,core.top+ch*.70f,min(ch*.21f,cw*.34f),cw*.92f,powerColor,true)
@@ -279,7 +482,7 @@ class SurfaceDashboardRenderer{
             text(state,cx,chartTop+bandH*.40f,min(bandH*.30f,cw*.12f),cw*.93f,stateColor,true)
             text(if(v.speedEstimated)"预估时速" else v.speedSource?.label?:"等待定位",cx,chartTop+bandH*.77f,min(bandH*.25f,cw*.10f),cw*.93f,p.muted,false)
         }
-        val q=if(wide&&side)slots.chart.copy(top=minOf(chartTop,slots.chart.top))else slots.chart
+        val q=if(telemetryWide)ProbeRect(core.right,slots.chart.top,r.right-(r.width*.20f).toInt(),slots.chart.bottom) else if(wide&&side)slots.chart.copy(top=minOf(chartTop,slots.chart.top))else slots.chart
         val w=q.width.toFloat();val h=q.height.toFloat()
         if(w>12&&h>12){
             val metrics=listOfNotNull(o.curvePrimary,o.curveSecondary?.takeUnless{it==o.curvePrimary})

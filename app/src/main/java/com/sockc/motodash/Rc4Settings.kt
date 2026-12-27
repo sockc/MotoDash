@@ -102,9 +102,8 @@ import java.util.Locale
     fun update(next:SurfaceOptions){
         // A vehicle-side theme change must not be overwritten by a field edit.
         val fresh=SurfaceOptions.read(c)
-        val merged=next.copy(curveWide=if(next.curveWide!=options.curveWide)next.curveWide else fresh.curveWide,
-            curveCompact=if(next.curveWide!=options.curveWide)next.curveWide else fresh.curveWide)
-        options=merged;merged.save(c)
+        if(fresh.theme!=next.theme){options=fresh;return}
+        options=next;next.save(c)
     }
     var wide by remember{mutableStateOf(false)}
     val curve=options.isCurve(wide)
@@ -124,7 +123,7 @@ import java.util.Locale
             }
         }
     }
-    var edit by remember(wide,curve){mutableStateOf<SurfaceFieldSlot?>(null)}
+    var edit by remember(wide,options.theme){mutableStateOf<SurfaceFieldSlot?>(null)}
     var zoom by remember{mutableStateOf(false)}
     fun fields(group:SurfaceFieldGroup)=when(group){
         SurfaceFieldGroup.PRIMARY->if(wide)options.widePrimary else options.compact;SurfaceFieldGroup.SIDE->options.wide
@@ -154,8 +153,16 @@ import java.util.Locale
         Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){
             listOf(true,false).forEach{v->FilterChip(selected=wide==v,onClick={wide=v},label={Text(if(v)"全屏" else "分屏")},modifier=Modifier.weight(1f))}
         }
-        Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){
-            listOf(false,true).forEach{v->FilterChip(selected=curve==v,onClick={val target=if(v)SurfaceView.CURVE else SurfaceView.POINTER;val enabled=SurfaceViewOptions.enabled(c,SurfacePage.DASH);if(target !in enabled)SurfaceViewOptions.save(c,SurfacePage.DASH,enabled+target);update(options.withTheme(wide,v))},label={Text(if(v)"动态曲线" else "数字指针")},modifier=Modifier.weight(1f))}
+        SurfaceView.choices(SurfacePage.DASH).chunked(3).forEach{themes->
+            Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                themes.forEach{target->
+                    val preview=remember(wide,target,day){SurfaceThemePreview.render(wide,SurfaceOptions().withTheme(target),day,null)}
+                    Column(Modifier.weight(1f).clickable{SurfaceViewOptions.selectTheme(c,target);options=SurfaceOptions.read(c)}){
+                        SurfacePreviewImage(preview,Modifier.fillMaxWidth(),65.dp){SurfaceViewOptions.selectTheme(c,target);options=SurfaceOptions.read(c)}
+                        FilterChip(selected=options.theme==target,onClick={SurfaceViewOptions.selectTheme(c,target);options=SurfaceOptions.read(c)},label={Text(target.label,fontSize=10.sp)},modifier=Modifier.fillMaxWidth())
+                    }
+                }
+            }
         }
         Row(verticalAlignment=Alignment.CenterVertically){
             Text("全屏 / 分屏共享主题 · 模拟数据",fontSize=12.sp,modifier=Modifier.weight(1f))
@@ -231,7 +238,7 @@ import java.util.Locale
         if(message.isNotEmpty())Text(message,fontSize=11.sp)
         Row(verticalAlignment=Alignment.CenterVertically){Text("壁纸亮度",fontSize=12.sp);Slider(value=options.brightness.toFloat(),onValueChange={update(options.copy(brightness=it.toInt()))},valueRange=0f..40f,modifier=Modifier.weight(1f));Text("${options.brightness}%",fontSize=12.sp)}
         Row(verticalAlignment=Alignment.CenterVertically){Text("卡片不透明度",fontSize=12.sp);Slider(value=options.opacity.toFloat(),onValueChange={update(options.copy(opacity=it.toInt()))},valueRange=75f..100f,modifier=Modifier.weight(1f));Text("${options.opacity}%",fontSize=12.sp)}
-        UiHelp("全屏重复点击当前标签切换已启用视图；状态图标可作为备用入口。分屏由宿主展开，跟随全屏仪表主题。两种布局字段独立，曲线参数和量程共用。","车机仪表")
+        UiHelp("全屏重复点击当前标签切换已启用视图；状态图标可作为备用入口。分屏由宿主展开，跟随全屏仪表主题。各主题、全屏与分屏字段独立；曲线参数和量程共用。","车机仪表")
     }
 }
 @Composable private fun SurfaceViewEditor(c:Context){
