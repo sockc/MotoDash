@@ -119,7 +119,7 @@ class SurfaceThemeTest {
             p.edit().remove("aa_view_RANGE").commit()
             assertEquals(SurfaceView.RANGE_HISTORY,SurfaceViewOptions.current(c,SurfacePage.RANGE))
             assertTrue(SurfaceViewOptions.advance(c,SurfacePage.RANGE))
-            assertEquals(SurfaceView.RANGE_SPEED,SurfaceViewOptions.current(c,SurfacePage.RANGE))
+            assertEquals(SurfaceView.RANGE_SUMMARY,SurfaceViewOptions.current(c,SurfacePage.RANGE))
             assertTrue(SurfaceViewOptions.advance(c,SurfacePage.RANGE))
             SurfaceViewOptions.save(c,SurfacePage.RANGE,listOf(SurfaceView.RANGE_HISTORY))
             assertFalse(SurfaceViewOptions.advance(c,SurfacePage.RANGE))
@@ -147,12 +147,16 @@ class SurfaceThemeTest {
         }
     }
     @Test fun allDetailViewsRenderAtCalibratedSurface(){
-        val v=WebDashboardSnapshot(0.0,3000,0.0,3000,28,30.0,9,78.4,0.0,38.0,135.0,23,26,10.0,40.0,List(20){3900+it},"online",false)
+        val v=WebDashboardSnapshot(0.0,3000,0.0,3000,28,30.0,9,78.4,0.0,38.0,135.0,23,26,10.0,40.0,List(20){3900+it},"online",false, recentRange=25.0, ratedCapacity=135.0, averageCellV=3.91, chargeMos=1, dischargeMos=1,energyKwh=2.46,speedRanges=(20..80 step 10).map{it to (52.0-it/2)},referenceRanges=setOf(80),surfaceTrip=SurfaceTripSummary(false,12.3,1200.0,8.2,7.8,1.58,.65,.4,52.8,37.0,68.0,elapsedSeconds=1400.0,movingSeconds=1190.0,regenWh=28.0,regenRate=4.2))
         val r=ProbeRect(11,106,629,399);val safe=ProbeRect(11,162,629,399)
         val b=android.graphics.Bitmap.createBitmap(640,410,android.graphics.Bitmap.Config.ARGB_8888)
         try{
             for(day in listOf(false,true))for(view in SurfaceView.entries.filter{it.page!=SurfacePage.DASH}){
                 SurfaceDashboardRenderer().draw(android.graphics.Canvas(b),r,true,SurfaceFrame(v,0.0,0.0),day,page=view.page,pagesEnabled=true,nativeTabs=true,criticalBounds=safe,view=view)
+                if(view in listOf(SurfaceView.RANGE_SUMMARY,SurfaceView.TRIP_CURRENT,SurfaceView.BATTERY_LIVE)){
+                    val cropped=android.graphics.Bitmap.createBitmap(b,safe.left,safe.top,safe.width,safe.height)
+                    try{export(cropped,"detail-${view.page.name}-${if(day)"day" else "night"}.png")}finally{cropped.recycle()}
+                }
             }
         }finally{b.recycle()}
     }
