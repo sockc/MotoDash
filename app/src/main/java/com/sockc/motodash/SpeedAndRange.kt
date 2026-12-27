@@ -81,10 +81,10 @@ class RideGate{
 }
 data class EnergySample(val pack:String,val source:SpeedSource,val at:Long,val speed:Double,val power:Double)
 data class EnergySlice(val km:Double,val wh:Double)
-data class SpeedBin(val km:Double=0.0,val wh:Double=0.0,val wall:Long=0){
+data class SpeedBin(val km:Double=0.0,val wh:Double=0.0,val wall:Long=0,val observedKm:Double=0.0){
     fun decayed(now:Long):SpeedBin{
         val factor=0.5.pow(((now-wall).coerceAtLeast(0L)/86400000.0)/30.0)
-        return if(wall==0L)this else SpeedBin(km*factor,wh*factor,now)
+        return if(wall==0L)this else SpeedBin(km*factor,wh*factor,now,observedKm)
     }
     val referenceConsumption get()=if(km>=0.2&&wh>0)(wh/km).takeIf{it.isFinite()&&it in 5.0..300.0} else null
     val consumption get()=referenceConsumption.takeIf{km>=5.0}
@@ -95,8 +95,9 @@ data class RangeProfile(val bins:Map<Int,SpeedBin> = emptyMap(),val recent:List<
     val recentConsumption get()=recentReference.takeIf{recentKm>=9.999}
     fun bin(speed:Int,wall:Long)=bins[speed]?.decayed(wall)?:SpeedBin()
     fun add(slice:EnergySlice,stableBin:Int?,wall:Long):RangeProfile{
+        if(slice.km==0.0&&recent.isEmpty())return this
         val rows=recent.toMutableList()
-        if(rows.isNotEmpty()&&rows.last().km+slice.km<=0.1){
+        if(rows.isNotEmpty()&&(slice.km==0.0||rows.last().km+slice.km<=0.1)){
             val tail=rows.removeAt(rows.lastIndex);rows+=EnergySlice(tail.km+slice.km,tail.wh+slice.wh)
         }else rows+=slice
         var excess=rows.sumOf{it.km}-10.0
@@ -107,7 +108,7 @@ data class RangeProfile(val bins:Map<Int,SpeedBin> = emptyMap(),val recent:List<
         }
         val updated=if(stableBin!=null){
             val old=bin(stableBin,wall)
-            bins+(stableBin to SpeedBin(old.km+slice.km,old.wh+slice.wh,wall))
+            bins+(stableBin to SpeedBin(old.km+slice.km,old.wh+slice.wh,wall,old.observedKm+slice.km))
         }else bins
         return RangeProfile(updated,rows)
     }
@@ -125,7 +126,7 @@ object DynamicRange{
         val bins=mutableMapOf<Int,SpeedBin>()
         profiles.forEach{profile->profile.bins.forEach{(n,v)->
             val old=bins[n]?:SpeedBin(0.0,0.0,wall);val b=v.decayed(wall)
-            bins[n]=SpeedBin(old.km+b.km,old.wh+b.wh,wall)
+            bins[n]=SpeedBin(old.km+b.km,old.wh+b.wh,wall,old.observedKm+b.observedKm)
         }}
         return RangeProfile(bins,recent)
     }
@@ -137,7 +138,9 @@ object RangeSegments{
         (a.speed>=2.0||b.speed>=2.0)&&a.power.isFinite()&&b.power.isFinite()
     /** Split the linear interval at every bin boundary, integrating both signed power and distance.
      * Each portion contributes exactly once; stationary-only intervals and signal gaps never enter. */
-    fun slices(a:EnergySample?,b:EnergySample?):List<Pair<EnergySlice,Int?>>{
+    fun slices(a:EnergySample?,b:EnergySample?,includeIdle:Boolean=false):List<Pair<EnergySlice,Int?>>{
+        if(includeIdle&&a!=null&&b!=null&&a.pack==b.pack&&a.source==b.source&&b.at-a.at in 1..2500&&a.speed in 0.0..<2.0&&b.speed in 0.0..<2.0&&a.power.isFinite()&&b.power.isFinite()&&a.power>=0&&b.power>=0)
+            return listOf(EnergySlice(0.0,(a.power+b.power)/2*(b.at-a.at)/3600000.0) to null)
         if(!valid(a,b))return emptyList()
         requireNotNull(a);requireNotNull(b)
         val hours=(b.at-a.at)/3600000.0

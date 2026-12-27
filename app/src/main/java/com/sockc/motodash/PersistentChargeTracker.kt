@@ -35,7 +35,7 @@ internal class PersistentChargeTracker(private val ids:()->String={UUID.randomUU
     private fun start(s:SessionSample){
         record=SessionRecord(ids(),s.pack,SessionKind.CHARGE,s.wall,s.wall,startSoc=s.soc,maxDelta=s.delta,maxTemp=s.temperature,
             dischargeAh=0.0,startIn=s.cumIn,endIn=s.cumIn,startOut=s.cumOut,endOut=s.cumOut,gapEnd=true,
-            evidence=SessionEvidence.start(s.copy(fix=null)).copy(chargeProof=ChargeProof()))
+            evidence=SessionEvidence.start(s.copy(fix=null)).copy(chargeProof=ChargeProof(),centeredBins=false))
         previous=s;lastSaved=0L;persisted=false
     }
     private fun close(phase:ChargePhase):ChargeUpdate?{

@@ -6,7 +6,7 @@ import java.util.Locale
 import java.util.UUID
 
 enum class SessionKind { RIDE, CHARGE }
-data class SessionSample(val pack:String,val elapsed:Long,val wall:Long,val speed:Double?,val power:Double,val current:Double,val soc:Int,val delta:Int,val temperature:Int,val speedSource:SpeedSource?=null,val cumIn:Double?=null,val cumOut:Double?=null,val voltage:Double?=null,val remaining:Double?=null,val fix:RouteFix?=null,val chargeCounterSeconds:Long?=null)
+data class SessionSample(val pack:String,val elapsed:Long,val wall:Long,val speed:Double?,val power:Double,val current:Double,val soc:Int,val delta:Int,val temperature:Int,val speedSource:SpeedSource?=null,val cumIn:Double?=null,val cumOut:Double?=null,val voltage:Double?=null,val remaining:Double?=null,val fix:RouteFix?=null,val chargeCounterSeconds:Long?=null,val binAt:Long?=elapsed)
 data class SessionRecord(
     val id:String,val pack:String,val kind:SessionKind,val start:Long,val end:Long,
     val seconds:Double=0.0,val km:Double=0.0,val dischargeWh:Double=0.0,val chargeWh:Double=0.0,val chargeAh:Double=0.0,

@@ -131,7 +131,7 @@ class MonitorService:Service(){
             // Recording modes affect rides only; charge and battery health remain independent.
             val historySpeed=speed?.takeIf{it.source!=SpeedSource.VEHICLE||t-it.at<=1500}
             if(b!=null&&k!=null)AdvancedStore.sample(this@MonitorService,k,MeasureSample(d.batteryAt,wall-(t-d.batteryAt),b,historySpeed,allow))else AdvancedStore.pause(this@MonitorService)
-            val sample=if(b!=null&&k!=null)SessionSample(k,t,wall,historySpeed?.kmh,b.power.toDouble(),b.current,b.soc,b.delta,(b.temperatures+listOf(b.mos,b.balanceTemp)).maxOrNull()?:b.mos,historySpeed?.source,b.counters.chargeAh,b.counters.dischargeAh,b.voltage,b.remaining,routeFix?.takeIf{routeEnabled&&allow&&t-routeFixElapsed in 0..2999},b.counters.chargeSeconds) else null
+            val sample=if(b!=null&&k!=null)SessionSample(k,t,wall,historySpeed?.kmh,b.power.toDouble(),b.current,b.soc,b.delta,(b.temperatures+listOf(b.mos,b.balanceTemp)).maxOrNull()?:b.mos,historySpeed?.source,b.counters.chargeAh,b.counters.dischargeAh,b.voltage,b.remaining,routeFix?.takeIf{routeEnabled&&allow&&t-routeFixElapsed in 0..2999},b.counters.chargeSeconds,historySpeed?.takeIf{kotlin.math.abs(it.at-d.batteryAt)<=1500}?.let{d.batteryAt}) else null
             if(b!=null&&k!=null)BmsArchiveStore.saveTelemetry(this@MonitorService,k,batteryLog.step(k,d.batteryAt,wall-(t-d.batteryAt),b,historySpeed,allow))else batteryLog.reset()
             val energy=if(allow&&historySpeed!=null&&k!=null&&b!=null)EnergySample(k,historySpeed.source,t,historySpeed.kmh,b.power.toDouble()) else null
             val priorTrip=tracker.liveRide
@@ -231,7 +231,7 @@ class MonitorService:Service(){
             val isCar=intent.getStringExtra("wake_source")==WakeSource.CAR.name
             val allowed=intent.getBooleanExtra("wake_explicit",false)||prefs.getBoolean(if(isCar)"aa_auto_wake" else "auto_connect",true)
             val target=AutoWake.saved(this)
-            if(!allowed||target==null||LocalBackup.state.value.busy){
+            if(!allowed||target==null||LocalBackup.state.value.busy||ConfigBackup.state.value.busy){
                 AutoWake.stage("自动连接已取消/无已保存设备")
                 if(!foreground)stopSelf()
                 return START_NOT_STICKY

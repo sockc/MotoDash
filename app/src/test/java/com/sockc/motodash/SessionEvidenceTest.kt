@@ -9,11 +9,11 @@ class SessionEvidenceTest{
         val tracker=SessionTracker{"r"}
         for(i in 0..15)tracker.step(s(i*1000L,35.0),true)
         val r=tracker.liveRide!!
-        val bin=r.evidence!!.bins[3]!!
+        val bin=r.evidence!!.bins[4]!!
         assertEquals(15L,bin.count);assertEquals(15.0,bin.outWh,0.0001)
         tracker.step(null,true);tracker.step(s(40000,35.0),true)
         tracker.step(s(41000,35.0,SpeedSource.VEHICLE),true)
-        assertEquals(15L,tracker.liveRide!!.evidence!!.bins[3]!!.count)
+        assertEquals(15L,tracker.liveRide!!.evidence!!.bins[4]!!.count)
         assertEquals(3600.0,r.evidence!!.outW,0.0)
     }
     @Test fun routeBreaksAndOptInNeverReconstructsOldHistory(){

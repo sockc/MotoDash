@@ -327,10 +327,11 @@ import java.util.Locale
             Text("${n-5}–${n+5} km/h",modifier=Modifier.weight(1.15f),fontSize=12.sp)
             Column(Modifier.weight(1.5f)){
                 Text(if(consumption==null)"暂无数据" else fmt(consumption,1)+" Wh/km",fontSize=12.sp)
-                Text(fmt(bin?.km?:0.0,2)+" km · "+if(bin?.consumption!=null)"有效" else if(consumption!=null)"参考" else "样本不足",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("加权 "+fmt(bin?.km?:0.0,2)+" km · "+if(bin?.consumption!=null)"有效" else if(consumption!=null)"参考" else "样本不足",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                if((bin?.observedKm?:0.0)>0)Text("新版实采 "+fmt(bin?.observedKm,2)+" km",fontSize=10.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Text(fmt(range(consumption))+" km",modifier=Modifier.weight(1f),color=metricToneColor(if(range(consumption)==null)MetricTone.MUTED else MetricColorEngine.soc(display.soc,b?.soc?.toDouble(),live==null,live?.protection?.let{it!=0L}==true,dynamicMetricColors())))
         }
     }
-    UiHelp("正常加减速及回充都参与；仅同步有效速度与 BMS 功率积分。跨档按时间比例分配；5km有效加权样本为有效预测，0.2km起显示参考。综合按近期有效骑行加权，样本不足使用最近10km真实配对净耗。离线只使用带时间的快照。","预测口径")
+    UiHelp("正常加减速及回充都参与；仅同步有效速度与 BMS 功率积分。跨档按时间比例分配；5km有效加权样本为有效预测，0.2km起显示参考。综合按近期有效骑行加权，样本不足使用最近10km真实配对净耗。骑行中有配对证据的静止放电计入近10km净耗，不进入速度区间。旧样本未保存未衰减里程；新版实采单独显示。离线只使用带时间的快照。","预测口径")
 }

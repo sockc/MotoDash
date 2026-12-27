@@ -16,7 +16,10 @@ internal fun ChargeAccounting.openCycle(rows:List<SessionRecord>,bills:Map<Strin
 }
 
 internal data class VoltageBand(val voltage:Double,val count:Int,val minAh:Double,val maxAh:Double)
-internal data class ParkingEnergy(val seconds:Double,val wh:Double,val ah:Double,val intervals:Int,val bands:List<VoltageBand>)
+internal data class ParkingSpan(val start:Long,val end:Long,val wh:Double,val ah:Double)
+internal data class ParkingEnergy(val seconds:Double,val wh:Double,val ah:Double,val intervals:Int,val bands:List<VoltageBand>,
+    val sessions:Int=0,val spans:List<ParkingSpan> = emptyList(),val unknownSeconds:Double=0.0,val counterAh:Double?=null,
+    val counterSeconds:Double=0.0,val gapCounterOut:Double?=null,val gapCounterIn:Double?=null,val gapCount:Int=0)
 /** Only integrate adjacent observed stationary discharge, outside recorded sessions.
  * Reconnect markers and gaps are hard boundaries; never infer consumption from SOC changes. */
 internal class ParkingEvidence(sessions:List<SessionRecord>){
@@ -24,6 +27,11 @@ internal class ParkingEvidence(sessions:List<SessionRecord>){
     private var span=0
     private var prev:BatteryLogPoint?=null
     private var seconds=0.0;private var wh=0.0;private var ah=0.0;private var intervals=0
+    private var active:ParkingSpan?=null
+    private var count=0;private val recent=ArrayDeque<ParkingSpan>()
+    private var unknown=0.0;private var counterAh:Double?=null;private var counterSeconds=0.0
+    private var gapOut:Double?=null;private var gapIn:Double?=null;private var gaps=0
+    private fun close(){active?.let{recent.addLast(it);if(recent.size>30)recent.removeFirst();count++};active=null}
     private val bands=sortedMapOf<Double,VoltageBand>()
     fun accept(p:BatteryLogPoint){
         val a=prev
@@ -34,14 +42,27 @@ internal class ParkingEvidence(sessions:List<SessionRecord>){
             val old=bands[v]
             bands[v]=VoltageBand(v,(old?.count?:0)+1,minOf(old?.minAh?:p.remaining,p.remaining),maxOf(old?.maxAh?:p.remaining,p.remaining))
         }
-        if(a==null||p.event=="连接/恢复")return
+        if(a==null)return
         val dt=(p.at-a.at)/1000.0
-        if(dt<=0||dt>35)return
+        if(dt<=0)return
         while(span<spans.size&&spans[span].end<=a.at)span++
-        if(span<spans.size&&spans[span].start<p.at)return
+        if(span<spans.size&&spans[span].start<p.at){close();return}
         fun stationary(x:BatteryLogPoint)=x.speed?.let{it.isFinite()&&it in 0.0..0.5}==true&&x.current.isFinite()&&x.current>=0&&x.power>=0&&x.voltage.isFinite()&&x.voltage>0
-        if(!stationary(a)||!stationary(p)||a.source!=p.source)return
-        intervals++;seconds+=dt;wh+=(a.power.toDouble()+p.power)/2*dt/3600;ah+=(a.current+p.current)/2*dt/3600
+        val d=CounterReconciliation.between(a.at,p.at,a.cumIn,a.cumOut,p.cumIn,p.cumOut)
+        if(dt>35||p.event=="连接/恢复"||a.speed==null||p.speed==null||a.source!=p.source){
+            close();unknown+=dt;gaps++
+            if(d!=null){gapOut=(gapOut?:0.0)+d.output;gapIn=(gapIn?:0.0)+d.input}
+            return
+        }
+        if(!stationary(a)||!stationary(p)){close();return}
+        val partWh=(a.power.toDouble()+p.power)/2*dt/3600
+        val partAh=(a.current+p.current)/2*dt/3600
+        intervals++;seconds+=dt;wh+=partWh;ah+=partAh
+        if(d!=null){counterAh=(counterAh?:0.0)+d.output-d.input;counterSeconds+=dt}
+        val prior=active
+        active=if(prior!=null&&prior.end==a.at)ParkingSpan(prior.start,p.at,prior.wh+partWh,prior.ah+partAh)
+            else{close();ParkingSpan(a.at,p.at,partWh,partAh)}
     }
-    fun result()=ParkingEnergy(seconds,wh,ah,intervals,bands.values.toList())
+    fun result()=ParkingEnergy(seconds,wh,ah,intervals,bands.values.toList(),count+if(active!=null)1 else 0,
+        (recent.toList()+listOfNotNull(active)).takeLast(30),unknown,counterAh,counterSeconds,gapOut,gapIn,gaps)
 }

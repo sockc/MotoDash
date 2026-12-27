@@ -10,10 +10,18 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 
-data class BackupStatus(val busy:Boolean=false,val message:String="")
+data class BackupPreview(val newSessions:Int,val existingSessions:Int,val modelConflicts:Int)
+data class BackupStatus(val busy:Boolean=false,val message:String="",val preview:BackupPreview?=null)
 object LocalBackup{
     val state=MutableStateFlow(BackupStatus())
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
+    private var decision:CompletableDeferred<Boolean>?=null
+    @Synchronized fun confirm(yes:Boolean){decision?.complete(yes)}
+    private suspend fun preview(context:Context,ids:Set<String>,models:Int):Boolean{
+        val existing=SessionStore.backupAccess(context){db->db.rawQuery("SELECT id FROM sessions",null).use{c->var n=0;while(c.moveToNext())if(c.getString(0) in ids)n++;n}}
+        val d=CompletableDeferred<Boolean>();synchronized(this){decision=d;state.value=BackupStatus(true,"已校验文件，等待确认",BackupPreview(ids.size-existing,existing,models))}
+        return try{withTimeoutOrNull(300000){d.await()}==true}finally{synchronized(this){decision=null}}
+    }
     private const val MAX_BYTES=32*1024*1024
     private data class Table(val name:String,val cols:List<String>,val types:String)
     private val sessions=Table("sessions","id pack kind start end seconds km discharge charge ah soc0 soc1 delta temp speed gps_missing discharge_ah covered_seconds moving_seconds paired_wh paired_ah estimated_seconds start_in end_in start_out end_out gap_end evidence".split(" "),"SSSIIRRRRRIIIIRINNNQQNNNNNIX")
@@ -24,7 +32,7 @@ object LocalBackup{
     private val tables=listOf(sessions,points,logs,cells,telemetry)
     private fun stopped()=!MonitorService.data.value.active&&!VehicleProbeService.state.value.active
     @Synchronized fun start(context:Context,uri:Uri,importing:Boolean){
-        if(state.value.busy)return
+        if(state.value.busy||ConfigBackup.state.value.busy)return
         if(!stopped()){state.value=BackupStatus(message="请先停止 BMS 与小牛监控");return}
         state.value=BackupStatus(true,if(importing)"正在校验并恢复…" else "正在备份…")
         val app=context.applicationContext
@@ -67,7 +75,7 @@ object LocalBackup{
         }
         return "备份完成 · $count 行及模型 · SHA-256 校验"
     }
-    private fun restore(context:Context,uri:Uri):String{
+    private suspend fun restore(context:Context,uri:Uri):String{
         // Copy to private storage, validate complete stream before writing anything.
         val temp=java.io.File.createTempFile("motodash-restore-",".tmp",context.cacheDir)
         try{
@@ -77,10 +85,12 @@ object LocalBackup{
             if(h?.optString("format")!="MotoDashStream")return restoreLegacy(context,Uri.fromFile(temp))
             val version=requireNotNull(h).getInt("version");require(version in 5..8)
             val md=digest();var count=0L;var ended=false
-            val ids=HashSet<String>()
+            val ids=HashSet<String>();var modelConflicts=0
             fun validateModel(o:JSONObject){
                 val f=o.getString("model");val k=o.getString("key");require(modelKey(f,k))
                 val v=o.getString("value")
+                val old=context.getSharedPreferences(f,Context.MODE_PRIVATE).getString(k,null)
+                if(old!=null&&old!=v)modelConflicts++
                 when(f){
                     BatteryEngineStore.FILE->{if(k.endsWith("_mode"))BatterySource.valueOf(v)else BatteryEngineCodec.decode(v)}
                     ChargeBills.FILE->ChargeBill.decode(v)
@@ -107,6 +117,8 @@ object LocalBackup{
                 md.update((l+"\n").toByteArray(Charsets.UTF_8))
             }}
             require(ended&&stopped())
+            if(!preview(context,ids,modelConflicts))return "已取消恢复，未修改历史"
+            require(stopped())
             var added=0L;var skipped=0L
             fun restoreTables(d:SQLiteDatabase,allowed:List<Table>){
                 d.beginTransaction()
@@ -208,11 +220,13 @@ object LocalBackup{
         }
         return v
     }
-    private fun restoreLegacy(context:Context,uri:Uri):String{
+    private suspend fun restoreLegacy(context:Context,uri:Uri):String{
         val root=read(context,uri)
         val all=tables.associateWith{t->val a=if(t==telemetry&&root.getInt("version")<3)JSONArray() else root.getJSONArray(t.name);require(a.length()<=250000);List(a.length()){i->values(t,a.getJSONArray(i),root.getInt("version"))}}
         val ids=all.getValue(sessions).map{it.getAsString("id")}.toSet()
         require(ids.size==all.getValue(sessions).size&&all.getValue(points).all{it.getAsString("id") in ids})
+        check(stopped())
+        if(!preview(context,ids,0))return "已取消恢复，未修改历史"
         check(stopped())
         var imported=0;var skipped=0
         fun insert(d:SQLiteDatabase,t:Table,v:ContentValues):Boolean{
