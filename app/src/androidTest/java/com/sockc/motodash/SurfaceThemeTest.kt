@@ -36,16 +36,25 @@ class SurfaceThemeTest {
             if(theme!=SurfaceView.POINTER){
                 assertFalse(r.hits.any{it.slot.group==SurfaceFieldGroup.BOTTOM})
                 if(!day&&scene==0){
-                    // Write through UiAutomation shell stdin, independent of APK/data cleanup.
-                    val automation=InstrumentationRegistry.getInstrumentation().uiAutomation
+                    // Encode to a real file first. MediaStore test-only export persists if
+                    // the Android Gradle plugin cleans up test APKs after instrumentation.
+                    val context=InstrumentationRegistry.getInstrumentation().targetContext
                     val name="${theme.name}-${if(wide)"wide" else "compact"}.png"
-                    val fds=automation.executeShellCommandRw("cat > /data/local/tmp/motodash-v181-$name")
-                    try{
-                        android.os.ParcelFileDescriptor.AutoCloseOutputStream(fds[1]).use{
-                            assertTrue(r.bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))
+                    val folder=java.io.File(context.filesDir,"theme-render-v181").apply{mkdirs()}
+                    val file=java.io.File(folder,name)
+                    file.outputStream().use{assertTrue(r.bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))}
+                    if(android.os.Build.VERSION.SDK_INT>=29){
+                        val values=android.content.ContentValues().apply{
+                            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME,name)
+                            put(android.provider.MediaStore.MediaColumns.MIME_TYPE,"image/png")
+                            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,"Download/MotoDashV181")
+                            put(android.provider.MediaStore.MediaColumns.IS_PENDING,1)
                         }
-                        android.os.ParcelFileDescriptor.AutoCloseInputStream(fds[0]).use{it.readBytes()}
-                    }finally{fds.forEach{runCatching{it.close()}}}
+                        val resolver=context.contentResolver
+                        val uri=checkNotNull(resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,values))
+                        checkNotNull(resolver.openOutputStream(uri)).use{out->file.inputStream().use{it.copyTo(out)}}
+                        resolver.update(uri,android.content.ContentValues().apply{put(android.provider.MediaStore.MediaColumns.IS_PENDING,0)},null,null)
+                    }
 
                 }
             }
