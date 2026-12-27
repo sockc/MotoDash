@@ -23,8 +23,19 @@ public final class ProbeStatsTest {
         byte[] fail=checked(0x5a,0xa5,0,7,2,0x43,0x33,0x3a,0x52,0,0x96);fail[9]^=1;q.receive(fail,4);
         check(q.valid==0&&q.other==4);
         check(q.fieldReport().equals("38:n=1,min=85,max=85 3a:n=1,min=81,max=81 68:n=1,min=54,max=54"));
-        check(SessionPlan.pauseAfter(1)==10000&&SessionPlan.pauseAfter(2)==60000);
-        boolean rejected=false;try{SessionPlan.pauseAfter(3);}catch(IllegalArgumentException e){rejected=true;}check(rejected);
-        System.out.println("PASS: speed, checksum, allowlisted unverified field aggregates and reconnect schedule");
+        for(int i=1;i<=4;i++){
+            SessionPlan pair=SessionPlan.at(i), control=SessionPlan.at(i+4);
+            check(pair.rounds()==2&&control.rounds()==1);
+            check(pair.observeMs()*2+pair.pauseMs()==control.observeMs());
+        }
+        check(SessionPlan.at(0).observeMs()==60000);
+        boolean rejected=false;try{SessionPlan.at(9);}catch(IllegalArgumentException e){rejected=true;}check(rejected);
+        Timeline time=new Timeline();
+        time.receive(frame(15),4999);time.receive(frame(7),10000);time.receive(frame(9),-1);time.receive(frame(90),320000);
+        String report=time.report(200,12500);
+        check(report.contains("startMs=200 durationMs=5000 rx=1 speedN=1 speedMax=15"));
+        check(report.contains("startMs=5200 durationMs=5000 rx=0 speedN=0"));
+        check(report.contains("startMs=10200 durationMs=2500 rx=1 speedN=1 speedMax=7"));
+        System.out.println("PASS: speed, checksum, allowlisted unverified field aggregates and matched control plans and time bins");
     }
 }
