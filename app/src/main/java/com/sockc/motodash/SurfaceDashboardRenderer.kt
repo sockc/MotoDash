@@ -29,10 +29,19 @@ class SurfaceDashboardRenderer{
         MetricTone.ORANGE->p.amber;MetricTone.RED->if(p==light)rgb(174,24,32)else rgb(255,118,124)
         MetricTone.MUTED->p.muted
     }
-    private fun metricColor(m:SurfaceMetric,v:WebDashboardSnapshot,o:SurfaceOptions,p:Palette)=tone(MetricColorEngine.surface(m,v,o),p)
+    private var previousSoc:MetricTone?=null
+    private var frameSoc:MetricTone=MetricTone.MUTED
+    private fun metricColor(m:SurfaceMetric,v:WebDashboardSnapshot,o:SurfaceOptions,p:Palette):Int{
+        val value=MetricColorEngine.surface(m,v,o)
+        return tone(if(m in setOf(SurfaceMetric.SOC,SurfaceMetric.REMAIN,SurfaceMetric.RANGE,SurfaceMetric.DYNAMIC,SurfaceMetric.ENERGY,SurfaceMetric.R30,SurfaceMetric.R40,SurfaceMetric.R50,SurfaceMetric.R60,SurfaceMetric.R70,SurfaceMetric.R80)&&value!=MetricTone.MUTED)frameSoc else value,p)
+    }
     private fun fmt(n:Double?,digits:Int=0)=n?.takeIf{it.isFinite()}?.let{String.format(Locale.ROOT,"%.${digits}f",it)}?:"—"
     fun draw(c:Canvas,r:ProbeRect,wide:Boolean,frame:SurfaceFrame,day:Boolean,options:SurfaceOptions=SurfaceOptions(),wallpaper:Bitmap?=null,page:SurfacePage=SurfacePage.DASH,dpi:Int=160,pagesEnabled:Boolean=false,nativeTabs:Boolean=false,topBand:ProbeRect?=null,criticalBounds:ProbeRect=r,history:List<LiveDetailPoint> = emptyList(),now:Long=0L,fieldHit:((SurfaceFieldHit)->Unit)?=null,view:SurfaceView=SurfaceView.defaults(page).first()){
         val v=frame.snapshot;val p=if(day)light else dark
+        val soc=MetricColorEngine.surface(SurfaceMetric.SOC,v,options)
+        frameSoc=MetricColorEngine.stabilizeSoc(previousSoc,soc,v.soc?.toDouble()?.let{minOf(it,v.rawSoc?.toDouble()?:it)})
+        previousSoc=frameSoc
+
         // Paint a continuous background across the host surface; all actual
         // critical telemetry stays inside the host rectangle; the calibrated extension may be occluded.
         c.drawColor(p.bg)
@@ -151,7 +160,7 @@ class SurfaceDashboardRenderer{
                 SurfaceProbeLayout.showCompactTrip(body.width,body.height,dpi))
             val gaugeBottom=compact?.gaugeBottom?: (y+h*.72f)
             val cellW=(leftWidth-3*margin)/2
-            val speedColor=tone(MetricColorEngine.speed(v.speed,v.speedEstimated,options.dynamicColors),p)
+            val speedColor=MetricColorEngine.speedArgb(v.speed,v.speedEstimated,options.dynamicColors,day)
             val powerColor=tone(MetricColorEngine.power(v.power,options.powerLimit.toDouble(),options.dynamicColors),p)
             fun dial(index:Int,number:String,unit:String,label:String,arc:Double?,limit:Double,color:Int){
                 val l=x+margin+index*(cellW+margin);val rr=l+cellW
@@ -242,7 +251,7 @@ class SurfaceDashboardRenderer{
         val side=a==CurveArrangement.WIDE||a==CurveArrangement.COMPACT_SIDE
         val core=slots.core
         val cw=core.width.toFloat();val ch=core.height.toFloat();val cx=core.left+cw/2
-        val speedColor=tone(MetricColorEngine.speed(v.speed,v.speedEstimated,o.dynamicColors),p)
+        val speedColor=MetricColorEngine.speedArgb(v.speed,v.speedEstimated,o.dynamicColors,p==light)
         val powerColor=tone(MetricColorEngine.power(v.power,o.powerLimit.toDouble(),o.dynamicColors),p)
         val state=when(v.state){"protection"->"BMS 保护 · 停车核对";"warning"->"BMS "+(v.rawSoc?.let{"$it% · "}?:"")+"停车核对";"online"->v.batterySource;else->"离线 · "+v.batterySource}
         val stateColor=if(v.state=="online")p.green else if(v.state=="protection"||v.state=="warning")p.amber else p.muted
@@ -339,6 +348,9 @@ class SurfaceDashboardRenderer{
         val y=maxOf(r.top,safeTop).toFloat();val h=r.bottom-y
         if(h<=12)return
         val g=min(w*.012f,h*.016f)
+        if(y-r.top>30){
+            text(page.label+" · "+v.batterySource,x+w/2,r.top+(y-r.top)*.60f,min((y-r.top)*.28f,w*.032f),w*.94f,p.muted,false)
+        }
         fun unit(n:Double?,digits:Int,u:String)=if(n==null||!n.isFinite())"—" else fmt(n,digits)+u
         val start=y+h*.12f;val end=y+h*.88f
         text(view.label,x+w/2,y+h*.085f,min(h*.067f,w*.045f),w*.94f,p.ink,true)
@@ -400,7 +412,7 @@ class SurfaceDashboardRenderer{
             SurfaceView.BATTERY_CELLS->{
                 if(v.cells.isEmpty())text("停车且实时速度有效时显示单体电压",x+w/2,(start+end)/2,h*.075f,w*.94f,p.muted,true)
                 else {val low=v.cells.minOrNull();val high=v.cells.maxOrNull()
-                    grid(v.cells.mapIndexed{i,n->item("#${i+1}",unit(n/1000.0,3," V"),if(low!=high&&n==low)p.amber else if(low!=high&&n==high)p.blue else p.ink)},if(v.cells.size>20)8 else 5)}
+                    grid(v.cells.mapIndexed{i,n->item("#${i+1}",unit(n/1000.0,3," V"),if(v.protectionBits!=0L&&MetricColorEngine.voltage(n/1000.0,v.warningBits,v.protectionBits,true)==MetricTone.RED)tone(MetricTone.RED,p) else if(o.dynamicColors&&low!=high&&n==low)p.amber else if(o.dynamicColors&&low!=high&&n==high)p.blue else p.ink)},if(v.cells.size>20)8 else 5)}
                 "最低/最高为相对标记 · 不代表电芯损坏"
             }
             SurfaceView.BATTERY_COMPARE->{

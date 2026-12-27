@@ -18,6 +18,10 @@ class MetricColorEngineTest{
         assertEquals(MetricTone.ORANGE,MetricColorEngine.power(8.0,10.0))
         assertEquals(MetricTone.ORANGE,MetricColorEngine.threshold(9.0,100.0,true,false))
         assertEquals(MetricTone.MUTED,MetricColorEngine.threshold(null,100.0,true))
+        assertEquals(MetricTone.RED,MetricColorEngine.batteryAlert(5.0,0,1L shl 7,SurfaceMetric.DELTA,100.0,60.0,false,false))
+        assertEquals(MetricTone.ORANGE,MetricColorEngine.voltage(75.0,1L shl 3,0))
+        assertEquals(MetricTone.YELLOW,MetricColorEngine.stabilizeSoc(MetricTone.YELLOW,MetricTone.GREEN,30.5))
+        assertEquals(MetricTone.GREEN,MetricColorEngine.stabilizeSoc(MetricTone.YELLOW,MetricTone.GREEN,31.0))
     }
     @Test fun viewFilteringAndCycle(){
         val p=SurfacePage.RANGE

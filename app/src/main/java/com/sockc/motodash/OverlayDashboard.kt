@@ -96,7 +96,10 @@ class OverlayDashboard(private val context:Context,private val changed:(Boolean,
         val b=d.battery?.takeIf{d.active&&LiveHistory.fresh(now,d.batteryAt)}
         val selected=BatteryEngineStore.display(context,d.pack,b,b?.let{System.currentTimeMillis()-(now-d.batteryAt).coerceAtLeast(0)},b!=null)
         soc?.text=selected.roundedSoc?.takeIf{b!=null}?.let{(if(selected.estimated)"≈"else "")+"$it%"}?:"—"
-        power?.setTextColor(if(m.powerKw==null)Color.LTGRAY else 0xff39d5a0.toInt())
+        val enabled=context.getSharedPreferences("motodash",Context.MODE_PRIVATE).getBoolean("aa_dynamic_colors",true)
+        speed?.setTextColor(MetricColorEngine.speedArgb(m.speed,false,enabled,false))
+        power?.setTextColor(MetricColorEngine.argb(MetricColorEngine.power(m.powerKw,10.0,enabled)))
+        soc?.setTextColor(MetricColorEngine.argb(MetricColorEngine.soc(selected.soc,b?.soc?.toDouble(),b==null,b?.protection?.let{it!=0L}==true,enabled)))
         status?.text=if(b==null)"BMS 无实时数据" else if(b.protection!=0L||b.soc<=10)"BMS "+b.soc+"% · 停车核对"else selected.source
     }
     fun hide(message:String="悬浮窗已关闭"){

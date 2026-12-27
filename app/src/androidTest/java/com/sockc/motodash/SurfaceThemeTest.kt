@@ -85,4 +85,14 @@ class SurfaceThemeTest {
             p.edit().putString("aa_views_RANGE",before).putString("aa_view_RANGE",current).putString("aa_views_DASH",dashBefore).commit()
         }
     }
+    @Test fun allDetailViewsRenderAtCalibratedSurface(){
+        val v=WebDashboardSnapshot(0.0,3000,0.0,3000,28,30.0,9,78.4,0.0,38.0,135.0,23,26,10.0,40.0,List(20){3900+it},"online",false)
+        val r=ProbeRect(11,106,629,399);val safe=ProbeRect(11,162,629,399)
+        val b=android.graphics.Bitmap.createBitmap(640,410,android.graphics.Bitmap.Config.ARGB_8888)
+        try{
+            for(day in listOf(false,true))for(view in SurfaceView.entries.filter{it.page!=SurfacePage.DASH}){
+                SurfaceDashboardRenderer().draw(android.graphics.Canvas(b),r,true,SurfaceFrame(v,0.0,0.0),day,page=view.page,pagesEnabled=true,nativeTabs=true,criticalBounds=safe,view=view)
+            }
+        }finally{b.recycle()}
+    }
 }

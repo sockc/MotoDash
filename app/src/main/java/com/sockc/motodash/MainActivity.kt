@@ -1,5 +1,7 @@
 package com.sockc.motodash
 
+import android.content.Context
+
 import kotlinx.coroutines.flow.update
 import android.Manifest
 import android.content.Intent
@@ -305,7 +307,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
 }
 @Composable private fun GaugePair(m:Metrics,compact:Boolean){
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-        Gauge(if(m.demo)"模拟速度" else if(m.speedEstimated)"预估时速" else (m.d.speedSource?.label?:"等待定位")+" 时速",fmt(m.speed,0),"km/h",m.speed?.div(120.0)?.toFloat(),metricToneColor(MetricColorEngine.speed(m.speed,m.speedEstimated,dynamicMetricColors())),Modifier.weight(1f),compact)
+        Gauge(if(m.demo)"模拟速度" else if(m.speedEstimated)"预估时速" else (m.d.speedSource?.label?:"等待定位")+" 时速",fmt(m.speed,0),"km/h",m.speed?.div(120.0)?.toFloat(),Color(MetricColorEngine.speedArgb(m.speed,m.speedEstimated,dynamicMetricColors(),LocalPalette.current==dayPalette)),Modifier.weight(1f),compact)
         Gauge("电池功率 · "+batteryMode(m.b),fmt(m.b?.power?.div(1000.0),2),"kW",m.b?.let{abs(it.power)/10000f},metricToneColor(MetricColorEngine.power(m.b?.power?.div(1000.0),10.0,dynamicMetricColors())),Modifier.weight(1f),compact)
     }
 }
@@ -355,13 +357,17 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     if(b!=null && b.protection!=0L)Text("BMS 报告保护状态，请停车核对原始设备信息",color=amber,fontSize=13.sp)
     UiHelp(if(m.range==null)"同一电池需累计至少 3 km 有效骑行数据才能估算续航。" else "历史电耗估算 · "+fmt(m.prefs.nominalV,0)+"V 标称 · 预留 "+m.prefs.reserve+"% · 仅供参考",if(m.range==null)"续航学习中" else "续航 · 估算")
 }
-@Composable private fun BatteryPanel(b:Battery?,wide:Boolean,live:Boolean=true,speed:Double?=null){
+@Composable private fun BatteryPanel(b:Battery?,wide:Boolean,live:Boolean=true,speed:Double?=null,prefs:RidePreferences=RidePreferences()){
     if(b==null){Text("暂无电池数据，请连接保护板。",color=muted);return}
     BatteryStrip(b,live=live)
+    val enabled=dynamicMetricColors()
+    fun alert(n:Double,metric:SurfaceMetric)=if(!live)MetricTone.MUTED else MetricColorEngine.batteryAlert(n,b.warning,b.protection,metric,prefs.deltaMv.toDouble(),prefs.temperatureC.toDouble(),false,enabled)
+    val voltageTone=metricToneColor(if(live)MetricColorEngine.voltage(b.voltage,b.warning,b.protection)else MetricTone.MUTED)
+    val loadTone=metricToneColor(MetricColorEngine.power(b.power.div(1000.0).takeIf{live},10.0,enabled))
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-        Metric("总电压",fmt(b.voltage,2)+" V",Modifier.weight(1f))
-        Metric(if(b.current<0)"充入电流" else "放电电流",fmt(b.current,2)+" A",Modifier.weight(1f))
-        Metric(if(b.power<0)"充入功率" else "放电功率",fmt(b.power/1000.0,2)+" kW",Modifier.weight(1f))
+        Metric("总电压",fmt(b.voltage,2)+" V",Modifier.weight(1f),voltageTone)
+        Metric(if(b.current<0)"充入电流" else "放电电流",fmt(b.current,2)+" A",Modifier.weight(1f),loadTone)
+        Metric(if(b.power<0)"充入功率" else "放电功率",fmt(b.power/1000.0,2)+" kW",Modifier.weight(1f),loadTone)
     }
     val min=b.cells.minOrNull();val max=b.cells.maxOrNull()
     fun ids(v:Int?)=if(min==max)"全部" else b.cells.mapIndexedNotNull{i,mv->if(mv==v)i+1 else null}.joinToString("/")
@@ -372,7 +378,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
         }
         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
             Metric("平均单体",fmt(b.cells.average()/1000,3)+" V",Modifier.weight(1f))
-            Metric("电芯压差",b.delta.toString()+" mV",Modifier.weight(1f))
+            Metric("电芯压差",b.delta.toString()+" mV",Modifier.weight(1f),metricToneColor(alert(b.delta.toDouble(),SurfaceMetric.DELTA)))
         }
         var sorted by rememberSaveable{mutableStateOf(false)}
         var picked by rememberSaveable{mutableIntStateOf(-1)}
@@ -400,7 +406,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     Text("温度",fontWeight=FontWeight.Bold)
     val temperatures=b.temperatures.mapIndexed{i,v->"T${i+1}" to v}+listOf("MOS" to b.mos,"均衡" to b.balanceTemp)
     temperatures.chunked(3).forEach{row->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
-        row.forEach{(label,value)->Metric(label,"$value °C",Modifier.weight(1f))};repeat(3-row.size){Spacer(Modifier.weight(1f))}
+        row.forEach{(label,value)->Metric(label,"$value °C",Modifier.weight(1f),metricToneColor(alert(value.toDouble(),if(label=="MOS")SurfaceMetric.MOS else SurfaceMetric.TEMP)))};repeat(3-row.size){Spacer(Modifier.weight(1f))}
     }}
     Text("最高温度 ${temperatures.maxOf{it.second}} °C",fontSize=12.sp,color=muted)
     Text("BMS 状态",fontWeight=FontWeight.Bold)
@@ -797,7 +803,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                     BatteryPages(Modifier.weight(1f),pack,batteryTab,batteryScrolls,bg,{batteryTab=it}){selectedPage->
                         when(selectedPage){
                             0->{BatteryEnginePanel(pack,b?:cachedBattery?.battery,selectedBattery,b!=null,prefs)
-                                BatteryPanel(b?:cachedBattery?.battery,wide,b!=null,speed)
+                                BatteryPanel(b?:cachedBattery?.battery,wide,b!=null,speed,prefs)
                                 DetailDisclosure("电池参数"){RideSettings(prefs,updatePrefs,pack,!d.active&&!vehicle.active,onDemo,"battery")}
                                 DetailDisclosure("电池提醒"){RideSettings(prefs,updatePrefs,pack,!d.active&&!vehicle.active,onDemo,"alerts")}
                             }
@@ -1878,7 +1884,7 @@ class DemoActivity:ComponentActivity(){
             }
             if(landscape){
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
-                    FullNumber(if(m.demo)"模拟速度" else if(m.speedEstimated)"预估时速" else "速度 · "+(m.d.speedSource?.label?:"等待定位"),fmt(m.speed,0),"km/h",metricToneColor(MetricColorEngine.speed(m.speed,m.speedEstimated,dynamicMetricColors())),Modifier.weight(1f),true)
+                    FullNumber(if(m.demo)"模拟速度" else if(m.speedEstimated)"预估时速" else "速度 · "+(m.d.speedSource?.label?:"等待定位"),fmt(m.speed,0),"km/h",Color(MetricColorEngine.speedArgb(m.speed,m.speedEstimated,dynamicMetricColors(),LocalPalette.current==dayPalette)),Modifier.weight(1f),true)
                     FullNumber("电池功率",fmt(m.b?.power?.div(1000.0),2),"kW",metricToneColor(MetricColorEngine.power(m.b?.power?.div(1000.0),10.0,dynamicMetricColors())),Modifier.weight(1f),true)
                     Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)){
                         BatteryStrip(m.b,m.batteryDisplay)
@@ -1886,7 +1892,7 @@ class DemoActivity:ComponentActivity(){
                     }
                 }
             }else{
-                FullNumber(if(m.demo)"模拟速度" else if(m.speedEstimated)"预估时速" else "速度 · "+(m.d.speedSource?.label?:"等待定位"),fmt(m.speed,0),"km/h",metricToneColor(MetricColorEngine.speed(m.speed,m.speedEstimated,dynamicMetricColors())),Modifier.fillMaxWidth(),false)
+                FullNumber(if(m.demo)"模拟速度" else if(m.speedEstimated)"预估时速" else "速度 · "+(m.d.speedSource?.label?:"等待定位"),fmt(m.speed,0),"km/h",Color(MetricColorEngine.speedArgb(m.speed,m.speedEstimated,dynamicMetricColors(),LocalPalette.current==dayPalette)),Modifier.fillMaxWidth(),false)
                 FullNumber("电池功率",fmt(m.b?.power?.div(1000.0),2),"kW",metricToneColor(MetricColorEngine.power(m.b?.power?.div(1000.0),10.0,dynamicMetricColors())),Modifier.fillMaxWidth(),false)
                 BatteryStrip(m.b,m.batteryDisplay)
                 Metric("预计续航",fmt(m.range,0)+" km",Modifier.fillMaxWidth(),phoneMetricTone(m,DashMetric.RANGE))
