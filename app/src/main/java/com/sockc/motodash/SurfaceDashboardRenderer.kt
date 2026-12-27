@@ -24,7 +24,7 @@ class SurfaceDashboardRenderer{
     private val dark=Palette(rgb(9,17,26),rgb(18,30,42),Color.WHITE,rgb(173,190,204),rgb(43,60,74),rgb(66,227,176),rgb(105,181,255),rgb(255,208,113))
     private val light=Palette(rgb(232,239,244),Color.WHITE,rgb(19,37,52),rgb(67,88,106),rgb(195,210,220),rgb(0,120,88),rgb(7,93,168),rgb(153,85,0))
     private fun fmt(n:Double?,digits:Int=0)=n?.takeIf{it.isFinite()}?.let{String.format(Locale.ROOT,"%.${digits}f",it)}?:"—"
-    fun draw(c:Canvas,r:ProbeRect,wide:Boolean,frame:SurfaceFrame,day:Boolean,options:SurfaceOptions=SurfaceOptions(),wallpaper:Bitmap?=null,page:SurfacePage=SurfacePage.DASH,dpi:Int=160,pagesEnabled:Boolean=false,nativeTabs:Boolean=false,topBand:ProbeRect?=null,criticalBounds:ProbeRect=r,history:List<LiveDetailPoint> = emptyList(),now:Long=0L){
+    fun draw(c:Canvas,r:ProbeRect,wide:Boolean,frame:SurfaceFrame,day:Boolean,options:SurfaceOptions=SurfaceOptions(),wallpaper:Bitmap?=null,page:SurfacePage=SurfacePage.DASH,dpi:Int=160,pagesEnabled:Boolean=false,nativeTabs:Boolean=false,topBand:ProbeRect?=null,criticalBounds:ProbeRect=r,history:List<LiveDetailPoint> = emptyList(),now:Long=0L,fieldHit:((SurfaceFieldHit)->Unit)?=null){
         val v=frame.snapshot;val p=if(day)light else dark
         // Paint a continuous background across the host surface; all actual
         // critical telemetry stays inside the host rectangle; the calibrated extension may be occluded.
@@ -81,9 +81,39 @@ class SurfaceDashboardRenderer{
                     return
                 }
             }
-            if(if(wide)options.curveWide else options.curveCompact){
+            fun hit(group:SurfaceFieldGroup,i:Int,l:Float,t:Float,rr:Float,b:Float){
+                fieldHit?.invoke(SurfaceFieldHit(SurfaceFieldSlot(group,i),ProbeRect(l.toInt(),t.toInt(),rr.toInt(),b.toInt())))
+            }
+            fun topFields(band:ProbeRect,metrics:List<SurfaceMetric>,group:SurfaceFieldGroup){
+                c.save();c.clipRect(band.left,band.top,band.right,band.bottom)
+                val ww=band.width.toFloat();val hh=band.height.toFloat()
+                val visible=if(ww<96)metrics.take(1)else metrics
+                val unit=ww/visible.size.coerceAtLeast(1)
+                visible.forEachIndexed{i,m->
+                    val l=band.left+i*unit;val mid=l+unit/2
+                    panel(l,band.top.toFloat(),l+unit-margin*.4f,band.bottom.toFloat())
+                    text(m.label,mid,band.top+hh*.33f,min(hh*.25f,unit*.20f),unit*.94f,p.muted)
+                    text(m.value(v),mid,band.top+hh*.76f,min(hh*.40f,unit*.26f),unit*.94f,p.ink,true)
+                    hit(group,i,l,band.top.toFloat(),l+unit,band.bottom.toFloat())
+                }
+                c.restore()
+            }
+            if(options.isCurve(wide)){
                 val safe=base.intersect(criticalBounds)
-                if(safe.usable){c.clipRect(safe.left,safe.top,safe.right,safe.bottom);drawCurve(c,safe,v,p,options,history,now,::text,::panel)}
+                if(safe.usable){
+                    if(!wide&&validTop!=null)topFields(validTop,options.curveTopFields,SurfaceFieldGroup.CURVE_TOP)
+                    // Extend only the noncritical graph into a calibrated upper band.
+                    // Critical live numbers, warnings and footer stay in the guaranteed core.
+                    val chartTop=if(wide)base.top else safe.top
+                    c.clipRect(safe.left,chartTop,safe.right,safe.bottom)
+                    val content=if(!wide&&validTop==null){
+                        val h=SurfaceProbeLayout.statusHeight(safe.height,dpi)
+                        val band=ProbeRect(safe.left,safe.top,safe.right,safe.top+h)
+                        topFields(band,options.curveTopFields,SurfaceFieldGroup.CURVE_TOP)
+                        ProbeRect(safe.left,safe.top+h,safe.right,safe.bottom)
+                    }else safe
+                    drawCurve(c,content,v,p,options,history,now,::text,::panel,wide,fieldHit,chartTop)
+                }
                 return
             }
             val state=when(v.state){"online"->"BMS 已连接";"protection"->"BMS 保护 · 停车核对";"warning"->"电池提醒 · 停车核对";else->v.rangeSnapshotAt?.let{"离线续航 · "+java.text.SimpleDateFormat("MM-dd HH:mm",Locale.ROOT).format(java.util.Date(it))}?:v.wakeStatus?:"等待 BMS"}
@@ -94,27 +124,9 @@ class SurfaceDashboardRenderer{
             val sh=if(showSafeStatus)min(SurfaceProbeLayout.statusHeight(base.height,dpi),(base.height*.07f).toInt()).coerceAtLeast(1) else 0
             val headerB=base.top+sh
             val info=if(v.speedEstimated)"预估时速" else v.speedSource?.label?:"等待定位"
-            if(statusInBand){
-                val band=validTop!!
-                val cx=(band.left+band.right)/2f
-                val ww=band.width.toFloat();val hh=band.height.toFloat()
-                c.save()
-                c.clipRect(band.left,band.top,band.right,band.bottom)
-                options.topMetrics.forEachIndexed{i,m->
-                    val l=band.left+i*ww/2
-                    val mid=l+ww/4
-                    panel(l,band.top.toFloat(),l+ww/2-margin*.4f,band.bottom.toFloat())
-                    text(m.label,mid,band.top+hh*.33f,min(hh*.25f,ww*.09f),ww*.45f,p.muted)
-                    text(m.value(v),mid,band.top+hh*.76f,min(hh*.40f,ww*.13f),ww*.45f,p.ink,true)
-                }
-                c.restore()
-            }
+            if(statusInBand)topFields(validTop!!,options.topMetrics,SurfaceFieldGroup.TOP)
             if(!wide)c.clipRect(r.left,r.top,r.right,r.bottom)
-            if(sh>0){
-                panel(x+margin,base.top.toFloat(),x+w-margin,headerB.toFloat())
-                val baseline=base.top+sh*.72f
-                options.topMetrics.forEachIndexed{i,m->text(m.label+" "+m.value(v),x+w*(.25f+i*.5f),baseline,min(sh*.60f,w*.043f),w*.46f,p.ink,true)}
-            }
+            if(sh>0)topFields(ProbeRect(base.left,base.top,base.right,headerB),options.topMetrics,SurfaceFieldGroup.TOP)
             // Wide warning text only when needed, inside the reliable lower region.
             val alertH=if(wide&&v.state!="online")SurfaceProbeLayout.statusHeight(base.height,dpi) else 0
             val body=ProbeRect(base.left,headerB,base.right,base.bottom-alertH)
@@ -168,10 +180,11 @@ class SurfaceDashboardRenderer{
             val statTop=compact?.statTop?: (gaugeBottom+margin)
             val statBottom=compact?.let{it.statTop+it.rowHeight}?: (y+h*.985f)
             val statW=(leftWidth-4*margin)/3
-            fun metricRow(metrics:List<SurfaceMetric>,top:Float,bottom:Float){
+            fun metricRow(metrics:List<SurfaceMetric>,top:Float,bottom:Float,editable:Boolean=false){
                 val rh=bottom-top
                 metrics.forEachIndexed{i,m->
                     val l=x+margin+i*(statW+margin);panel(l,top,l+statW,bottom)
+                    if(editable)hit(SurfaceFieldGroup.PRIMARY,i,l,top,l+statW,bottom)
                     val cx=l+statW/2
                     val labelSize=if(wide)statLabel else min(rh*.32f,statW*.17f)
                     val valueSize=if(wide)min(h*.070f,statW*.26f) else min(rh*.43f,statW*.26f)
@@ -180,12 +193,13 @@ class SurfaceDashboardRenderer{
                     text((if(partial)"≈" else "")+m.value(v),cx,top+rh*.78f,valueSize,statW*.92f,if(partial)p.amber else if(m==SurfaceMetric.SOC)socColor else p.ink,true)
                 }
             }
-            metricRow(options.compact,statTop,statBottom)
+            metricRow(if(wide)options.widePrimary else options.compact,statTop,statBottom,true)
             compact?.let{rows->rows.tripTop?.let{metricRow(tripMetrics,it,it+rows.rowHeight)}}
             // Capacity and battery bar use only fresh BMS SOC and Ah; no inferred capacity.
             if(!wide){
                 val slots=checkNotNull(compact);val top=slots.capacityTop;val bottom=slots.bottom
                 panel(x+margin,top,x+leftWidth-margin,bottom)
+                hit(SurfaceFieldGroup.BOTTOM,0,x+margin,top,x+leftWidth-margin,bottom)
                 val capacity=if(v.remaining!=null&&v.capacity!=null)fmt(v.remaining,1)+" / "+fmt(v.capacity,1)+" Ah" else "—"
                 text(if(options.bottomMetric==SurfaceMetric.REMAIN)"剩余容量  "+capacity else options.bottomMetric.label+"  "+options.bottomMetric.value(v),x+leftWidth/2,top+(bottom-top)*.48f,min(h*.048f,leftWidth*.052f),leftWidth-4*margin,p.ink,true)
                 val barL=x+2*margin;val barR=x+leftWidth-2*margin
@@ -204,6 +218,7 @@ class SurfaceDashboardRenderer{
                     val l=x+leftWidth+margin+(i%2)*(detailW+margin)
                     val top=rows.rowTop(i/2)
                     panel(l,top,l+detailW,top+rowH)
+                    hit(SurfaceFieldGroup.SIDE,i,l,top,l+detailW,top+rowH)
                     val cx=l+detailW/2
                     text(pair.first,cx,top+rowH*.34f,min(rowH*.28f,detailW*.16f),detailW*.92f,p.muted)
                     text(pair.second,cx,top+rowH*.78f,min(rowH*.39f,detailW*.24f),detailW*.92f,p.ink,true)
@@ -213,7 +228,7 @@ class SurfaceDashboardRenderer{
     }
 
     private fun drawCurve(c:Canvas,r:ProbeRect,v:WebDashboardSnapshot,p:Palette,o:SurfaceOptions,history:List<LiveDetailPoint>,now:Long,
-        text:(String,Float,Float,Float,Float,Int,Boolean)->Unit,panel:(Float,Float,Float,Float,Int)->Unit){
+        text:(String,Float,Float,Float,Float,Int,Boolean)->Unit,panel:(Float,Float,Float,Float,Int)->Unit,wide:Boolean,fieldHit:((SurfaceFieldHit)->Unit)?,chartTop:Int){
         val slots=SurfaceCurveModel.layout(r)
         val a=slots.arrangement
         val g=min(r.width*.015f,r.height*.015f).coerceAtLeast(1f)
@@ -231,7 +246,7 @@ class SurfaceDashboardRenderer{
             text(if(v.speedEstimated)"km/h · 预估" else "km/h",cx,core.top+ch*.48f,min(ch*.075f,cw*.13f),cw*.92f,p.muted,false)
             text(fmt(v.power,2),cx,core.top+ch*.70f,min(ch*.21f,cw*.34f),cw*.92f,powerColor,true)
             text("kW",cx,core.top+ch*.80f,min(ch*.075f,cw*.13f),cw*.92f,p.muted,false)
-            text(fmt(v.voltage,1)+" V · "+fmt(v.current,1)+" A",cx,core.top+ch*.94f,min(ch*.065f,cw*.10f),cw*.92f,p.ink,false)
+            text(if(wide)fmt(v.voltage,1)+" V · "+fmt(v.current,1)+" A" else SurfaceMetric.SOC.value(v)+" · "+SurfaceMetric.RANGE.value(v),cx,core.top+ch*.94f,min(ch*.065f,cw*.10f),cw*.92f,p.ink,false)
         }else{
             val m1=core.left+cw*.25f;val m2=core.left+cw*.75f
             text(fmt(v.speed),m1,core.top+ch*.60f,min(ch*.43f,cw*.24f),cw*.45f,speedColor,true)
@@ -241,7 +256,15 @@ class SurfaceDashboardRenderer{
             text("SOC "+SurfaceMetric.SOC.value(v),m1,core.top+ch*.94f,min(ch*.13f,cw*.06f),cw*.45f,p.green,true)
             text("续航 "+SurfaceMetric.RANGE.value(v),m2,core.top+ch*.94f,min(ch*.13f,cw*.06f),cw*.45f,p.ink,true)
         }
-        val q=slots.chart;val w=q.width.toFloat();val h=q.height.toFloat()
+        if(wide&&chartTop<r.top&&side){
+            // Redundant connection/source summary above the guaranteed live numbers.
+            panel(core.left+g,chartTop+g,core.right-g,core.top-g,p.panel)
+            val bandH=(core.top-chartTop).toFloat()
+            text(state,cx,chartTop+bandH*.40f,min(bandH*.30f,cw*.12f),cw*.93f,stateColor,true)
+            text(if(v.speedEstimated)"预估时速" else v.speedSource?.label?:"等待定位",cx,chartTop+bandH*.77f,min(bandH*.25f,cw*.10f),cw*.93f,p.muted,false)
+        }
+        val q=if(wide&&side)slots.chart.copy(top=minOf(chartTop,slots.chart.top))else slots.chart
+        val w=q.width.toFloat();val h=q.height.toFloat()
         if(w>12&&h>12){
             val metrics=listOfNotNull(o.curvePrimary,o.curveSecondary?.takeUnless{it==o.curvePrimary})
             val colors=if(o.curveSwapColors)listOf(p.amber,p.green)else listOf(p.green,p.amber)
@@ -287,12 +310,13 @@ class SurfaceDashboardRenderer{
             text("现在",rr-axis*.4f,q.bottom-h*.045f,labelSize,axis*2,p.muted,false)
         }
         val f=slots.footer;val fh=f.height.toFloat();val fw=f.width.toFloat()
-        val fields=if(a==CurveArrangement.WIDE)o.curveWideFields else if(side)listOf(SurfaceMetric.SOC,SurfaceMetric.RANGE)+o.curveCompactFields.filter{it!=SurfaceMetric.SOC&&it!=SurfaceMetric.RANGE}.take(2) else o.curveCompactFields
+        val fields=if(wide)o.curveWideFields else o.curveCompactFields
         val visible=if(a==CurveArrangement.TINY)fields.take(2)else fields
         val ww=fw/visible.size.coerceAtLeast(1)
         val hasOffline=v.rangeSnapshotAt!=null
         visible.forEachIndexed{i,m->
             val mid=f.left+ww*(i+.5f)
+            fieldHit?.invoke(SurfaceFieldHit(SurfaceFieldSlot(if(wide)SurfaceFieldGroup.CURVE_WIDE else SurfaceFieldGroup.CURVE_COMPACT,i),ProbeRect((f.left+i*ww).toInt(),f.top,(f.left+(i+1)*ww).toInt(),f.bottom)))
             text(m.label,mid,f.top+fh*.31f,min(fh*.25f,ww*.14f),ww*.94f,p.muted,false)
             text(m.value(v),mid,f.top+fh*(if(hasOffline).63f else .82f),min(fh*.36f,ww*.20f),ww*.94f,if(m==SurfaceMetric.SOC)p.green else p.ink,true)
         }

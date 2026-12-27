@@ -1,0 +1,62 @@
+package com.sockc.motodash
+
+import android.content.Context
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+
+class SurfaceThemeTest {
+    @get:Rule val compose=createComposeRule()
+    @Test fun previewUsesRealRendererAndFieldHitTargets(){
+        for(wide in listOf(false,true))for(curve in listOf(false,true))for(day in listOf(false,true)){
+            val options=SurfaceOptions().withTheme(wide,curve)
+            val r=SurfaceThemePreview.render(wide,options,day,null)
+            assertEquals(if(wide)618 else 329,r.bitmap.width)
+            assertTrue(r.bitmap.height>=if(wide)237 else 301)
+            assertTrue(r.hits.isNotEmpty())
+            r.hits.forEach{h->
+                assertTrue(h.rect.usable)
+                assertTrue(h.rect.left>=0&&h.rect.top>=0&&h.rect.right<=r.bitmap.width&&h.rect.bottom<=r.bitmap.height)
+            }
+            val group=if(curve){if(wide)SurfaceFieldGroup.CURVE_WIDE else SurfaceFieldGroup.CURVE_TOP}else SurfaceFieldGroup.PRIMARY
+            assertEquals(if(curve){if(wide)6 else 2}else 3,r.hits.count{it.slot.group==group})
+            r.bitmap.recycle()
+        }
+    }
+    @Test fun legacyPreferencesMigrateAndEditorShowsOnlySelectedTheme(){
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val p=context.getSharedPreferences("motodash",Context.MODE_PRIVATE)
+        val old=SurfaceOptions.read(context)
+        try{
+            p.edit().putString("aa_compact_metrics","SOC,TEMP,DELTA").remove("aa_wide_primary_metrics")
+                .remove("aa_curve_top_fields").putBoolean("aa_curve_compact",false).putBoolean("aa_curve_wide",true).commit()
+            val migrated=SurfaceOptions.read(context)
+            assertEquals(migrated.compact,migrated.widePrimary)
+            assertEquals(SurfaceOptions.curveTopDefault,migrated.curveTopFields)
+            migrated.copy(widePrimary=SurfaceOptions.compactDefault).save(context)
+            assertEquals(listOf(SurfaceMetric.SOC,SurfaceMetric.TEMP,SurfaceMetric.DELTA),SurfaceOptions.read(context).compact)
+            compose.setContent{MaterialTheme{Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())){Rc4SurfaceSettings()}}}
+            compose.onNodeWithText("数字指针").performClick()
+            compose.onNodeWithText("曲线参数").assertDoesNotExist()
+            compose.onNodeWithText("动态曲线").performClick()
+            compose.onNodeWithText("曲线参数").assertExists()
+            compose.onNodeWithText("全屏").performClick()
+            compose.onNodeWithText("曲线参数").assertExists()
+            compose.onNodeWithText("数字指针").performClick()
+            compose.onNodeWithText("曲线参数").assertDoesNotExist()
+            compose.runOnIdle{
+                val actual=SurfaceOptions.read(context)
+                assertTrue(actual.curveCompact);assertFalse(actual.curveWide)
+            }
+        }finally{old.save(context)}
+    }
+}

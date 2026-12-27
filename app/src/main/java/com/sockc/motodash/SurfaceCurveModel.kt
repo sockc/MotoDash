@@ -46,3 +46,19 @@ object SurfaceCurveModel{
         }
     }
 }
+
+/** Shared field identity for native drawing and the phone preview. */
+enum class SurfaceFieldGroup { PRIMARY, SIDE, TOP, BOTTOM, CURVE_WIDE, CURVE_COMPACT, CURVE_TOP }
+data class SurfaceFieldSlot(val group:SurfaceFieldGroup,val index:Int)
+data class SurfaceFieldHit(val slot:SurfaceFieldSlot,val rect:ProbeRect)
+object SurfaceThemeTap {
+    // Surface clicks only in the core's large-number region, not charts or metrics.
+    fun core(area:ProbeRect,wide:Boolean,curve:Boolean,dpi:Int,nativeTabs:Boolean):ProbeRect {
+        val body=SurfacePageLayout.content(area,dpi,wide,nativeTabs)
+        if(curve)return SurfaceCurveModel.layout(body).core
+        val top=body.top+if(wide)0 else SurfaceProbeLayout.statusHeight(body.height,dpi)
+        val right=if(wide)body.left+(body.width*.57f).toInt() else body.right
+        return ProbeRect(body.left,top,right,top+((body.bottom-top)*if(wide).62f else .42f).toInt())
+    }
+    fun contains(r:ProbeRect,x:Float,y:Float)=x.isFinite()&&y.isFinite()&&x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom
+}

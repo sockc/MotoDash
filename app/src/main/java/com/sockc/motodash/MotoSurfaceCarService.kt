@@ -113,6 +113,15 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
     private var scrolls=0;private var flings=0;private var taps=0
     private var pageEnabled=false
     private var touchArea:ProbeRect?=null
+    private var lastThemeTap=Long.MIN_VALUE
+    private fun toggleTheme(wide:Boolean){
+        val now=SystemClock.elapsedRealtime()
+        if(lastThemeTap!=Long.MIN_VALUE&&now-lastThemeTap in 0..350)return
+        lastThemeTap=now
+        val fresh=SurfaceOptions.read(carContext)
+        options=fresh.withTheme(wide,!fresh.isCurve(wide));options.saveTheme(carContext,wide)
+        publish("仪表主题切换");render()
+    }
     private fun canSwitch():Boolean{
         val layout=SurfaceProbeLayout.calculate(width,height,dpi,visible,stable)
         return running&&surface?.isValid==true&&layout!=null&&touchArea==layout.bounds&&pages.available(layout.wide)
@@ -159,7 +168,15 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
     private val callback=object:SurfaceCallback{
         override fun onClick(x:Float,y:Float){handler.post{
             taps++
-            if(!nativeTabs)changed(pages.click(touchArea?.let{SurfacePageLayout.tab(it,dpi,x,y)},SystemClock.elapsedRealtime(),canSwitch()))
+            val layout=SurfaceProbeLayout.calculate(width,height,dpi,visible,stable)?:return@post
+            val safe=touchArea?.takeIf{it==layout.bounds&&running&&surface?.isValid==true}?:return@post
+            if(!nativeTabs&&layout.wide){
+                val tab=SurfacePageLayout.tab(safe,dpi,x,y)
+                if(tab!=null){if(tab==SurfacePage.DASH&&pages.page==tab&&canSwitch())toggleTheme(true)
+                    else changed(pages.click(tab,SystemClock.elapsedRealtime(),canSwitch()));return@post}
+            }
+            if((!layout.wide||pages.page==SurfacePage.DASH)&&SurfaceThemeTap.contains(SurfaceThemeTap.core(safe,layout.wide,options.isCurve(layout.wide),dpi,nativeTabs),x,y))
+                toggleTheme(layout.wide)
         }}
         override fun onScroll(distanceX:Float,distanceY:Float){handler.post{
             scrolls++
@@ -216,7 +233,11 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
     private fun navigationTemplate():NavigationTemplate{
         // Required non-empty action strip: keep a compact icon only. Host owns placement.
         val status=Action.Builder().setIcon(icon(R.drawable.aa_status))
-            .setOnClickListener{CarToast.makeText(carContext,MonitorService.data.value.status,CarToast.LENGTH_SHORT).show()}.build()
+            .setOnClickListener{handler.post{
+                val layout=SurfaceProbeLayout.calculate(width,height,dpi,visible,stable)
+                if(running&&surface?.isValid==true&&layout!=null&&touchArea==layout.bounds&&(!layout.wide||pages.page==SurfacePage.DASH))toggleTheme(layout.wide)
+                else main.post{CarToast.makeText(carContext,MonitorService.data.value.status,CarToast.LENGTH_SHORT).show()}
+            }}.build()
         val nav=NavigationTemplate.Builder().setActionStrip(ActionStrip.Builder().addAction(status).build())
         if(hostApi>=2){
             nav.setMapActionStrip(ActionStrip.Builder().addAction(Action.Builder(Action.PAN).setIcon(icon(R.drawable.aa_swipe)).build()).build())
@@ -228,8 +249,9 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
             handler.post{
                 val next=SurfacePage.entries.firstOrNull{it.name==tabContentId}?:return@post
                 val allowed=canSwitch()
+                if(allowed&&next==SurfacePage.DASH&&pages.page==next){toggleTheme(true);return@post}
                 val didChange=pages.click(next,SystemClock.elapsedRealtime(),allowed)
-                if(didChange)changed(true) else if(allowed&&next!=pages.page)syncNativeTab(force=true)
+                if(didChange){lastThemeTap=SystemClock.elapsedRealtime();changed(true)} else if(allowed&&next!=pages.page)syncNativeTab(force=true)
             }
         }
     }

@@ -28,9 +28,11 @@ data class SurfaceOptions(val compact:List<SurfaceMetric> = compactDefault,val w
     val curveWide:Boolean=false,val curveCompact:Boolean=false,val curveSeconds:Int=60,
     val curvePrimary:LiveMetric=LiveMetric.SPEED,val curveSecondary:LiveMetric?=LiveMetric.POWER,
     val curveArea:Boolean=false,val curveFixed:Boolean=false,val curveSwapColors:Boolean=false,
-    val curveWideFields:List<SurfaceMetric> = curveWideDefault,val curveCompactFields:List<SurfaceMetric> = curveCompactDefault){
+    val curveWideFields:List<SurfaceMetric> = curveWideDefault,val curveCompactFields:List<SurfaceMetric> = curveCompactDefault,
+    val curveTopFields:List<SurfaceMetric> = curveTopDefault,val widePrimary:List<SurfaceMetric> = compact){
     companion object{
         val curveWideDefault=listOf(SurfaceMetric.SOC,SurfaceMetric.RANGE,SurfaceMetric.TRIP_DISTANCE,SurfaceMetric.AVERAGE,SurfaceMetric.DELTA,SurfaceMetric.TEMP)
+        val curveTopDefault=listOf(SurfaceMetric.TRIP_DISTANCE,SurfaceMetric.AVERAGE)
         val curveCompactDefault=listOf(SurfaceMetric.VOLTAGE,SurfaceMetric.CURRENT,SurfaceMetric.DELTA,SurfaceMetric.TEMP)
         val topDefault=listOf(SurfaceMetric.VOLTAGE,SurfaceMetric.TEMP)
         val compactDefault=listOf(SurfaceMetric.SOC,SurfaceMetric.RANGE,SurfaceMetric.DELTA)
@@ -49,17 +51,20 @@ data class SurfaceOptions(val compact:List<SurfaceMetric> = compactDefault,val w
                 LiveMetric.entries.firstOrNull{it.name==p.getString("aa_curve_primary",null)}?:LiveMetric.SPEED,
                 p.getString("aa_curve_secondary","POWER")?.let{n->LiveMetric.entries.firstOrNull{it.name==n}},
                 p.getBoolean("aa_curve_area",false),p.getBoolean("aa_curve_fixed",false),p.getBoolean("aa_curve_swap_colors",false),
-                list("aa_curve_wide_fields",curveWideDefault),list("aa_curve_compact_fields",curveCompactDefault))
+                list("aa_curve_wide_fields",curveWideDefault),list("aa_curve_compact_fields",curveCompactDefault),list("aa_curve_top_fields",curveTopDefault),list("aa_wide_primary_metrics",list("aa_compact_metrics",compactDefault)))
         }
     }
+    fun withTheme(wide:Boolean,curve:Boolean)=if(wide)copy(curveWide=curve)else copy(curveCompact=curve)
+    fun isCurve(wide:Boolean)=if(wide)curveWide else curveCompact
+    fun saveTheme(c:Context,wide:Boolean){c.getSharedPreferences("motodash",Context.MODE_PRIVATE).edit().putBoolean(if(wide)"aa_curve_wide" else "aa_curve_compact",isCurve(wide)).apply()}
     fun save(c:Context){
         c.getSharedPreferences("motodash",Context.MODE_PRIVATE).edit().putString("aa_compact_metrics",compact.joinToString(","){it.name})
-            .putString("aa_wide_metrics",wide.joinToString(","){it.name}).putInt("aa_wall_brightness",brightness).putInt("aa_wall_opacity",opacity)
+            .putString("aa_wide_primary_metrics",widePrimary.joinToString(","){it.name}).putString("aa_wide_metrics",wide.joinToString(","){it.name}).putInt("aa_wall_brightness",brightness).putInt("aa_wall_opacity",opacity)
             .putInt("aa_speed_scale",speedLimit).putInt("aa_power_scale",powerLimit).putString("aa_top_metrics",topMetrics.joinToString(","){it.name}).putString("aa_bottom_metric",bottomMetric.name)
             .putBoolean("aa_curve_wide",curveWide).putBoolean("aa_curve_compact",curveCompact).putInt("aa_curve_seconds",curveSeconds)
             .putString("aa_curve_primary",curvePrimary.name).putString("aa_curve_secondary",curveSecondary?.name?:"OFF")
             .putBoolean("aa_curve_area",curveArea).putBoolean("aa_curve_fixed",curveFixed).putBoolean("aa_curve_swap_colors",curveSwapColors)
-            .putString("aa_curve_wide_fields",curveWideFields.joinToString(","){it.name}).putString("aa_curve_compact_fields",curveCompactFields.joinToString(","){it.name}).apply()
+            .putString("aa_curve_wide_fields",curveWideFields.joinToString(","){it.name}).putString("aa_curve_compact_fields",curveCompactFields.joinToString(","){it.name}).putString("aa_curve_top_fields",curveTopFields.joinToString(","){it.name}).apply()
     }
 }
 

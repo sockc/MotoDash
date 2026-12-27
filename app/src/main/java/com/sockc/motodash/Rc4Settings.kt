@@ -5,6 +5,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -69,17 +73,47 @@ import java.util.Locale
     if(mode==RecordMode.MANUAL)OutlinedButton(enabled=d.active,onClick={MonitorService.manualRide.value=!manual}){Text(if(manual)"结束手动记录" else "开始手动记录")}
     UiHelp("最近结束原因："+(d.rideEndReason?:"—")+"。有效 BMS 和速度连续约3秒有负载的移动才开始记录；5分钟无有效骑行速度或 BMS 断流超过90秒结束。断流不补算里程/电量。充电和电池健康独立。","行程记录说明")
 }
+@Composable private fun <T> SurfaceChoice(label:String,value:T,choices:List<T>,name:(T)->String,modifier:Modifier=Modifier,onChange:(T)->Unit){
+    var open by remember{mutableStateOf(false)}
+    Box(modifier){
+        Surface(Modifier.fillMaxWidth().clickable{open=true},shape=MaterialTheme.shapes.small,color=MaterialTheme.colorScheme.surfaceVariant){
+            Row(Modifier.padding(horizontal=9.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
+                Column(Modifier.weight(1f)){Text(label,fontSize=10.sp,color=MaterialTheme.colorScheme.onSurfaceVariant);Text(name(value),fontSize=13.sp,maxLines=2)}
+                Text("⌄",fontSize=13.sp)
+            }
+        }
+        DropdownMenu(expanded=open,onDismissRequest={open=false}){
+            choices.forEach{item->DropdownMenuItem(text={Text(name(item),fontSize=13.sp)},onClick={open=false;onChange(item)})}
+        }
+    }
+}
 @Composable fun Rc4SurfaceSettings(){
     val c=LocalContext.current
     val scope=rememberCoroutineScope()
     var options by remember{mutableStateOf(SurfaceOptions.read(c))}
-    fun update(next:SurfaceOptions){options=next;next.save(c)}
+    val prefs=remember(c){c.getSharedPreferences("motodash",Context.MODE_PRIVATE)}
+    DisposableEffect(prefs){
+        val listener=android.content.SharedPreferences.OnSharedPreferenceChangeListener{_,k->
+            if(k?.startsWith("aa_")==true)options=SurfaceOptions.read(c)
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose{prefs.unregisterOnSharedPreferenceChangeListener(listener)}
+    }
+    fun update(next:SurfaceOptions){
+        // A vehicle-side theme change must not be overwritten by a field edit.
+        val fresh=SurfaceOptions.read(c)
+        val merged=next.copy(curveWide=if(next.curveWide!=options.curveWide)next.curveWide else fresh.curveWide,
+            curveCompact=if(next.curveCompact!=options.curveCompact)next.curveCompact else fresh.curveCompact)
+        options=merged;merged.save(c)
+    }
+    var wide by remember{mutableStateOf(false)}
+    val curve=options.isCurve(wide)
     var day by remember{mutableStateOf(false)}
     var revision by remember{mutableLongStateOf(0L)}
     var busy by remember{mutableStateOf(false)}
     var message by remember{mutableStateOf("")}
-    var preview by remember{mutableStateOf<android.graphics.Bitmap?>(null)}
-    LaunchedEffect(day,revision){preview=withContext(Dispatchers.IO){SurfaceWallpaper.load(c,day)}}
+    var wallpaper by remember{mutableStateOf<android.graphics.Bitmap?>(null)}
+    LaunchedEffect(day,revision){wallpaper=withContext(Dispatchers.IO){SurfaceWallpaper.load(c,day)}}
     val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri!=null){
             val targetDay=day;busy=true
@@ -90,111 +124,118 @@ import java.util.Locale
             }
         }
     }
-    Text("车机仪表样式",fontWeight=FontWeight.Bold)
-    listOf(true,false).forEach{full->
-        Text(if(full)"全屏仪表" else "分屏仪表",fontSize=12.sp)
-        val curve=if(full)options.curveWide else options.curveCompact
-        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            listOf(false,true).forEach{v->FilterChip(selected=curve==v,onClick={update(if(full)options.copy(curveWide=v)else options.copy(curveCompact=v))},label={Text(if(v)"动态曲线" else "数字指针")})}
+    var edit by remember(wide,curve){mutableStateOf<SurfaceFieldSlot?>(null)}
+    var zoom by remember{mutableStateOf(false)}
+    fun fields(group:SurfaceFieldGroup)=when(group){
+        SurfaceFieldGroup.PRIMARY->if(wide)options.widePrimary else options.compact;SurfaceFieldGroup.SIDE->options.wide
+        SurfaceFieldGroup.TOP->options.topMetrics;SurfaceFieldGroup.BOTTOM->listOf(options.bottomMetric)
+        SurfaceFieldGroup.CURVE_WIDE->options.curveWideFields;SurfaceFieldGroup.CURVE_COMPACT->options.curveCompactFields
+        SurfaceFieldGroup.CURVE_TOP->options.curveTopFields
+    }
+    fun change(slot:SurfaceFieldSlot,m:SurfaceMetric){
+        val list=fields(slot.group).toMutableList();if(slot.index !in list.indices)return
+        val old=list.indexOf(m);if(old>=0)list[old]=list[slot.index];list[slot.index]=m
+        update(when(slot.group){
+            SurfaceFieldGroup.PRIMARY->if(wide)options.copy(widePrimary=list)else options.copy(compact=list);SurfaceFieldGroup.SIDE->options.copy(wide=list)
+            SurfaceFieldGroup.TOP->options.copy(topMetrics=list);SurfaceFieldGroup.BOTTOM->options.copy(bottomMetric=m)
+            SurfaceFieldGroup.CURVE_WIDE->options.copy(curveWideFields=list);SurfaceFieldGroup.CURVE_COMPACT->options.copy(curveCompactFields=list)
+            SurfaceFieldGroup.CURVE_TOP->options.copy(curveTopFields=list)
+        })
+    }
+    fun label(slot:SurfaceFieldSlot)=when(slot.group){
+        SurfaceFieldGroup.PRIMARY->"主仪表 "+(slot.index+1);SurfaceFieldGroup.SIDE->"右侧 "+(slot.index+1)
+        SurfaceFieldGroup.TOP,SurfaceFieldGroup.CURVE_TOP->"顶部 "+(slot.index+1)
+        SurfaceFieldGroup.BOTTOM->"底部";else->"底部 "+(slot.index+1)
+    }
+    val groups=if(curve){if(wide)listOf(SurfaceFieldGroup.CURVE_WIDE)else listOf(SurfaceFieldGroup.CURVE_TOP,SurfaceFieldGroup.CURVE_COMPACT)}
+        else if(wide)listOf(SurfaceFieldGroup.PRIMARY,SurfaceFieldGroup.SIDE)else listOf(SurfaceFieldGroup.TOP,SurfaceFieldGroup.PRIMARY,SurfaceFieldGroup.BOTTOM)
+    Text("车机仪表设置",fontWeight=FontWeight.Bold)
+    Column(verticalArrangement=Arrangement.spacedBy(3.dp)){
+        Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){
+            listOf(false,true).forEach{v->FilterChip(selected=curve==v,onClick={update(options.withTheme(wide,v))},label={Text(if(v)"动态曲线" else "数字指针")},modifier=Modifier.weight(1f))}
         }
-    }
-    fun setMetric(primary:Boolean,item:LiveMetric?){
-        if(primary&&item!=null)update(options.copy(curvePrimary=item,curveSecondary=options.curveSecondary.takeUnless{it==item}))
-        else if(!primary)update(options.copy(curveSecondary=item.takeUnless{it==options.curvePrimary}))
-    }
-    listOf(true,false).forEach{primary->
-        var open by remember{mutableStateOf(false)}
-        val selected=if(primary)options.curvePrimary else options.curveSecondary
-        Box{OutlinedButton(onClick={open=true}){Text((if(primary)"主曲线" else "副曲线")+" · "+(selected?.label?:"关闭"))}
-            DropdownMenu(expanded=open,onDismissRequest={open=false}){
-                if(!primary)DropdownMenuItem(text={Text("关闭")},onClick={setMetric(false,null);open=false})
-                LiveMetric.entries.forEach{item->DropdownMenuItem(text={Text(item.label)},onClick={setMetric(primary,item);open=false})}
+        Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){
+            listOf(true,false).forEach{v->FilterChip(selected=wide==v,onClick={wide=v},label={Text(if(v)"全屏" else "分屏")},modifier=Modifier.weight(1f))}
+        }
+        Row(verticalAlignment=Alignment.CenterVertically){
+            Text("主题预览 · 模拟数据",fontSize=12.sp,modifier=Modifier.weight(1f))
+            TextButton(onClick={zoom=true},contentPadding=PaddingValues(horizontal=6.dp)){Text("放大",fontSize=12.sp)}
+        }
+        val rendered=remember(wide,options,day,wallpaper){SurfaceThemePreview.render(wide,options,day,wallpaper)}
+        SurfacePreviewImage(rendered,Modifier.fillMaxWidth(),if(wide)180.dp else 210.dp){edit=it}
+        if(zoom)androidx.compose.ui.window.Dialog(onDismissRequest={zoom=false},properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false)){
+            Card(Modifier.fillMaxWidth().padding(12.dp)){Column(Modifier.padding(8.dp)){
+                SurfacePreviewImage(rendered,Modifier.fillMaxWidth()){edit=it;zoom=false}
+                TextButton(onClick={zoom=false}){Text("关闭预览")}
             }}
-    }
-    Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){listOf(30,60,180,300).forEach{n->FilterChip(selected=options.curveSeconds==n,onClick={update(options.copy(curveSeconds=n))},label={Text("${n}s")})}}
-    Row(verticalAlignment=Alignment.CenterVertically){Text("半透明面积",Modifier.weight(1f));Switch(options.curveArea,{update(options.copy(curveArea=it))})}
-    Row(verticalAlignment=Alignment.CenterVertically){Text("时速／功率固定量程",Modifier.weight(1f));Switch(options.curveFixed,{update(options.copy(curveFixed=it))})}
-    Row(verticalAlignment=Alignment.CenterVertically){Text("交换曲线颜色",Modifier.weight(1f));Switch(options.curveSwapColors,{update(options.copy(curveSwapColors=it))})}
-    var curveFieldsWide by remember{mutableStateOf(true)}
-    Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
-        FilterChip(selected=curveFieldsWide,onClick={curveFieldsWide=true},label={Text("全屏底部字段")})
-        FilterChip(selected=!curveFieldsWide,onClick={curveFieldsWide=false},label={Text("分屏底部字段")})
-    }
-    val fields=if(curveFieldsWide)options.curveWideFields else options.curveCompactFields
-    fields.chunked(2).forEachIndexed{row,items->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)){items.forEachIndexed{col,item->
-        val i=row*2+col;var open by remember(curveFieldsWide,i){mutableStateOf(false)}
-        Box(Modifier.weight(1f)){OutlinedButton(onClick={open=true},modifier=Modifier.fillMaxWidth()){Text(item.label,fontSize=11.sp)}
-            DropdownMenu(expanded=open,onDismissRequest={open=false}){SurfaceMetric.entries.forEach{m->DropdownMenuItem(text={Text(m.label)},onClick={
-                val next=fields.toMutableList();val old=next.indexOf(m);if(old>=0)next[old]=item;next[i]=m
-                update(if(curveFieldsWide)options.copy(curveWideFields=next)else options.copy(curveCompactFields=next));open=false
-            })}}}
-    }}}
-    UiHelp("动态曲线按实际可用区域自动布局；仅使用已有实时采样，断线留白，行驶中不提供复杂设置。","曲线仪表")
-    Text("车机自定义壁纸",fontWeight=FontWeight.Bold)
-    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-        FilterChip(selected=!day,enabled=!busy,onClick={day=false},label={Text("夜间")})
-        FilterChip(selected=day,enabled=!busy,onClick={day=true},label={Text("白天")})
-        OutlinedButton(enabled=!busy,onClick={pick.launch(arrayOf("image/*"))}){Text("选择图片")}
-    }
-    preview?.let{Image(it.asImageBitmap(),contentDescription="壁纸原图预览",modifier=Modifier.fillMaxWidth().height(100.dp),contentScale=ContentScale.Crop)}
-    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-        OutlinedButton(enabled=!busy,onClick={SurfaceWallpaper.remove(c,day);revision++;message="已恢复默认"}){Text("恢复默认壁纸")}
-        if(message.isNotEmpty())Text(message,fontSize=12.sp)
-    }
-    Text("壁纸亮度 "+options.brightness+"%",fontSize=12.sp)
-    Slider(value=options.brightness.toFloat(),onValueChange={update(options.copy(brightness=it.toInt()))},valueRange=0f..40f)
-    Text("卡片不透明度 "+options.opacity+"%",fontSize=12.sp)
-    Slider(value=options.opacity.toFloat(),onValueChange={update(options.copy(opacity=it.toInt()))},valueRange=75f..100f)
-    Text("分屏与全屏字段",fontWeight=FontWeight.Bold)
-    var wide by remember{mutableStateOf(false)}
-    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-        FilterChip(selected=!wide,onClick={wide=false},label={Text("主仪表 3 项")})
-        FilterChip(selected=wide,onClick={wide=true},label={Text("全屏右侧 8 项")})
-    }
-    val list=if(wide)options.wide else options.compact
-    list.chunked(if(wide)2 else 3).forEachIndexed{row,items->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)){items.forEachIndexed{col,v->
-        val i=row*(if(wide)2 else 3)+col
-        var open by remember(wide,i){mutableStateOf(false)}
-        Box(Modifier.weight(1f)){
-            Surface(Modifier.fillMaxWidth().clickable{open=true},shape=MaterialTheme.shapes.small,color=MaterialTheme.colorScheme.surfaceVariant){Column(Modifier.padding(8.dp),horizontalAlignment=Alignment.CenterHorizontally){Text(v.label,fontSize=12.sp);Text("—",fontWeight=FontWeight.Bold)}}
-            DropdownMenu(expanded=open,onDismissRequest={open=false}){
-                SurfaceMetric.entries.forEach{item->
-                    DropdownMenuItem(text={Text(item.label)},onClick={
-                        val next=list.toMutableList();val existing=next.indexOf(item)
-                        if(existing>=0)next[existing]=v
-                        next[i]=item
-                        update(if(wide)options.copy(wide=next)else options.copy(compact=next));open=false
-                    })
+        }
+        Text("显示字段",fontWeight=FontWeight.Bold,fontSize=13.sp)
+        groups.flatMap{g->fields(g).indices.map{SurfaceFieldSlot(g,it)}}.chunked(2).forEach{row->
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                row.forEach{slot->
+                    SurfaceChoice(label(slot),fields(slot.group)[slot.index],SurfaceMetric.entries,{it.label},Modifier.weight(1f)){change(slot,it)}
+                }
+                if(row.size==1)Spacer(Modifier.weight(1f))
+            }
+        }
+        edit?.let{slot->
+            AlertDialog(onDismissRequest={edit=null},title={Text(label(slot))},text={
+                Column(Modifier.heightIn(max=380.dp).verticalScroll(rememberScrollState())){
+                    SurfaceMetric.entries.forEach{m->DropdownMenuItem(text={Text(m.label)},onClick={change(slot,m);edit=null})}
+                }
+            },confirmButton={TextButton(onClick={edit=null}){Text("取消")}})
+        }
+        if(curve){
+            Text("曲线参数",fontWeight=FontWeight.Bold,fontSize=13.sp)
+            Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                SurfaceChoice("主曲线",options.curvePrimary,LiveMetric.entries,{it.label},Modifier.weight(1f)){m->update(options.copy(curvePrimary=m,curveSecondary=options.curveSecondary.takeUnless{it==m}))}
+                SurfaceChoice<LiveMetric?>("副曲线",options.curveSecondary,listOf(null)+LiveMetric.entries.filter{it!=options.curvePrimary},{it?.label?:"关闭"},Modifier.weight(1f)){update(options.copy(curveSecondary=it))}
+            }
+            Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){listOf(30,60,180,300).forEach{n->FilterChip(selected=options.curveSeconds==n,onClick={update(options.copy(curveSeconds=n))},label={Text("${n}s",fontSize=11.sp)},modifier=Modifier.weight(1f))}}
+            Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                listOf(Triple("面积填充",options.curveArea,{v:Boolean->update(options.copy(curveArea=v))}),Triple("交换颜色",options.curveSwapColors,{v:Boolean->update(options.copy(curveSwapColors=v))}),Triple("固定量程",options.curveFixed,{v:Boolean->update(options.copy(curveFixed=v))})).forEach{(n,v,action)->
+                    FilterChip(selected=v,onClick={action(!v)},label={Text(n,fontSize=11.sp)},modifier=Modifier.weight(1f))
                 }
             }
         }
-    }
-    }}
-    Text("分屏顶部 / 底部字段",fontSize=12.sp)
-    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)){(options.topMetrics+options.bottomMetric).forEachIndexed{i,v->
-        var open by remember(i){mutableStateOf(false)}
-        Box(Modifier.weight(1f)){
-            Surface(Modifier.fillMaxWidth().clickable{open=true},shape=MaterialTheme.shapes.small,color=MaterialTheme.colorScheme.surfaceVariant){Column(Modifier.padding(8.dp),horizontalAlignment=Alignment.CenterHorizontally){Text(if(i<2)"顶部 "+(i+1) else "底部",fontSize=10.sp);Text(v.label,fontSize=12.sp)}}
-            DropdownMenu(expanded=open,onDismissRequest={open=false}){
-                SurfaceMetric.entries.forEach{item->DropdownMenuItem(text={Text(item.label)},onClick={
-                    if(i==2)update(options.copy(bottomMetric=item))else{
-                        val next=options.topMetrics.toMutableList();val existing=next.indexOf(item)
-                        if(existing>=0)next[existing]=v;next[i]=item;update(options.copy(topMetrics=next))
-                    };open=false
-                })}
+        if(!curve||options.curveFixed){
+            Text("仪表量程",fontWeight=FontWeight.Bold,fontSize=13.sp)
+            Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                SurfaceChoice("时速 km/h",options.speedLimit,listOf(80,100,120,160),{it.toString()},Modifier.weight(1f)){update(options.copy(speedLimit=it))}
+                SurfaceChoice("功率 kW",options.powerLimit,listOf(5,10,15,20),{it.toString()},Modifier.weight(1f)){update(options.copy(powerLimit=it))}
             }
         }
+        TextButton(onClick={update(when{
+            curve&&wide->options.copy(curveWideFields=SurfaceOptions.curveWideDefault)
+            curve->options.copy(curveCompactFields=SurfaceOptions.curveCompactDefault,curveTopFields=SurfaceOptions.curveTopDefault)
+            wide->options.copy(widePrimary=SurfaceOptions.compactDefault,wide=SurfaceOptions.wideDefault)
+            else->options.copy(compact=SurfaceOptions.compactDefault,topMetrics=SurfaceOptions.topDefault,bottomMetric=SurfaceMetric.REMAIN)
+        })}){Text("恢复当前布局默认字段",fontSize=12.sp)}
+        HorizontalDivider()
+        Text("公共外观",fontWeight=FontWeight.Bold,fontSize=13.sp)
+        Row(horizontalArrangement=Arrangement.spacedBy(5.dp),verticalAlignment=Alignment.CenterVertically){
+            FilterChip(selected=!day,enabled=!busy,onClick={day=false},label={Text("夜间",fontSize=12.sp)})
+            FilterChip(selected=day,enabled=!busy,onClick={day=true},label={Text("白天",fontSize=12.sp)})
+            TextButton(enabled=!busy,onClick={pick.launch(arrayOf("image/*"))},modifier=Modifier.weight(1f),contentPadding=PaddingValues(0.dp)){Text("选择壁纸",fontSize=12.sp)}
+            TextButton(enabled=!busy,onClick={SurfaceWallpaper.remove(c,day);revision++;message="已恢复默认"},contentPadding=PaddingValues(0.dp)){Text("恢复",fontSize=12.sp)}
+        }
+        if(message.isNotEmpty())Text(message,fontSize=11.sp)
+        Row(verticalAlignment=Alignment.CenterVertically){Text("壁纸亮度",fontSize=12.sp);Slider(value=options.brightness.toFloat(),onValueChange={update(options.copy(brightness=it.toInt()))},valueRange=0f..40f,modifier=Modifier.weight(1f));Text("${options.brightness}%",fontSize=12.sp)}
+        Row(verticalAlignment=Alignment.CenterVertically){Text("卡片不透明度",fontSize=12.sp);Slider(value=options.opacity.toFloat(),onValueChange={update(options.copy(opacity=it.toInt()))},valueRange=75f..100f,modifier=Modifier.weight(1f));Text("${options.opacity}%",fontSize=12.sp)}
+        UiHelp("车机点击当前仪表标签或核心数字区切换主题；宿主不传递重复标签点击时使用核心数字区或现有状态图标。全屏与分屏主题分别记忆。全屏与分屏字段独立，曲线参数和量程为公共配置。","车机仪表")
     }
+}
+@Composable private fun SurfacePreviewImage(rendered:SurfaceThemePreview.Result,modifier:Modifier,maxHeight:androidx.compose.ui.unit.Dp=460.dp,onField:(SurfaceFieldSlot)->Unit){
+    val ratio=rendered.bitmap.width.toFloat()/rendered.bitmap.height
+    val current by rememberUpdatedState(onField)
+    BoxWithConstraints(modifier,contentAlignment=Alignment.Center){
+        val width=minOf(maxWidth,maxHeight*ratio)
+        Image(rendered.bitmap.asImageBitmap(),contentDescription="当前车机主题模拟预览，点击字段编辑",
+            modifier=Modifier.width(width).aspectRatio(ratio).pointerInput(rendered){detectTapGestures{p->
+                val x=p.x/size.width*rendered.bitmap.width;val y=p.y/size.height*rendered.bitmap.height
+                rendered.hits.firstOrNull{SurfaceThemeTap.contains(it.rect,x,y)}?.let{current(it.slot)}
+            }},contentScale=ContentScale.FillBounds)
     }
-    Text("时速表量程",fontSize=12.sp)
-    Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
-        listOf(80,100,120,160).forEach{n->FilterChip(selected=options.speedLimit==n,onClick={update(options.copy(speedLimit=n))},label={Text(n.toString())})}
-    }
-    Text("功率表量程 kW",fontSize=12.sp)
-    Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
-        listOf(5,10,15,20).forEach{n->FilterChip(selected=options.powerLimit==n,onClick={update(options.copy(powerLimit=n))},label={Text(n.toString())})}
-    }
-    OutlinedButton(onClick={update(SurfaceOptions())}){Text("恢复默认仪表字段与量程")}
 }
 @Composable fun Rc4RangePanel(d:Dashboard,prefs:RidePreferences,pack:String?,offline:OfflineBattery?){
     val c=LocalContext.current
