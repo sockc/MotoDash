@@ -1826,7 +1826,7 @@ private data class AnomalyListItem(val anomaly:BatteryAnomaly?=null,val alarm:Al
         OutlinedButton(onClick={configExport.launch("MotoDash-config-"+java.time.LocalDate.now()+".json")},enabled=stopped&&!backup.busy&&!config.busy,modifier=Modifier.weight(1f)){Text("备份配置")}
         OutlinedButton(onClick={configRestore.launch(arrayOf("application/json","text/plain","application/octet-stream"))},enabled=stopped&&!backup.busy&&!config.busy,modifier=Modifier.weight(1f)){Text("恢复配置")}
     }
-    config.preview?.let{preview->AlertDialog(onDismissRequest={ConfigBackup.finish(context,null)},title={Text("配置恢复预览")},text={Text("新增 "+preview.added+" 项 · 冲突 "+preview.conflicts+" 项 · 相同 "+preview.same+" 项 · 壁纸 "+preview.wallpapers+" 张。可仅补缺或明确覆盖；不修改历史、配对和密钥。")},
+    config.preview?.let{preview->AlertDialog(onDismissRequest={ConfigBackup.finish(context,null)},title={Text("配置恢复预览")},text={Text("新增 "+preview.added+" 项 · 冲突 "+preview.conflicts+" 项 · 相同 "+preview.same+" 项 · 壁纸 "+preview.wallpapers+" 张（已有不同壁纸 "+preview.wallpaperConflicts+" 张）。可仅补缺或明确覆盖；不修改历史、配对和密钥。")},
         confirmButton={TextButton({ConfigBackup.finish(context,false)}){Text("仅补缺")}},
         dismissButton={Row{TextButton({ConfigBackup.finish(context,null)}){Text("取消")};TextButton({ConfigBackup.finish(context,true)}){Text("覆盖配置")}}})}
     if(config.message.isNotEmpty())Text(config.message,fontSize=12.sp,color=muted)
@@ -2148,7 +2148,7 @@ class DemoActivity:ComponentActivity(){
 @Composable private fun CapacityReportHistory(pack:String,r:CapacityRun){
     val c=LocalContext.current
     val window=remember(r.start,r.end){HistoryWindow(r.start,r.end)}
-    val metrics=listOf(BatteryHistoryMetric.VOLTAGE,BatteryHistoryMetric.CURRENT,BatteryHistoryMetric.SOC,BatteryHistoryMetric.REMAIN,BatteryHistoryMetric.TEMP,BatteryHistoryMetric.DELTA)
+    val metrics=listOf(BatteryHistoryMetric.VOLTAGE,BatteryHistoryMetric.CURRENT,BatteryHistoryMetric.POWER,BatteryHistoryMetric.SOC,BatteryHistoryMetric.REMAIN,BatteryHistoryMetric.TEMP,BatteryHistoryMetric.MOS,BatteryHistoryMetric.DELTA,BatteryHistoryMetric.IN,BatteryHistoryMetric.OUT)
     var metric by rememberSaveable(r.start){mutableIntStateOf(0)}
     val result by produceState<Result<Pair<BatteryTraceResult,List<BatteryAnomaly>>>?>(null,pack,window,metric){
         value=null;value=withContext(Dispatchers.IO){runCatching{BmsArchiveStore.traces(c,pack,window,listOf(metrics[metric])) to BmsArchiveStore.anomalies(c,pack,window)}}
@@ -2159,9 +2159,17 @@ class DemoActivity:ComponentActivity(){
     if(values==null)Text(if(result?.isFailure==true)"历史读取失败"else "读取检测原始采样…",fontSize=12.sp)
     else{
         val m=metrics[metric];val trace=values.first.traces.first()
-        if(trace.samples>0)HistoryChart(m.label,m.unit,m.digits,trace,window,picked,{picked=it})
+        if(trace.samples>0)HistoryChart(m.label,m.unit,m.digits,trace,window,picked,{picked=it},markers=values.second.map{it.end})
         else Text("此检测时段暂无原始曲线",fontSize=12.sp,color=muted)
-        Text("保存采样 "+values.first.sampleCount+" · 曲线缺口 "+trace.gaps+" · SOC/Ah异常组 "+values.second.size,fontSize=11.sp)
+        Text("保存采样 "+values.first.sampleCount+" · 曲线缺口 "+trace.gaps+" · 异常/事件组 "+values.second.size,fontSize=11.sp)
+        if(values.second.isNotEmpty())DetailDisclosure("原始异常与事件"){
+            var page by rememberSaveable(r.start){mutableIntStateOf(0)}
+            val pages=(values.second.size+19)/20;val current=page.coerceIn(0,pages-1)
+            values.second.sortedByDescending{it.end}.drop(current*20).take(20).forEach{event->
+                Text(formatBatteryTime(event.end)+" · "+event.point.event+" · "+fmt(event.changeAh,3)+" Ah",fontSize=12.sp,modifier=Modifier.clickable{picked=event.end})
+            }
+            Row(verticalAlignment=Alignment.CenterVertically){TextButton({page=current-1},enabled=current>0){Text("上一页")};Text("${current+1}/$pages");TextButton({page=current+1},enabled=current<pages-1){Text("下一页")}}
+        }
         Text("历史采样可能已过保留期；不从容量报告生成曲线。",fontSize=11.sp,color=muted)
     }
 }
@@ -2333,7 +2341,7 @@ class DemoActivity:ComponentActivity(){
     val km=bins.values.sumOf{it.km};val seconds=bins.values.sumOf{it.seconds}
     val best=bins.entries.filter{it.value.rankable}.minByOrNull{it.value.whKm!!}
     val maxWh=bins.values.mapNotNull{it.whKm}.maxOrNull()?:1.0
-    Text("新采集证据 "+rows.count{it.evidence?.centeredBins==centered}+"/"+rows.size+" 次 · "+fmt(km,2)+" km · "+fmt(seconds/60,1)+" min",fontSize=11.sp,color=muted)
+    Text((if(centered)"新版分档"else "旧版分档")+" · "+rows.count{it.evidence?.centeredBins==centered}+"/"+rows.size+" 次 · "+fmt(km,2)+" km · "+fmt(seconds/60,1)+" min",fontSize=11.sp,color=muted)
     Text("最省电区间 "+(best?.let{"${label(it.key)} km/h · "+fmt(it.value.whKm,1)+" Wh/km"}?:"样本不足"),fontSize=13.sp,color=mint)
     bins.forEach{(i,v)->
         Text("${label(i)} km/h · "+fmt(v.whKm,1)+" Wh/km · "+v.count+" 段",fontSize=12.sp,fontWeight=FontWeight.SemiBold)

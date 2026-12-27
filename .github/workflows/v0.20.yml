@@ -97,7 +97,7 @@ jobs:
           api-level: 35
           arch: x86_64
           script: |
-            gradle --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.sockc.motodash.BatteryPagesTest,com.sockc.motodash.SurfaceThemeTest,com.sockc.motodash.BatteryEngineStoreTest,com.sockc.motodash.EnergyPersistence019Test
+            gradle --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.sockc.motodash.BatteryPagesTest,com.sockc.motodash.SurfaceThemeTest,com.sockc.motodash.BatteryEngineStoreTest,com.sockc.motodash.EnergyPersistence019Test,com.sockc.motodash.ConfigBackup020Test
             bash scripts/export_v183_renders.sh
       - uses: actions/upload-artifact@v4
         with:

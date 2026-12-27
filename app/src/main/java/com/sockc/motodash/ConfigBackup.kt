@@ -36,7 +36,7 @@ internal object ConfigBackup{
             else->error("Unsupported configuration")
         }
     }
-    data class Preview(val added:Int,val conflicts:Int,val same:Int,val wallpapers:Int)
+    data class Preview(val added:Int,val conflicts:Int,val same:Int,val wallpapers:Int,val wallpaperConflicts:Int)
     data class Status(val busy:Boolean=false,val message:String="",val preview:Preview?=null)
     private data class Payload(val settings:Map<String,Any>,val images:Map<String,ByteArray>)
     val state=MutableStateFlow(Status())
@@ -67,7 +67,7 @@ internal object ConfigBackup{
                     }
                     val payload=Payload(values,pics);pending=payload
                     val old=prefs(c).all
-                    state.value=Status(preview=Preview(values.count{it.key !in old},values.count{it.key in old&&old[it.key]!=it.value},values.count{old[it.key]==it.value},pics.size))
+                    state.value=Status(preview=Preview(values.count{it.key !in old},values.count{it.key in old&&old[it.key]!=it.value},values.count{old[it.key]==it.value},pics.size,pics.count{(k,v)->val f=File(c.filesDir,k);f.exists()&&(f.length()!=v.size.toLong()||!f.readBytes().contentEquals(v))}))
                 }else{
                     val settings=JSONObject();prefs(c).all.forEach{(k,v)->if(type(k)!=null&&v!=null)runCatching{settings.put(k,normalize(k,v))}}
                     val images=JSONObject();wallpapers.forEach{k->val file=File(c.filesDir,k);if(file.isFile){require(file.length() in 1..4L*1024*1024);images.put(k,Base64.encodeToString(file.readBytes(),Base64.NO_WRAP))}}
