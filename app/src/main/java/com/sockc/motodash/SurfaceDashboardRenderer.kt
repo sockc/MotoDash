@@ -433,12 +433,12 @@ class SurfaceDashboardRenderer{
             tickAngles.forEachIndexed{i,angle->
                 val active=indicator.available&&angle>=minOf(indicator.start,indicator.start+indicator.sweep)&&angle<=maxOf(indicator.start,indicator.start+indicator.sweep)
                 val a=Math.toRadians(angle.toDouble());val major=if(speed)i%3==0 else i==0||i==3||i==tickAngles.lastIndex
-                val inner=rad*(if(major).76f else .83f)
+                val inner=rad*(if(major).82f else .86f)
                 line(cx+cos(a).toFloat()*inner,cy+sin(a).toFloat()*inner,cx+cos(a).toFloat()*rad*.90f,cy+sin(a).toFloat()*rad*.90f,if(active)accent else p.muted,if(major)1.3f else .8f)
             }
             fun scaleLabel(angle:Float,label:String){
                 val a=Math.toRadians(angle.toDouble())
-                text(label,cx+cos(a).toFloat()*rad*.78f,cy+sin(a).toFloat()*rad*.78f+rad*.045f,rad*.145f,rad*.48f,p.muted)
+                text(label,cx+cos(a).toFloat()*rad*.65f,cy+sin(a).toFloat()*rad*.65f+rad*.045f,rad*.145f,rad*.48f,p.muted)
             }
             if(speed){
                 scaleLabel(150f,"0");scaleLabel(270f,(o.speedLimit/2).toString());scaleLabel(390f,o.speedLimit.toString())
