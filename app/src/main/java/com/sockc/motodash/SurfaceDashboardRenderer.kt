@@ -326,7 +326,7 @@ class SurfaceDashboardRenderer{
         }
         fun number(cx:Float,t:Float,b:Float,ww:Float,speed:Boolean,italic:Boolean=false){
             val hh=b-t
-            val size=min(hh*(if(speed).60f else .49f),ww*(if(speed).66f else .41f))
+            val size=minOf(hh*(if(speed).60f else .49f),ww*(if(speed).66f else .41f),((b-maxOf(t,safeTop.toFloat()))*.87f).coerceAtLeast(3f))
             val baseline=maxOf(t+hh*.64f,safeTop+size*.79f)
             text(if(speed)fmt(v.speed)else fmt(v.power,2),cx,baseline,size,ww*.96f,if(speed)speedColor else powerColor,true,italic)
             text(if(speed){if(v.speedEstimated)"km/h · 预估" else "km/h"}else if(v.power?.let{it<0}==true)"kW · 充入" else "kW",cx,baseline+min(hh*.18f,ww*.12f),min(hh*.14f,ww*.105f),ww*.94f,p.muted)
@@ -421,7 +421,8 @@ class SurfaceDashboardRenderer{
                     val path=android.graphics.Path()
                     run.forEachIndexed{j,(at,n)->if(j==0)path.moveTo(xx(at),yy(n,i)) else path.lineTo(xx(at),yy(n,i))}
                     if(o.curveArea&&run.size>1){
-                        val fill=android.graphics.Path(path);fill.lineTo(xx(run.last().first),base);fill.lineTo(xx(run.first().first),base);fill.close()
+                        val zero=if(m==LiveMetric.POWER||m==LiveMetric.CURRENT)yy(0.0,i)else base
+                        val fill=android.graphics.Path(path);fill.lineTo(xx(run.last().first),zero);fill.lineTo(xx(run.first().first),zero);fill.close()
                         paint.style=Paint.Style.FILL;paint.color=colors[i];paint.alpha=25;c.drawPath(fill,paint);paint.alpha=255
                     }
                     if(run.size==1){paint.style=Paint.Style.FILL;paint.color=colors[i];c.drawCircle(xx(run[0].first),yy(run[0].second,i),2f,paint)}
@@ -469,23 +470,23 @@ class SurfaceDashboardRenderer{
                     cut(x+w*.775f,artT+mh*.09f,rr,mainB-g,cyan,true)
                     soc(x+w*.125f,safeT,mainB,w*.18f,true)
                     range(x+w*.875f,safeT,mainB,w*.18f)
-                    number(x+w*.39f,safeT,mainB-contentH*.24f,w*.25f,true,true)
-                    number(x+w*.61f,safeT,mainB-contentH*.24f,w*.22f,false,true)
+                    number(x+w*.39f,artT,mainB-contentH*.24f,w*.25f,true,true)
+                    number(x+w*.61f,artT,mainB-contentH*.24f,w*.22f,false,true)
                     historyBars(x+w*.28f,mainB-contentH*.27f,x+w*.72f,mainB-g,false)
                 }
                 SurfaceView.RACE->{
                     cut(x+w*.025f,artT+mh*.06f,x+w*.28f,mainB,red,true)
                     cut(x+w*.72f,artT+mh*.06f,x+w*.975f,mainB,red,true)
                     soc(x+w*.155f,safeT,mainB,w*.21f,true)
-                    number(x+w*.50f,safeT,mainB-contentH*.28f,w*.40f,true,true)
+                    number(x+w*.50f,artT,mainB-contentH*.28f,w*.40f,true,true)
                     arrows(x+w*.325f,mainB-contentH*.25f,x+w*.675f,mainB-g*2)
-                    number(x+w*.845f,safeT,safeT+contentH*.56f,w*.23f,false,true)
+                    number(x+w*.845f,artT,safeT+contentH*.56f,w*.23f,false,true)
                     range(x+w*.845f,safeT+contentH*.57f,mainB,w*.24f)
                 }
                 SurfaceView.MINIMAL->{
-                    number(x+w*.235f,safeT,mainB-contentH*.10f,w*.39f,true,true)
+                    number(x+w*.235f,artT,mainB-contentH*.10f,w*.39f,true,true)
                     line(x+w*.41f,safeT+contentH*.10f,x+w*.41f,mainB-contentH*.25f,track)
-                    number(x+w*.57f,safeT,mainB-contentH*.10f,w*.30f,false)
+                    number(x+w*.57f,artT,mainB-contentH*.10f,w*.30f,false)
                     val socY=safeT+contentH*.29f
                     battery(x+w*.77f,socY-contentH*.075f,x+w*.85f,socY+contentH*.075f,false)
                     text(SurfaceMetric.SOC.value(v),x+w*.91f,socY+contentH*.07f,min(contentH*.22f,w*.11f),w*.15f,socColor,true)
@@ -493,10 +494,10 @@ class SurfaceDashboardRenderer{
                     bar(x+w*.055f,mainB-contentH*.12f,x+w*.715f,mainB-g)
                 }
                 else->{
-                    number(x+w*.115f,safeT,safeT+contentH*.52f,w*.21f,true,true)
+                    number(x+w*.115f,artT,safeT+contentH*.52f,w*.21f,true,true)
                     soc(x+w*.115f,safeT+contentH*.51f,mainB,w*.19f,true)
                     chart(x+w*.225f,artT,x+w*.775f,mainB,true)
-                    number(x+w*.89f,safeT,safeT+contentH*.52f,w*.20f,false)
+                    number(x+w*.89f,artT,safeT+contentH*.52f,w*.20f,false)
                     range(x+w*.89f,safeT+contentH*.52f,mainB,w*.20f)
                 }
             }

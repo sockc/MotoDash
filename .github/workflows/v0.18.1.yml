@@ -123,14 +123,7 @@ jobs:
           arch: x86_64
           script: |
             gradle --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.sockc.motodash.BatteryPagesTest,com.sockc.motodash.SurfaceThemeTest,com.sockc.motodash.BatteryEngineStoreTest
-            mkdir -p theme-render
-            for theme in GT CYBER RACE MINIMAL CURVE; do
-              for size in wide compact; do
-                name="$theme-$size.png"
-                adb exec-out run-as com.sockc.motodash cat "files/theme-render-v181/$name" > "theme-render/$name"
-                test -s "theme-render/$name"
-              done
-            done
+            bash scripts/export_theme_renders.sh
       - uses: actions/upload-artifact@v4
         with:
           name: v0.18.1-real-render

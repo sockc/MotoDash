@@ -36,11 +36,17 @@ class SurfaceThemeTest {
             if(theme!=SurfaceView.POINTER){
                 assertFalse(r.hits.any{it.slot.group==SurfaceFieldGroup.BOTTOM})
                 if(!day&&scene==0){
-                    val context=InstrumentationRegistry.getInstrumentation().targetContext
-                    val folder=java.io.File(context.filesDir,"theme-render-v181").apply{mkdirs()}
-                    java.io.File(folder,"${theme.name}-${if(wide)"wide" else "compact"}.png").outputStream().use{
-                        assertTrue(r.bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))
-                    }
+                    // Write through UiAutomation shell stdin, independent of APK/data cleanup.
+                    val automation=InstrumentationRegistry.getInstrumentation().uiAutomation
+                    val name="${theme.name}-${if(wide)"wide" else "compact"}.png"
+                    val fds=automation.executeShellCommandRw("cat > /data/local/tmp/motodash-v181-$name")
+                    try{
+                        android.os.ParcelFileDescriptor.AutoCloseOutputStream(fds[1]).use{
+                            assertTrue(r.bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))
+                        }
+                        android.os.ParcelFileDescriptor.AutoCloseInputStream(fds[0]).use{it.readBytes()}
+                    }finally{fds.forEach{runCatching{it.close()}}}
+
                 }
             }
             r.bitmap.recycle()
