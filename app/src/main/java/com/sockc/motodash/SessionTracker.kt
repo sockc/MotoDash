@@ -71,7 +71,7 @@ class SessionTracker(private val ids:()->String={UUID.randomUUID().toString()}){
         record=null;last=null;lastObserved=null;lastMoving=null;lastCheckpoint=0.0;clearGap()
         return if(r!=null&&r.qualified&&s!=null)checkpoint(r.copy(gapEnd=gap&&r.kind==SessionKind.CHARGE),s) else null
     }
-    fun step(input:SessionSample?,keepRide:Boolean=false):List<SessionCheckpoint>{
+    fun step(input:SessionSample?,keepRide:Boolean=false,trackCharge:Boolean=true):List<SessionCheckpoint>{
         val out=mutableListOf<SessionCheckpoint>()
         val s=input?.takeIf{it.pack.isNotBlank()&&it.power.isFinite()&&it.current.isFinite()&&(it.speed==null||it.speed.isFinite()&&it.speed in 0.0..216.0)}
         // Separate the integration baseline from the last observed checkpoint.
@@ -106,7 +106,7 @@ class SessionTracker(private val ids:()->String={UUID.randomUUID().toString()}){
             keepRide&&prevKind==SessionKind.RIDE->SessionKind.RIDE
             moving->SessionKind.RIDE
             charging&&s.speed==null&&prevKind==SessionKind.RIDE->null
-            charging->SessionKind.CHARGE
+            charging&&trackCharge->SessionKind.CHARGE
             prevKind==SessionKind.RIDE&&s.speed!=null&&lastMoving?.let{s.elapsed-it<=RideGate.IDLE_MS}==true->SessionKind.RIDE
             else->null
         }
@@ -189,8 +189,8 @@ object SessionStats{
         val km=chosen.sumOf{it.km};val wh=chosen.sumOf{it.pairedWh?:it.netWh}
         return if(km>=3.0&&wh>0)(wh/km).takeIf{it.isFinite()&&it in 5.0..300.0} else null
     }
-    fun range(remaining:Double?,consumption:Double?,nominalV:Double=72.0,reserve:Int=10):Double? =
-        if(remaining!=null&&remaining.isFinite()&&remaining>=0&&consumption!=null&&consumption.isFinite()&&consumption>0&&nominalV.isFinite()&&nominalV in 12.0..150.0&&reserve in 0..40)remaining*nominalV*(1-reserve/100.0)/consumption else null
+    fun range(remaining:Double?,consumption:Double?,nominalV:Double=72.0,reserve:Int=10,ratedAh:Double=135.0):Double? =
+        RangeReserve.range(remaining,consumption,nominalV,reserve,ratedAh)
     fun csv(rows:List<SessionRecord>):String=buildString{
         appendLine("id,pack,kind,start_iso,end_iso,observed_seconds,distance_km,discharge_Wh,returned_or_charge_Wh,charge_Ah,SOC_start,SOC_end,max_delta_mV,max_temp_C,max_speed_kmh,gps_missing,discharge_Ah,net_Ah,km_per_Ah,Ah_per_km,Wh_per_km,average_moving_kmh,paired_Wh,paired_Ah,paired_seconds,moving_seconds,estimated_seconds,speed_coverage_pct,bms_coverage_pct,range_eligible,net_discharge_Wh,wall_seconds,stationary_paired_seconds,bms_missing_seconds,speed_unpaired_seconds,net_counter_Ah,net_counter_minus_integrated_Ah,realtime_sample_peak_out_W,realtime_sample_peak_in_W,realtime_sample_peak_out_A,realtime_sample_peak_in_A,min_sample_voltage_V,first_sample_remaining_Ah,last_sample_remaining_Ah,speed_sources,source_switches,soc_jumps,route_point_count")
         rows.forEach{r->

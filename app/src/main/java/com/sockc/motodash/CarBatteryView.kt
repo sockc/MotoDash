@@ -22,7 +22,7 @@ data class CarBatteryView(val connection:String,val capacity:String,val power:St
                 "— % · — Ah","— kW · — V","— mV · — km",
                 speedText,"— % · — Ah","— kW","— mV","— km",if(d.active)"— V · 等待数据" else "— V · 未连接")
             val consumption=SessionStats.recentConsumption(SessionStats.combined(history,d.session),d.pack)
-            val range=SessionStats.range(b.remaining,consumption,prefs.nominalV,prefs.reserve)
+            val range=SessionStats.range(b.remaining,consumption,prefs.nominalV,prefs.reserve,prefs.ratedAh)
             val state=when{b.protection!=0L->"BMS 报告保护";hasWarning(b.warning)||d.reminders.isNotEmpty()->"请停车后核对电池";else->"BMS 已连接"}
             val shortState=when{b.protection!=0L->"保护";hasWarning(b.warning)||d.reminders.isNotEmpty()->"核对电池";else->"在线"}
             return CarBatteryView(state,"${b.soc}% · ${fmt(b.remaining)} / ${fmt(b.capacity)} Ah",
@@ -33,4 +33,5 @@ data class CarBatteryView(val connection:String,val capacity:String,val power:St
         }
     }
 }
+
 

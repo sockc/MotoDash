@@ -237,7 +237,7 @@ private fun batteryMode(b:Battery?)=when {
     else -> "待机"
 }
 private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val consumption:Double?,val prefs:RidePreferences=RidePreferences(),val demo:Boolean=false,val trip:SessionRecord?=null,val speedEstimated:Boolean=false,val batteryDisplay:BatteryDisplay?=null){
-    val range=if(batteryDisplay!=null)batteryDisplay.range(consumption,prefs)else SessionStats.range(b?.remaining,consumption,prefs.nominalV,prefs.reserve)
+    val range=if(batteryDisplay!=null)batteryDisplay.range(consumption,prefs)else SessionStats.range(b?.remaining,consumption,prefs.nominalV,prefs.reserve,prefs.ratedAh)
     fun display(metric:DashMetric)=when(metric){
         DashMetric.RANGE -> fmt(range,0)+" km"
         DashMetric.DELTA -> (b?.delta?.toString()?:"—")+" mV"
@@ -1065,7 +1065,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                 if(selected==r.id){Text("最大压差 "+r.maxDelta+" mV · 最高温度 "+r.maxTemp+" °C",fontSize=12.sp,color=muted);if(r.kind==SessionKind.RIDE){
                     Text("放电 "+fmt(r.dischargeAh,2)+" Ah · 净耗 "+fmt(r.netWh/1000,3)+" kWh · 每公里 "+fmt(r.ahPerKm,3)+" Ah · 平均 "+fmt(r.averageKmh,1)+" km/h",fontSize=12.sp,color=muted)
                     if(r.dischargeAh==null)Text("旧记录未采集放电容量，不计算历史电效。",fontSize=11.sp,color=muted)
-                };if(r.kind==SessionKind.CHARGE){ChargeSessionEvidence(r,raw,r.id in bills);ChargeCounterPanel(r);if(active?.id?.let{it in ChargeContinuity.rawIds(r)}!=true){ChargeBillEditor(r,bills[r.id],cycles.firstOrNull{it.endingId==r.id});ChargeGroupEditor(r,raw,grouped,bills,links,active?.id)}};SessionDetail(r)}
+                };if(r.kind==SessionKind.CHARGE){ChargeSessionEvidence(r,raw,r.id in bills,active?.id?.let{it in ChargeContinuity.rawIds(r)}==true);ChargeCounterPanel(r);if(active?.id?.let{it in ChargeContinuity.rawIds(r)}!=true){ChargeBillEditor(r,bills[r.id],cycles.firstOrNull{it.endingId==r.id});ChargeGroupEditor(r,raw,grouped,bills,links,active?.id)}};SessionDetail(r)}
             }
         }
     }
@@ -1596,7 +1596,7 @@ private data class AnomalyListItem(val anomaly:BatteryAnomaly?=null,val alarm:Al
     if(!history.loaded){Text("正在读取历史…",color=muted);return}
     history.error?.let{Text(it,color=amber,fontSize=12.sp)}
     val summary=remember(history.rows,pack,active?.id){CapacityAnalysis.summarize(history.rows,pack,active?.id)}
-    val range=remember(history.rows,pack,active?.id,b?.remaining,p,selected){CapacityAnalysis.range(history.rows,pack,active?.id,if(selected!=null)selected.remaining else b?.remaining,p)}
+    val range=remember(history.rows,pack,active?.id,b?.remaining,p,selected){CapacityAnalysis.range(history.rows,pack,active?.id,if(selected!=null)selected.remaining else b?.remaining,p,selected?.learnedCapacity)}
     val context=LocalContext.current
     val candidates=remember(history.rows,summary){history.rows.filter{r->summary.samples.any{it.id==r.id}}}
     var anomalies by remember(pack,candidates){mutableStateOf<Set<String>?>(null)}
@@ -1748,7 +1748,7 @@ private data class AnomalyListItem(val anomaly:BatteryAnomaly?=null,val alarm:Al
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
         OutlinedTextField(voltage,{voltage=it.take(8)},label={Text("标称 V")},singleLine=true,modifier=Modifier.weight(1f))
         OutlinedTextField(capacity,{capacity=it.take(8)},label={Text("额定 Ah")},singleLine=true,modifier=Modifier.weight(1f))
-        OutlinedTextField(reserve,{reserve=it.take(3)},label={Text("预留 %")},singleLine=true,modifier=Modifier.weight(1f))
+        OutlinedTextField(reserve,{reserve=it.take(3)},label={Text("整包预留 %")},singleLine=true,modifier=Modifier.weight(1f))
     }
     val v=voltage.toDoubleOrNull();val a=capacity.toDoubleOrNull();val r=reserve.toIntOrNull()
     Button(onClick={if(v!=null&&a!=null&&r!=null)update(p.copy(nominalV=v,ratedAh=a,reserve=r))},enabled=v!=null&&v in 12.0..150.0&&a!=null&&a in 1.0..1000.0&&r!=null&&r in 0..40,modifier=Modifier.fillMaxWidth()){Text("保存估算参数")}
@@ -1989,6 +1989,11 @@ class DemoActivity:ComponentActivity(){
     Text("当前仪表："+selected.source+" · "+selected.confidence.label+(if(!live)" · 离线快照"else ""),fontSize=12.sp,color=muted)
     s?.let{
         Text("Dash "+it.basis.label+" · "+it.confidence.label+" · "+formatBatteryTime(it.last.wall),fontSize=11.sp,color=muted)
+        Text("独立满充基准 "+(if(it.sinceFull)"已校准" else "待校准")+" · 固定预留 "+fmt(selected.reserveCapacity(prefs)?.times(prefs.reserve/100.0),2)+" Ah",fontSize=12.sp)
+        it.witness?.let{w->
+            val counter=CounterReconciliation.between(w.start.wall,it.last.wall,w.start.inAh,w.start.outAh,it.last.inAh,it.last.outAh)
+            Text("当前计数对账差 充/放 "+fmt(counter?.input?.minus(w.totals.input),3)+" / "+fmt(counter?.output?.minus(w.totals.output),3)+" Ah",fontSize=12.sp)
+        }
         val diff=if(raw!=null&&it.remaining!=null)it.remaining-raw.remaining else null
         Text("容量差 "+fmt(diff,3)+" Ah · 未知/参考缺口 "+it.unknownGaps+" 次",fontSize=12.sp)
         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
@@ -2071,8 +2076,8 @@ class DemoActivity:ComponentActivity(){
     Row(verticalAlignment=Alignment.CenterVertically){
         Text("检测报告 · ${s.reports.size} 条",Modifier.weight(1f),fontWeight=FontWeight.Bold)
         if(s.reports.isNotEmpty())CsvExportButton("MotoDash-capacity-reports.csv"){writer->
-            writer.appendLine("start_iso,end_iso,direction,rated_Ah,net_Ah,start_SOC,end_SOC,out_Ah,in_Ah,out_Wh,in_Wh,observed_seconds,coverage,gaps,counter_out_Ah,counter_in_Ah,counters_valid")
-            s.reports.forEach{r->writer.appendLine(listOf(java.time.Instant.ofEpochMilli(r.start),java.time.Instant.ofEpochMilli(r.end),if(r.charge)"charge" else "discharge",r.rated,r.netAh,r.startSoc,r.endSoc,r.totals.outAh,r.totals.inAh,r.totals.outWh,r.totals.inWh,r.totals.seconds,r.coverage,r.gaps,r.counterOut,r.counterIn,r.validCounters).joinToString(","){csvCell(it)})}
+            writer.appendLine("start_iso,end_iso,direction,rated_Ah,net_Ah,start_SOC,end_SOC,out_Ah,in_Ah,out_Wh,in_Wh,observed_seconds,coverage,gaps,counter_out_Ah,counter_in_Ah,counters_valid,recovered_in_Ah,recovered_out_Ah,reference_in_Ah,reference_out_Ah,accounted_coverage,unresolved_gaps,corrected_net_Ah")
+            s.reports.forEach{r->writer.appendLine(listOf(java.time.Instant.ofEpochMilli(r.start),java.time.Instant.ofEpochMilli(r.end),if(r.charge)"charge" else "discharge",r.rated,r.netAh,r.startSoc,r.endSoc,r.totals.outAh,r.totals.inAh,r.totals.outWh,r.totals.inWh,r.totals.seconds,r.coverage,r.gaps,r.counterOut,r.counterIn,r.validCounters,r.recoveredIn.takeIf{r.trackingGaps},r.recoveredOut.takeIf{r.trackingGaps},r.referenceIn.takeIf{r.trackingGaps},r.referenceOut.takeIf{r.trackingGaps},r.accountedCoverage,r.unresolvedGaps,r.correctedNetAh).joinToString(","){csvCell(it)})}
         }
     }
     s.reports.drop(current*10).take(10).forEach{r->
@@ -2092,6 +2097,15 @@ class DemoActivity:ComponentActivity(){
     Text("实测放/充 "+fmt(r.totals.outAh,2)+" / "+fmt(r.totals.inAh,2)+" Ah · "+fmt(r.totals.outWh/1000,3)+" / "+fmt(r.totals.inWh/1000,3)+" kWh",fontSize=12.sp)
     Text("累计计数差 放/充 "+fmt(r.counterOut,2)+" / "+fmt(r.counterIn,2)+" Ah"+if(!r.validCounters)" · 计数器异常" else "",fontSize=12.sp)
     Text("实测 "+fmt(r.totals.seconds/60,1)+" min · 时间覆盖 "+fmt(r.coverage*100,1)+"% · 缺口 "+r.gaps+" 次",fontSize=12.sp,color=if(r.gaps>0)amber else muted)
+    if(r.trackingGaps){
+        Text("计数恢复 充/放 "+fmt(r.recoveredIn,3)+" / "+fmt(r.recoveredOut,3)+" Ah · 未验证参考 "+fmt(r.referenceIn,3)+" / "+fmt(r.referenceOut,3)+" Ah",fontSize=12.sp)
+        Text("对账覆盖 "+fmt(r.accountedCoverage?.times(100),1)+"% · 未确认缺口 "+r.unresolvedGaps+" · "+if(r.correctedNetAh!=null)"计数对账通过"else "证据不足",fontSize=12.sp,color=if(r.correctedNetAh==null)amber else muted)
+        Text("含计数恢复净容量 "+fmt(r.correctedNetAh,3)+" Ah（非全程实测）",fontSize=12.sp)
+        if(r.gapEvidence.isNotEmpty())DetailDisclosure("逐段缺口对账"){
+            r.gapEvidence.forEach{g->Text(formatBatteryTime(g.start)+" → "+formatBatteryTime(g.end)+" · 充/放 "+fmt(g.input,3)+" / "+fmt(g.output,3)+" Ah · "+if(g.verified)"计数恢复"else "未确认",fontSize=11.sp)}
+            if(r.omittedGaps>0)Text("另有 "+r.omittedGaps+" 个缺口未保留详情，不计入恢复值。",fontSize=11.sp,color=amber)
+        }
+    }else if(r.gaps>0)Text("旧报告未保存逐段计数证据，不追补缺口容量。",fontSize=11.sp,color=muted)
 }
 @Composable private fun ElectricityPriceSettings(){
     val c=LocalContext.current
@@ -2264,7 +2278,7 @@ private fun chargeDuration(sec:Double):String{
     val n=sec.coerceAtLeast(0.0).toLong()
     return "%02d:%02d:%02d".format(Locale.US,n/3600,n/60%60,n%60)
 }
-@Composable private fun ChargeSessionEvidence(r:SessionRecord,raw:List<SessionRecord>,confirmed:Boolean){
+@Composable private fun ChargeSessionEvidence(r:SessionRecord,raw:List<SessionRecord>,confirmed:Boolean,live:Boolean){
     val c=LocalContext.current
     val parts=remember(r.segments,r.id,raw){val ids=ChargeContinuity.rawIds(r);raw.filter{it.id in ids}.sortedBy{it.start}}
     val d=remember(r,parts){ChargeContinuity.breakdown(r,parts)}
@@ -2275,7 +2289,10 @@ private fun chargeDuration(sec:Double):String{
         pause=pair?.first;events=pair?.second
     }
     Text("有效实测 "+chargeDuration(d.measuredSeconds)+" · 总历时 "+chargeDuration(d.wallSeconds),fontSize=12.sp)
-    Text("观测到暂停 "+(pause?.let{chargeDuration(it.pauseSeconds)}?:"—")+" · 其他已观察间隔 "+(pause?.let{chargeDuration((it.observedGapSeconds-it.pauseSeconds).coerceAtLeast(0.0))}?:"—")+" · 未覆盖 "+(pause?.let{chargeDuration((d.missingSeconds-it.observedGapSeconds).coerceAtLeast(0.0))}?:chargeDuration(d.missingSeconds))+" · 分段间隔 "+d.gapCount+" 个",fontSize=12.sp,color=muted)
+    if(d.persistedPauseSeconds!=null){
+        Text("会话 "+when(d.phase){ChargePhase.CHARGING->if(live)"进行中"else "待续接";ChargePhase.PAUSED->"暂停 / 等待确认";ChargePhase.COMPLETE->"结束";else->"连续性待确认"}+(if(d.inferred)" · 含推定续接"else "")+" · 暂停 "+chargeDuration(d.persistedPauseSeconds)+" · 离线 "+chargeDuration(d.persistedOfflineSeconds?:0.0),fontSize=12.sp,color=muted)
+        Text("计数恢复 "+fmt(d.recoveredAh,3)+" Ah · 未验证参考 "+fmt(d.referenceAh,3)+" Ah · 未确认缺口 "+d.unknownGaps,fontSize=12.sp)
+    }else Text("观测到暂停 "+(pause?.let{chargeDuration(it.pauseSeconds)}?:"—")+" · 其他已观察间隔 "+(pause?.let{chargeDuration((it.observedGapSeconds-it.pauseSeconds).coerceAtLeast(0.0))}?:"—")+" · 未覆盖 "+(pause?.let{chargeDuration((d.missingSeconds-it.observedGapSeconds).coerceAtLeast(0.0))}?:chargeDuration(d.missingSeconds))+" · 分段间隔 "+d.gapCount+" 个",fontSize=12.sp,color=muted)
     Text("BMS 累计充电时间差 "+(d.bmsChargeSeconds?.let{chargeDuration(it.toDouble())}?:"—")+" · 间隔计数 "+fmt(d.counterGapAh,3)+" Ah",fontSize=12.sp,color=muted)
     Text("实测净充入 "+fmt(r.netAh?.let{-it},3)+" Ah / "+fmt(-r.netWh/1000,3)+" kWh · 起止电压 "+fmt(r.evidence?.firstV,2)+" → "+fmt(r.evidence?.lastV,2)+" V",fontSize=12.sp)
     val jumps=events?.filter{it.jumps.isNotEmpty()}

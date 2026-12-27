@@ -25,9 +25,9 @@ class CapacityAnalysisTest {
         val s=CapacityAnalysis.range(rows,"pack1","active",100.0,p)
         assertEquals(3,s.rides)
         assertEquals(40.0,s.typicalWhKm!!,0.001)
-        assertEquals(162.0,s.typicalKm!!,0.001)
-        assertEquals(129.6,s.shortKm!!,0.001)
-        assertEquals(216.0,s.longKm!!,0.001)
+        assertEquals(155.7,s.typicalKm!!,0.001)
+        assertEquals(124.56,s.shortKm!!,0.001)
+        assertEquals(207.6,s.longKm!!,0.001)
         assertNull(CapacityAnalysis.range(rows,"pack1","active",null,p).typicalKm)
         assertNull(CapacityAnalysis.range(rows.take(2),"pack1",null,100.0,p).typicalKm)
     }
@@ -51,3 +51,4 @@ class CapacityAnalysisTest {
         assertEquals(15,AlarmEvent.from("pack1",123,Reminder.SOC,b,p).measured)
     }
 }
+

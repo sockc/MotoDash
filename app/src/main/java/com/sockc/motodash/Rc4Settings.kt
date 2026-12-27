@@ -314,7 +314,7 @@ import java.util.Locale
                 Text(label,fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(value,fontSize=24.sp,fontWeight=FontWeight.Bold,color=metricToneColor(MetricColorEngine.soc(display.soc,b?.soc?.toDouble(),live==null,live?.protection?.let{it!=0L}==true,dynamicMetricColors())))
                 if(label=="综合剩余续航")Text(fmt(overall.consumption,1)+" Wh/km · "+if(overall.reference)"参考" else "估算",fontSize=11.sp)
-                else Text("预留 "+prefs.reserve+"%",fontSize=11.sp)
+                else Text("整包预留 "+prefs.reserve+"%",fontSize=11.sp)
             }}
         }
     }

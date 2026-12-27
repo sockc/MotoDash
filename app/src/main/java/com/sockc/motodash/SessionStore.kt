@@ -69,11 +69,12 @@ object SessionStore{
             runCatching{rows(db(app))}.onSuccess{state.value=SessionHistory(it,true)}.onFailure{state.value=state.value.copy(error="读取本地历史失败")}
         }
     }
-    fun save(context:Context,checkpoint:SessionCheckpoint){
+    fun save(context:Context,checkpoint:SessionCheckpoint)=save(context,checkpoint.record,checkpoint.point)
+    fun save(context:Context,r:SessionRecord,p:SessionPoint?){
         val app=context.applicationContext
         worker.execute{
             runCatching{
-                val d=db(app);val r=checkpoint.record;val p=checkpoint.point
+                val d=db(app)
                 d.beginTransaction()
                 try{
                     val values=ContentValues().apply{
@@ -84,8 +85,8 @@ object SessionStore{
                         put("gap_end",if(r.gapEnd)1 else 0);put("evidence",r.evidence?.let(EvidenceCodec::encode))
                     }
                     check(d.insertWithOnConflict("sessions",null,values,SQLiteDatabase.CONFLICT_REPLACE)!=-1L)
-                    val point=ContentValues().apply{put("id",p.id);put("second",p.second);put("delta",p.delta);put("temp",p.temp);put("at",p.at?.toDouble());put("voltage",p.voltage);put("current",p.current);put("power",p.power);put("speed",p.speed);put("soc",p.soc?.toDouble());put("remaining",p.remaining)}
-                    check(d.insertWithOnConflict("points",null,point,SQLiteDatabase.CONFLICT_REPLACE)!=-1L)
+                    if(p!=null){val point=ContentValues().apply{put("id",p.id);put("second",p.second);put("delta",p.delta);put("temp",p.temp);put("at",p.at?.toDouble());put("voltage",p.voltage);put("current",p.current);put("power",p.power);put("speed",p.speed);put("soc",p.soc?.toDouble());put("remaining",p.remaining)}
+                    check(d.insertWithOnConflict("points",null,point,SQLiteDatabase.CONFLICT_REPLACE)!=-1L)}
                     d.setTransactionSuccessful()
                 }finally{d.endTransaction()}
                 rows(d)

@@ -13,7 +13,9 @@ data class ChargeLink(val previousId:String,val join:Boolean){
     }
 }
 data class ChargeBreakdown(val measuredSeconds:Double,val wallSeconds:Double,val missingSeconds:Double,
-    val gapCount:Int,val counterGapAh:Double?,val bmsChargeSeconds:Long?,val gapChargeSeconds:Long?)
+    val gapCount:Int,val counterGapAh:Double?,val bmsChargeSeconds:Long?,val gapChargeSeconds:Long?,
+    val persistedPauseSeconds:Double?=null,val persistedOfflineSeconds:Double?=null,
+    val recoveredAh:Double?=null,val referenceAh:Double?=null,val unknownGaps:Int=0,val inferred:Boolean=false,val phase:ChargePhase?=null)
 object ChargeContinuity {
     const val GAP_MS=6*60*60*1000L
     const val MANUAL_GAP_MS=24*60*60*1000L
@@ -33,6 +35,7 @@ object ChargeContinuity {
         return (y-x).takeIf{it>=0&&it<=(b.start-a.end)/1000+5}
     }
     fun canJoin(a:SessionRecord,b:SessionRecord):Boolean{
+        if(a.evidence?.chargeProof!=null||b.evidence?.chargeProof!=null)return false
         if(!adjacent(a,b)||!a.gapEnd||b.start-a.end>GAP_MS||b.startSoc<a.endSoc-1||a.endSoc>=100)return false
         if(progress(a.startIn,a.endIn)==null||progress(b.startIn,b.endIn)==null||
             progress(a.startOut,a.endOut)==null||progress(b.startOut,b.endOut)==null)return false
@@ -75,8 +78,14 @@ object ChargeContinuity {
         val wall=((r.end-r.start)/1000.0).coerceAtLeast(0.0)
         val actual=parts.mapNotNull{p->val a=p.evidence?.firstChargeSeconds;val b=p.evidence?.lastChargeSeconds
             if(a!=null&&b!=null&&(b-a) in 0..((p.end-p.start)/1000+5))b-a else null}
-        return ChargeBreakdown(r.seconds,wall,(wall-r.seconds).coerceAtLeast(0.0),gaps.size,ah,
-            if(parts.isNotEmpty()&&actual.size==parts.size&&(gaps.isEmpty()||time!=null))actual.sum()+(time?:0) else null,time)
+        val proofs=parts.mapNotNull{it.evidence?.chargeProof}
+        val allNew=parts.isNotEmpty()&&proofs.size==parts.size
+        return ChargeBreakdown(r.seconds,wall,(wall-r.seconds).coerceAtLeast(0.0),gaps.size+proofs.sumOf{it.gaps},ah,
+            if(parts.isNotEmpty()&&actual.size==parts.size&&(gaps.isEmpty()||time!=null))actual.sum()+(time?:0) else null,
+            if(proofs.isNotEmpty())proofs.sumOf{it.gapChargeSeconds}+(time?:0) else time,
+            proofs.takeIf{allNew}?.sumOf{it.pausedSeconds},proofs.takeIf{allNew}?.sumOf{it.offlineSeconds},
+            proofs.takeIf{it.isNotEmpty()}?.sumOf{it.recoveredAh},proofs.takeIf{it.isNotEmpty()}?.sumOf{it.referenceAh},
+            proofs.sumOf{it.unknownGaps},proofs.any{it.inferred},proofs.lastOrNull()?.phase)
     }
     fun counterGap(r:SessionRecord):Double?=if(r.segments.size<2)null else AdvancedMeasure.delta(r.startIn,r.endIn)?.minus(r.chargeAh)
 }

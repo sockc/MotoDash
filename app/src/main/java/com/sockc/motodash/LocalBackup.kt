@@ -87,7 +87,7 @@ object LocalBackup{
                     ChargeGrouping.FILE->ChargeLink.decode(v)
                     "motodash_alarm_history"->{val a=JSONArray(v);for(i in 0 until a.length()){val e=a.getJSONObject(i);require(packPattern.matches(e.getString("pack"))&&e.getLong("at")>0);Reminder.valueOf(e.getString("kind"));e.getInt("value");e.getInt("threshold")}}
                     "motodash_advanced_v1"->{val j=JSONObject(v);val reports=j.optJSONArray("reports")?:JSONArray();fun run(r:JSONObject){require(r.getLong("start")>0&&r.getLong("end")>=r.getLong("start"));r.getBoolean("charge");require(r.getDouble("rated") in 1.0..1000.0);listOf("outAh","inAh","outWh","inWh","sec").forEach{require(r.getDouble(it).let{n->n.isFinite()&&n>=0})}}
-                        j.optJSONObject("run")?.let(::run);for(i in 0 until reports.length())run(reports.getJSONObject(i))
+                        j.optJSONObject("run")?.let{run(it);AdvancedStore.parseRun(it)};for(i in 0 until reports.length()){val r=reports.getJSONObject(i);run(r);AdvancedStore.parseRun(r)}
                         val bins=j.optJSONObject("bins")?:JSONObject();bins.keys().forEach{k->require(k.toInt() in 0..21);val a=bins.getJSONArray(k);require(a.length()==4&&a.getDouble(0)>=0&&a.getDouble(1).isFinite()&&a.getDouble(2)>=0&&a.getLong(3)>=0)}}
                     else->{val j=JSONObject(v);require(j.optJSONArray("bins")!=null&&j.optJSONArray("recent")!=null)}
                 }

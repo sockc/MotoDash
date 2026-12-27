@@ -90,6 +90,9 @@ class MonitorService:Service(){
     private fun gpsMode()=GpsMode.parse(prefs.getString("gps_mode",null))
     private fun manualWake()=RecordMode.parse(prefs.getString("record_mode",null))==RecordMode.MANUAL&&manualRide.value
     private val tracker=SessionTracker()
+    private val chargeTrackers=mutableMapOf<String,PersistentChargeTracker>()
+    private fun saveCharge(update:ChargeUpdate){SessionStore.save(this,update.record,update.point)}
+    private fun pauseCharge(){chargeTrackers.values.forEach{it.detach()?.let(::saveCharge)}}
     private val batteryLog=BatteryLogSampler()
     private val overlay by lazy{OverlayDashboard(this){opened,message->data.update{it.copy(overlay=opened,overlayStatus=message)}}}
     private val reminders=ReminderEngine()
@@ -125,16 +128,21 @@ class MonitorService:Service(){
             val k=packKey
             val allow=rideGate.step(t,RecordMode.parse(prefs.getString("record_mode",null)),aa,manualRide.value,speed?.kmh,b?.power?.toDouble(),b?.current)
             val wall=System.currentTimeMillis()
-            val motionRef=selectedSpeed(t)
-            val charging=b!=null&&b.power< -100&&b.current< -1&&(motionRef==null||motionRef.kmh<2.0)
             // Recording modes affect rides only; charge and battery health remain independent.
             val historySpeed=speed?.takeIf{it.source!=SpeedSource.VEHICLE||t-it.at<=1500}
             if(b!=null&&k!=null)AdvancedStore.sample(this@MonitorService,k,MeasureSample(d.batteryAt,wall-(t-d.batteryAt),b,historySpeed,allow))else AdvancedStore.pause(this@MonitorService)
-            val sample=if(b!=null&&k!=null&&(allow||charging||tracker.active?.kind==SessionKind.CHARGE))SessionSample(k,t,wall,historySpeed?.kmh,b.power.toDouble(),b.current,b.soc,b.delta,(b.temperatures+listOf(b.mos,b.balanceTemp)).maxOrNull()?:b.mos,historySpeed?.source,b.counters.chargeAh,b.counters.dischargeAh,b.voltage,b.remaining,routeFix?.takeIf{routeEnabled&&allow&&t-routeFixElapsed in 0..2999},b.counters.chargeSeconds) else null
+            val sample=if(b!=null&&k!=null)SessionSample(k,t,wall,historySpeed?.kmh,b.power.toDouble(),b.current,b.soc,b.delta,(b.temperatures+listOf(b.mos,b.balanceTemp)).maxOrNull()?:b.mos,historySpeed?.source,b.counters.chargeAh,b.counters.dischargeAh,b.voltage,b.remaining,routeFix?.takeIf{routeEnabled&&allow&&t-routeFixElapsed in 0..2999},b.counters.chargeSeconds) else null
             if(b!=null&&k!=null)BmsArchiveStore.saveTelemetry(this@MonitorService,k,batteryLog.step(k,d.batteryAt,wall-(t-d.batteryAt),b,historySpeed,allow))else batteryLog.reset()
             val energy=if(allow&&historySpeed!=null&&k!=null&&b!=null)EnergySample(k,historySpeed.source,t,historySpeed.kmh,b.power.toDouble()) else null
             val priorTrip=tracker.liveRide
-            tracker.step(sample,keepRide=allow).forEach{SessionStore.save(this@MonitorService,it)}
+            tracker.step(sample.takeIf{allow},keepRide=allow,trackCharge=false).forEach{SessionStore.save(this@MonitorService,it)}
+            // Do not start a parallel charge session during an admitted ride.
+            val charges=if(k!=null&&SessionStore.state.value.loaded)chargeTrackers.getOrPut(k){
+                val latest=SessionStore.state.value.rows.filter{it.pack==k}.maxByOrNull{it.start}
+                PersistentChargeTracker().apply{restore(latest?.takeIf{it.id !in ChargeBills.state.value})}
+            }else null
+            val verified=k?.let{BatteryEngineStore.load(this@MonitorService,it)}?.let{it.verifiedIn&&it.verifiedOut}==true
+            charges?.step(sample?.copy(elapsed=d.batteryAt,wall=wall-(t-d.batteryAt)),allow&&tracker.liveRide!=null,verified,ChargeBills.state.value.keys)?.forEach(::saveCharge)
             val updatedTrip=tracker.liveRide
             val rideDistance=if(updatedTrip!=null&&priorTrip!=null&&updatedTrip.id==priorTrip.id)(updatedTrip.km-priorTrip.km).coerceAtLeast(0.0) else 0.0
             RangeLearningStore.select(this@MonitorService,k,speed?.source?:RangeLearningStore.state.value.source)
@@ -161,7 +169,7 @@ class MonitorService:Service(){
             if(b!=null&&k!=null&&warning.raised.isNotEmpty())AlarmHistory.append(this@MonitorService,warning.raised.map{AlarmEvent.from(k,System.currentTimeMillis(),it,b,alertPrefs)})
             warning.raised.forEach{notifyReminder(it)}
             val extended=LiveDetailPoint(t,wall,speed?.kmh,b?.power?.toDouble()?.div(1000),b?.voltage,b?.current,b?.soc?.toDouble(),b?.remaining,b?.delta?.toDouble(),b?.let{(it.temperatures+listOf(it.mos,it.balanceTemp)).maxOrNull()?.toDouble()},b?.mos?.toDouble())
-            data.update{v->v.copy(extendedHistory=LiveDetail.append(if(v.pack==k)v.extendedHistory else emptyList(),extended),history=LiveHistory.append(v.history,LiveHistory.sample(v,t)),session=tracker.active,tripLive=tracker.liveRide,pack=k,reminders=warning.active)}
+            data.update{v->v.copy(extendedHistory=LiveDetail.append(if(v.pack==k)v.extendedHistory else emptyList(),extended),history=LiveHistory.append(v.history,LiveHistory.sample(v,t)),session=charges?.active?:tracker.active,tripLive=tracker.liveRide,pack=k,reminders=warning.active)}
             if(data.value.overlay)overlay.render(data.value,t)
             handler.postDelayed(this,1000L)
         }
@@ -181,7 +189,7 @@ class MonitorService:Service(){
     private fun diag(transform:(AntDiagnostics)->AntDiagnostics)=data.update{it.copy(diagnostics=transform(it.diagnostics))}
     private fun permission(p:String)=checkSelfPermission(p)==PackageManager.PERMISSION_GRANTED
     override fun onBind(intent:Intent?)=null
-    override fun onCreate(){ super.onCreate(); SessionStore.load(this); data.update { it.copy(chosen=prefs.getString("address",null)) }; getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("monitor","实时仪表",NotificationManager.IMPORTANCE_LOW));getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("battery_reminders","电池自定义提醒",NotificationManager.IMPORTANCE_DEFAULT)) }
+    override fun onCreate(){ super.onCreate(); SessionStore.load(this);ChargeBills.load(this); data.update { it.copy(chosen=prefs.getString("address",null)) }; getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("monitor","实时仪表",NotificationManager.IMPORTANCE_LOW));getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("battery_reminders","电池自定义提醒",NotificationManager.IMPORTANCE_DEFAULT)) }
     private fun startMonitor():Boolean {
         if(foreground)return true
         val bt=if(Build.VERSION.SDK_INT>=31) permission(Manifest.permission.BLUETOOTH_CONNECT)&&permission(Manifest.permission.BLUETOOTH_SCAN) else permission(Manifest.permission.ACCESS_FINE_LOCATION)
@@ -280,7 +288,7 @@ class MonitorService:Service(){
         data.update{it.copy(session=null,tripLive=null,recording=false,reminders=emptySet(),rideEndReason=if(wasRide)reason else it.rideEndReason)}
     }
     private fun closeLink(allowRideResume:Boolean=false){
-        AdvancedStore.pause(this);batteryLog.reset();BatteryEngineStore.pause(this)
+        pauseCharge();AdvancedStore.pause(this);batteryLog.reset();BatteryEngineStore.pause(this)
         flushSnapshot();generation++;pendingAt=0L;waitingMtu=false;profile=null;route=null;notifyCharacteristic=null;infoPending=false;linkRx=0;linkWrites=0
         val resume=allowRideResume&&rideGate.admitted&&tracker.liveRide!=null&&address?.let{SessionStore.pack(it)}==packKey
         if(resume){

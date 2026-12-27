@@ -20,11 +20,24 @@ object AdvancedStore{
         put("start",r.start);put("end",r.end);put("charge",r.charge);put("rated",r.rated);put("ss",r.startSoc);put("es",r.endSoc)
         put("sa",r.startAh);put("ea",r.endAh);put("si",r.startIn?:JSONObject.NULL);put("so",r.startOut?:JSONObject.NULL)
         put("ei",r.endIn?:JSONObject.NULL);put("eo",r.endOut?:JSONObject.NULL);put("gaps",r.gaps);put("valid",r.validCounters);put("finished",r.finished)
+        put("trackingGaps",r.trackingGaps);put("omittedGaps",r.omittedGaps)
+        put("gapEvidence",JSONArray().apply{r.gapEvidence.forEach{g->put(JSONArray().put(g.start).put(g.end).put(g.input?:JSONObject.NULL).put(g.output?:JSONObject.NULL).put(g.verified))}})
         put("outAh",r.totals.outAh);put("inAh",r.totals.inAh);put("outWh",r.totals.outWh);put("inWh",r.totals.inWh);put("sec",r.totals.seconds)
     }
-    private fun parseRun(j:JSONObject)=CapacityRun(j.getLong("start"),j.getLong("end"),j.getBoolean("charge"),j.getDouble("rated"),
+    internal fun parseRun(j:JSONObject)=CapacityRun(j.getLong("start"),j.getLong("end"),j.getBoolean("charge"),j.getDouble("rated"),
         j.getInt("ss"),j.getInt("es"),j.getDouble("sa"),j.getDouble("ea"),j.n("si"),j.n("so"),j.n("ei"),j.n("eo"),
-        Measure(j.getDouble("outAh"),j.getDouble("inAh"),j.getDouble("outWh"),j.getDouble("inWh"),j.getDouble("sec")),j.getInt("gaps"),j.getBoolean("valid"),j.getBoolean("finished"))
+        Measure(j.getDouble("outAh"),j.getDouble("inAh"),j.getDouble("outWh"),j.getDouble("inWh"),j.getDouble("sec")),j.getInt("gaps"),j.getBoolean("valid"),j.getBoolean("finished"),j.optBoolean("trackingGaps"),parseGaps(j),j.optInt("omittedGaps").also{require(it>=0)})
+    private fun parseGaps(j:JSONObject):List<CapacityGap>{
+        val a=j.optJSONArray("gapEvidence")?:return emptyList()
+        require(a.length()<=512)
+        return List(a.length()){i->val g=a.getJSONArray(i);require(g.length()==5)
+            val x=g.getLong(0);val y=g.getLong(1);require(x>0&&y>x)
+            fun n(k:Int)=if(g.isNull(k))null else g.getDouble(k).also{require(it.isFinite()&&it>=0)}
+            val input=n(2);val output=n(3);val verified=g.getBoolean(4)
+            require(!verified||input!=null&&output!=null)
+            CapacityGap(x,y,input,output,verified)
+        }.also{require(it.zipWithNext().all{(x,y)->x.end<=y.start})}
+    }
     @Synchronized fun load(c:Context,k:String):AdvancedState{
         state.value[k]?.let{return it}
         val s=runCatching{
@@ -48,7 +61,7 @@ object AdvancedStore{
         val s=load(c,k);val p=last[k]?:return false
         if(s.error!=null||s.run!=null||k!=activePack||android.os.SystemClock.elapsedRealtime()-p.at !in 0..3000)return false
         val b=p.battery
-        val r=CapacityRun(p.wall,p.wall,charge,rated,b.soc,b.soc,b.remaining,b.remaining,b.counters.chargeAh,b.counters.dischargeAh,b.counters.chargeAh,b.counters.dischargeAh)
+        val r=CapacityRun(p.wall,p.wall,charge,rated,b.soc,b.soc,b.remaining,b.remaining,b.counters.chargeAh,b.counters.dischargeAh,b.counters.chargeAh,b.counters.dischargeAh,trackingGaps=true)
         val n=s.copy(run=r);state.value=state.value+(k to n);save(c,k,n);return true
     }
     @Synchronized fun finish(c:Context,k:String){
@@ -67,10 +80,9 @@ object AdvancedStore{
         val m=AdvancedMeasure.between(old,p)
         var r=s.run
         if(r!=null&&p.wall>=r.end){
-            val b=p.battery;val ci=b.counters.chargeAh;val co=b.counters.dischargeAh
-            val valid=r.validCounters&&(r.endIn==null||ci==null||ci>=r.endIn)&&(r.endOut==null||co==null||co>=r.endOut)
-            r=r.copy(end=p.wall,endSoc=b.soc,endAh=b.remaining,endIn=ci?:r.endIn,endOut=co?:r.endOut,
-                totals=r.totals+(m?:Measure()),gaps=r.gaps+if(m==null&&p.wall>r.end)1 else 0,validCounters=valid)
+            val engine=BatteryEngineStore.load(c,k)
+            val verified=engine?.let{it.verifiedIn&&it.verifiedOut}==true
+            r=r.advance(p,m,verified)
         }
         var bins=s.bins
         val i=AdvancedMeasure.bin(old,p)

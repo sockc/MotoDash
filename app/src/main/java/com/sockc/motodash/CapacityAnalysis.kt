@@ -34,14 +34,14 @@ object CapacityAnalysis {
         return CapacitySummary(observations,if(values.size>=3)median(values) else null,if(values.size>=3)values.minOrNull() else null,if(values.size>=3)values.maxOrNull() else null)
     }
     /** Historical scenarios only: one vote per qualifying past ride; no asserted forecast interval. */
-    fun range(rows:List<SessionRecord>,pack:String?,activeId:String?,remaining:Double?,prefs:RidePreferences):RangeScenarios{
+    fun range(rows:List<SessionRecord>,pack:String?,activeId:String?,remaining:Double?,prefs:RidePreferences,learnedCapacity:Double?=null):RangeScenarios{
         val picked=if(pack==null)emptyList() else rows.distinctBy{it.id}.filter{
             it.pack==pack&&it.id!=activeId&&it.kind==SessionKind.RIDE&&it.qualified&&it.km.isFinite()&&it.km>=3.0
         }.sortedByDescending{it.end}.mapNotNull{it.learningConsumption?.takeIf{v->v.isFinite()&&v in 5.0..300.0}}.take(10)
         if(picked.size<3)return RangeScenarios(picked.size,null,null,null,null,null,null)
         val mid=median(picked)
         val low=picked.minOrNull();val high=picked.maxOrNull()
-        fun distance(wh:Double?)=SessionStats.range(remaining,wh,prefs.nominalV,prefs.reserve)
+        fun distance(wh:Double?)=RangeReserve.range(remaining,wh,prefs.nominalV,prefs.reserve,RangeReserve.capacity(prefs.ratedAh,learnedCapacity))
         return RangeScenarios(picked.size,mid,low,high,distance(mid),distance(high),distance(low))
     }
     fun dailyCells(rows:List<CellSnapshot>,count:Int,band:Int,zone:ZoneId=ZoneId.systemDefault()):List<DailyCellSpread>{

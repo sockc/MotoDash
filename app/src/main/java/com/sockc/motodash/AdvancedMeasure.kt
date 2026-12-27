@@ -26,9 +26,33 @@ data class MeasuredBin(val km:Double=0.0,val wh:Double=0.0,val seconds:Double=0.
 }
 data class CapacityRun(val start:Long,val end:Long,val charge:Boolean,val rated:Double,val startSoc:Int,val endSoc:Int,
     val startAh:Double,val endAh:Double,val startIn:Double?,val startOut:Double?,val endIn:Double?,val endOut:Double?,
-    val totals:Measure=Measure(),val gaps:Int=0,val validCounters:Boolean=true,val finished:Boolean=false){
+    val totals:Measure=Measure(),val gaps:Int=0,val validCounters:Boolean=true,val finished:Boolean=false,
+    val trackingGaps:Boolean=false,val gapEvidence:List<CapacityGap> = emptyList(),val omittedGaps:Int=0){
+    val recoveredIn get()=gapEvidence.filter{it.verified}.sumOf{it.input?:0.0}
+    val recoveredOut get()=gapEvidence.filter{it.verified}.sumOf{it.output?:0.0}
+    val referenceIn get()=gapEvidence.filter{!it.verified}.sumOf{it.input?:0.0}
+    val referenceOut get()=gapEvidence.filter{!it.verified}.sumOf{it.output?:0.0}
+    val netRecovered get()=if(charge)recoveredIn-recoveredOut else recoveredOut-recoveredIn
+    val unresolvedGaps get()=if(trackingGaps)gapEvidence.count{!it.verified}+omittedGaps else gaps
+    val accountedCoverage get()=if(end>start&&trackingGaps)((totals.seconds+gapEvidence.filter{it.verified}.sumOf{(it.end-it.start)/1000.0})*1000/(end-start)).coerceIn(0.0,1.0)else null
+    val correctedNetAh get()=(netAh+netRecovered).takeIf{trackingGaps&&unresolvedGaps==0&&validCounters&&counterIn!=null&&counterOut!=null&&kotlin.math.abs(counterIn!!-totals.inAh-recoveredIn)<=maxOf(.05,counterIn!!*.08)&&kotlin.math.abs(counterOut!!-totals.outAh-recoveredOut)<=maxOf(.05,counterOut!!*.08)}
+    fun advance(p:MeasureSample,m:Measure?,verified:Boolean):CapacityRun{
+        if(p.wall<=end)return this
+        val b=p.battery;val ci=b.counters.chargeAh;val co=b.counters.dischargeAh
+        val d=CounterReconciliation.between(end,p.wall,endIn,endOut,ci,co)
+        val isGap=m==null
+        val entry=CapacityGap(end,p.wall,d?.input,d?.output,verified&&d!=null&&validCounters)
+        return copy(end=p.wall,endSoc=b.soc,endAh=b.remaining,endIn=ci,endOut=co,
+            totals=totals+(m?:Measure()),gaps=gaps+if(isGap)1 else 0,
+            validCounters=validCounters&&d!=null,
+            gapEvidence=if(isGap&&trackingGaps&&gapEvidence.size<512)gapEvidence+entry else gapEvidence,
+            omittedGaps=omittedGaps+if(isGap&&trackingGaps&&gapEvidence.size>=512)1 else 0)
+    }
     val netAh get()=if(charge)totals.inAh-totals.outAh else totals.outAh-totals.inAh
     val counterIn get()=if(validCounters)AdvancedMeasure.delta(startIn,endIn)else null
     val counterOut get()=if(validCounters)AdvancedMeasure.delta(startOut,endOut)else null
     val coverage get()=if(end>start)(totals.seconds*1000/(end-start)).coerceIn(0.0,1.0)else 0.0
 }
+
+/** Per-gap evidence. Even a verified counter delta does not provide missing power/temperature curves. */
+data class CapacityGap(val start:Long,val end:Long,val input:Double?,val output:Double?,val verified:Boolean)

@@ -89,9 +89,10 @@ object DashboardWeb {
                 val d=MonitorService.data.value
                 val now=SystemClock.elapsedRealtime()
                 val raw=d.battery?.takeIf{d.active&&LiveHistory.fresh(now,d.batteryAt)}
-                val offline=if(raw==null)BatterySnapshotStore.read(context,d.pack)else null
-                val selected=BatteryEngineStore.display(context,d.pack,raw?:offline?.battery,raw?.let{System.currentTimeMillis()-(now-d.batteryAt).coerceAtLeast(0)}?:offline?.capturedAt,raw!=null)
-                val sample=WebDashboardSnapshot.sample(d,now,SessionStore.state.value.rows,RidePreferences.read(context,d.pack),offline=offline,selected=selected)
+                val pack=d.pack?:d.chosen?.let(SessionStore::pack)
+                val offline=if(raw==null)BatterySnapshotStore.read(context,pack)else null
+                val selected=BatteryEngineStore.display(context,pack,raw?:offline?.battery,raw?.let{System.currentTimeMillis()-(now-d.batteryAt).coerceAtLeast(0)}?:offline?.capturedAt,raw!=null)
+                val sample=WebDashboardSnapshot.sample(d,now,SessionStore.state.value.rows,RidePreferences.read(context,pack),offline=offline,pack=pack,selected=selected)
                 reply(socket,"200 OK","application/json; charset=utf-8",sample.json().toByteArray(Charsets.UTF_8))
             }
             else->reply(socket,"404 Not Found","text/plain",byteArrayOf())

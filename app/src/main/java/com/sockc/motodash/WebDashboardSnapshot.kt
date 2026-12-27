@@ -29,11 +29,13 @@ data class WebDashboardSnapshot(
             val chosen=DynamicRange.overall(model,historical)
             val consumption=chosen.consumption
             val remaining=if(selected!=null)selected.remaining else b?.remaining?:offline?.battery?.remaining
-            val range=SessionStats.range(remaining,consumption,prefs.nominalV,prefs.reserve)
+            val capacityBasis=RangeReserve.capacity(prefs.ratedAh,selected?.learnedCapacity)
+            fun predicted(wh:Double?)=RangeReserve.range(remaining,wh,prefs.nominalV,prefs.reserve,capacityBasis)
+            val range=predicted(consumption)
             val recent=model?.recentReference
             val dynamic=range
-            val energy=remaining?.takeIf{it.isFinite()&&it>=0}?.let{it*prefs.nominalV*(1-prefs.reserve/100.0)/1000}
-            val ranges=(20..80 step 10).map{n->n to SessionStats.range(remaining,model?.bin(n,System.currentTimeMillis())?.referenceConsumption,prefs.nominalV,prefs.reserve)}
+            val energy=RangeReserve.usableWh(remaining,capacityBasis,prefs.nominalV,prefs.reserve)?.div(1000)
+            val ranges=(20..80 step 10).map{n->n to predicted(model?.bin(n,System.currentTimeMillis())?.referenceConsumption)}
             val references=(20..80 step 10).filter{n->model?.bin(n,System.currentTimeMillis())?.let{it.referenceConsumption!=null&&it.consumption==null}==true}.toSet()
             fun cell(minimum:Boolean):String?{
                 val cells=b?.cells?:return null
@@ -47,8 +49,9 @@ data class WebDashboardSnapshot(
             val state=when{!d.active->"stopped";b==null->"waiting";b.protection!=0L->"protection";CarBatteryView.hasWarning(b.warning)||d.reminders.isNotEmpty()||b.soc<=10->"warning";else->"online"}
             return WebDashboardSnapshot(speed,if(estimated!=null)(5001-(now-estimated.at)).coerceAtLeast(0) else if(speed!=null)ttl(d.gpsAt) else 0,b?.power?.div(1000.0),if(b!=null)ttl(d.batteryAt) else 0,
                 if(selected!=null)selected.roundedSoc else b?.soc,range,b?.delta,b?.voltage,b?.current,if(selected!=null)selected.remaining else b?.remaining,if(selected!=null)selected.capacity else b?.capacity,b?.temperatures?.maxOrNull(),b?.mos,
-                d.km.takeIf{d.active},consumption,if(speed!=null&&speed<=1.0)b?.cells.orEmpty() else emptyList(),state,prefs.day,d.speedSource,recent,dynamic,energy,d.peakKw,d.session?.consumption,cell(true),cell(false),ranges,trip?.km,trip?.netAh,trip?.kmPerAh,trip?.netWh?.div(1000),trip?.chargeAh,surfaceTrip,if(!d.active)AutoWake.diagnostics.value.stage else null,estimated!=null,chosen.reference||selected?.estimated==true&&selected.confidence!=BatteryConfidence.HIGH,(selected?.at?:offline?.capturedAt).takeIf{b==null},references,selected?.source?:"BMS 原始",selected?.estimated==true,selected?.at.takeIf{b==null},b?.soc,prefs.deltaMv,prefs.temperatureC,Reminder.DELTA in d.reminders,Reminder.TEMP in d.reminders,b?.remaining,warningBits=b?.warning?:0L,protectionBits=b?.protection?:0L, recentRange=SessionStats.range(remaining,recent,prefs.nominalV,prefs.reserve),recentRangeReference=model?.recentConsumption==null||selected?.estimated==true&&selected.confidence!=BatteryConfidence.HIGH,ratedCapacity=prefs.ratedAh,averageCellV=b?.cells?.takeIf{it.isNotEmpty()}?.average()?.div(1000),chargeMos=b?.chargeMos,dischargeMos=b?.dischargeMos,lastSurfaceTrip=SessionStats.displayRide(pack,null,history)?.let{SurfaceTripSummary.from(it,false)})
+                d.km.takeIf{d.active},consumption,if(speed!=null&&speed<=1.0)b?.cells.orEmpty() else emptyList(),state,prefs.day,d.speedSource,recent,dynamic,energy,d.peakKw,d.session?.consumption,cell(true),cell(false),ranges,trip?.km,trip?.netAh,trip?.kmPerAh,trip?.netWh?.div(1000),trip?.chargeAh,surfaceTrip,if(!d.active)AutoWake.diagnostics.value.stage else null,estimated!=null,chosen.reference||selected?.estimated==true&&selected.confidence!=BatteryConfidence.HIGH,(selected?.at?:offline?.capturedAt).takeIf{b==null},references,selected?.source?:"BMS 原始",selected?.estimated==true,selected?.at.takeIf{b==null},b?.soc,prefs.deltaMv,prefs.temperatureC,Reminder.DELTA in d.reminders,Reminder.TEMP in d.reminders,b?.remaining,warningBits=b?.warning?:0L,protectionBits=b?.protection?:0L, recentRange=predicted(recent),recentRangeReference=model?.recentConsumption==null||selected?.estimated==true&&selected.confidence!=BatteryConfidence.HIGH,ratedCapacity=prefs.ratedAh,averageCellV=b?.cells?.takeIf{it.isNotEmpty()}?.average()?.div(1000),chargeMos=b?.chargeMos,dischargeMos=b?.dischargeMos,lastSurfaceTrip=SessionStats.displayRide(pack,null,history)?.let{SurfaceTripSummary.from(it,false)})
         }
     }
 }
+
 

@@ -40,10 +40,11 @@ data class EngineState(val last:EngineSample,val rated:Double,val remaining:Doub
     val soc get()=remaining?.let{(it/capacity*100).coerceIn(0.0,100.0)}
 }
 data class BatteryDisplay(val remaining:Double?,val capacity:Double?,val soc:Double?,val at:Long?,val source:String,val estimated:Boolean,
-    val confidence:BatteryConfidence,val offline:Boolean){
+    val confidence:BatteryConfidence,val offline:Boolean,val learnedCapacity:Double?=null,val fallbackReason:String?=null,val calibrated:Boolean=false){
     val roundedSoc get()=soc?.roundToInt()?.coerceIn(0,100)
-    fun usableWh(p:RidePreferences)=remaining?.let{it*p.nominalV*(1-p.reserve/100.0)}
-    fun range(consumption:Double?,p:RidePreferences)=usableWh(p)?.let{w->consumption?.takeIf{it.isFinite()&&it>0}?.let{w/it}}
+    fun reserveCapacity(p:RidePreferences)=RangeReserve.capacity(p.ratedAh,learnedCapacity)
+    fun usableWh(p:RidePreferences)=RangeReserve.usableWh(remaining,reserveCapacity(p),p.nominalV,p.reserve)
+    fun range(consumption:Double?,p:RidePreferences)=RangeReserve.range(remaining,consumption,p.nominalV,p.reserve,reserveCapacity(p))
 }
 object BatteryEngine{
     private fun seed(s:EngineSample,rated:Double)=s.remaining.takeIf{it.isFinite()&&it in 0.0..rated}
@@ -66,13 +67,8 @@ object BatteryEngine{
         return EngineAmounts(i,o,iw,ow)
     }
     private fun counters(a:EngineSample,b:EngineSample):EngineAmounts?{
-        if(!a.hasCounters||!b.hasCounters)return null
-        val i=b.inAh!!-a.inAh!!;val o=b.outAh!!-a.outAh!!
-        if(i<0||o<0||!i.isFinite()||!o.isFinite())return null
-        // Protocol signed-current range gives only a broad sanity bound, not a verified battery rating.
-        val h=(b.wall-a.wall)/3600000.0
-        if(h<=0||i+o>3276.8*h+.1)return null
-        return EngineAmounts(i,o)
+        val d=CounterReconciliation.between(a.wall,b.wall,a.inAh,a.outAh,b.inAh,b.outAh)?:return null
+        return EngineAmounts(d.input,d.output)
     }
     private fun agrees(a:Double,b:Double)=abs(a-b)<=maxOf(.05,a*.08)
     fun step(old:EngineState?,sample:EngineSample,rated:Double,continuous:Boolean):EngineState?{
@@ -189,9 +185,20 @@ object BatteryEngine{
     fun display(s:EngineState?,raw:Battery?,rawAt:Long?,mode:BatterySource,live:Boolean):BatteryDisplay{
         val freshState=s?.takeIf{!live||rawAt!=null&&abs(rawAt-it.last.wall)<=5000}
         val dash=freshState?.takeIf{it.remaining!=null}
-        val useDash=mode==BatterySource.DASH||mode==BatterySource.FUSION&&dash!=null&&dash.sinceFull&&dash.confidence in setOf(BatteryConfidence.MEDIUM,BatteryConfidence.HIGH)&&raw?.let{it.protection==0L&&it.soc>10}!=false
+        val fallback=if(mode!=BatterySource.FUSION)null else when{
+            raw?.protection?.let{it!=0L}==true->"BMS 保护"
+            raw?.soc?.let{it<=10}==true->"BMS 低电量"
+            s==null->"尚无独立基准"
+            freshState==null->"独立采样过期"
+            dash==null->"独立容量未知"
+            !dash.sinceFull->"尚未校准满充"
+            dash.confidence !in setOf(BatteryConfidence.MEDIUM,BatteryConfidence.HIGH)->"独立可信度不足"
+            else->null
+        }
+        val useDash=mode==BatterySource.DASH||mode==BatterySource.FUSION&&fallback==null
+        val learned=s?.learnedCapacity
         if(useDash)return BatteryDisplay(dash?.remaining,dash?.capacity,dash?.soc,dash?.last?.wall,
-            if(mode==BatterySource.FUSION)"融合 · "+(dash?.basis?.label?:"无数据") else "Dash · "+(dash?.basis?.label?:"无数据"),true,dash?.confidence?:BatteryConfidence.UNKNOWN,!live)
-        return BatteryDisplay(raw?.remaining,raw?.capacity,raw?.soc?.toDouble(),rawAt,if(mode==BatterySource.FUSION)"融合 · BMS 参考" else "BMS 原始",false,BatteryConfidence.LOW,!live)
+            if(mode==BatterySource.FUSION)"融合 · "+(dash?.basis?.label?:"无数据") else "Dash · "+(dash?.basis?.label?:"无数据"),true,dash?.confidence?:BatteryConfidence.UNKNOWN,!live,learned,null,dash?.sinceFull==true)
+        return BatteryDisplay(raw?.remaining,raw?.capacity,raw?.soc?.toDouble(),rawAt,if(mode==BatterySource.FUSION)"融合 · BMS 参考"+(fallback?.let{" · "+it}?:"") else "BMS 原始",false,BatteryConfidence.LOW,!live,learned,fallback,dash?.sinceFull==true)
     }
 }

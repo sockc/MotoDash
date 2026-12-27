@@ -96,7 +96,7 @@ class SessionTrackerTest {
         val rows=SessionStats.combined(listOf(a,b,c),b)
         assertEquals(3,rows.size)
         assertEquals(50.0,SessionStats.recentConsumption(rows,"A")!!,0.001)
-        assertEquals(129.6,SessionStats.range(100.0,50.0)!!,0.001)
+        assertEquals(124.56,SessionStats.range(100.0,50.0)!!,0.001)
         assertEquals(14.0,SessionStats.totals(rows).km,0.001)
         assertEquals(3,SessionStats.day(rows,2000,true,ZoneId.of("UTC")).size)
         assertEquals(4,SessionStats.csv(rows).trim().lines().size)
