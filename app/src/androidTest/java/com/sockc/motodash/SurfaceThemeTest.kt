@@ -41,6 +41,7 @@ class SurfaceThemeTest {
                 .remove("aa_curve_top_fields").putBoolean("aa_curve_compact",false).putBoolean("aa_curve_wide",true).commit()
             val migrated=SurfaceOptions.read(context)
             assertEquals(migrated.compact,migrated.widePrimary)
+            assertTrue(migrated.curveWide);assertTrue(migrated.curveCompact)
             assertEquals(SurfaceOptions.curveTopDefault,migrated.curveTopFields)
             migrated.copy(widePrimary=SurfaceOptions.compactDefault).save(context)
             assertEquals(listOf(SurfaceMetric.SOC,SurfaceMetric.TEMP,SurfaceMetric.DELTA),SurfaceOptions.read(context).compact)
@@ -55,8 +56,33 @@ class SurfaceThemeTest {
             compose.onNodeWithText("曲线参数").assertDoesNotExist()
             compose.runOnIdle{
                 val actual=SurfaceOptions.read(context)
-                assertTrue(actual.curveCompact);assertFalse(actual.curveWide)
+                assertFalse(actual.curveCompact);assertFalse(actual.curveWide)
             }
         }finally{old.save(context)}
+    }
+    @Test fun viewOrderAndSharedThemePersist(){
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        val p=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
+        val old=SurfaceOptions.read(c)
+        val before=p.getString("aa_views_RANGE",null);val current=p.getString("aa_view_RANGE",null)
+        val dashBefore=p.getString("aa_views_DASH",null)
+        try{
+            SurfaceViewOptions.save(c,SurfacePage.RANGE,listOf(SurfaceView.RANGE_HISTORY,SurfaceView.RANGE_SPEED))
+            p.edit().remove("aa_view_RANGE").commit()
+            assertEquals(SurfaceView.RANGE_HISTORY,SurfaceViewOptions.current(c,SurfacePage.RANGE))
+            assertTrue(SurfaceViewOptions.advance(c,SurfacePage.RANGE))
+            assertEquals(SurfaceView.RANGE_SPEED,SurfaceViewOptions.current(c,SurfacePage.RANGE))
+            assertTrue(SurfaceViewOptions.advance(c,SurfacePage.RANGE))
+            SurfaceViewOptions.save(c,SurfacePage.RANGE,listOf(SurfaceView.RANGE_HISTORY))
+            assertFalse(SurfaceViewOptions.advance(c,SurfacePage.RANGE))
+            SurfaceViewOptions.save(c,SurfacePage.DASH,SurfaceView.defaults(SurfacePage.DASH))
+            SurfaceOptions.read(c).withTheme(true,true).saveTheme(c,true)
+            assertTrue(SurfaceOptions.read(c).isCurve(false))
+            assertTrue(SurfaceViewOptions.advance(c,SurfacePage.DASH))
+            assertFalse(SurfaceOptions.read(c).isCurve(false))
+        }finally{
+            old.save(c)
+            p.edit().putString("aa_views_RANGE",before).putString("aa_view_RANGE",current).putString("aa_views_DASH",dashBefore).commit()
+        }
     }
 }

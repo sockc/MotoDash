@@ -23,8 +23,15 @@ class SurfaceDashboardRenderer{
     private data class Palette(val bg:Int,val panel:Int,val ink:Int,val muted:Int,val line:Int,val green:Int,val blue:Int,val amber:Int)
     private val dark=Palette(rgb(9,17,26),rgb(18,30,42),Color.WHITE,rgb(173,190,204),rgb(43,60,74),rgb(66,227,176),rgb(105,181,255),rgb(255,208,113))
     private val light=Palette(rgb(232,239,244),Color.WHITE,rgb(19,37,52),rgb(67,88,106),rgb(195,210,220),rgb(0,120,88),rgb(7,93,168),rgb(153,85,0))
+    private fun tone(t:MetricTone,p:Palette)=when(t){
+        MetricTone.NORMAL->p.ink;MetricTone.GREEN->p.green;MetricTone.BLUE->p.blue
+        MetricTone.YELLOW->if(p==light)rgb(125,94,0) else rgb(237,218,87)
+        MetricTone.ORANGE->p.amber;MetricTone.RED->if(p==light)rgb(174,24,32)else rgb(255,118,124)
+        MetricTone.MUTED->p.muted
+    }
+    private fun metricColor(m:SurfaceMetric,v:WebDashboardSnapshot,o:SurfaceOptions,p:Palette)=tone(MetricColorEngine.surface(m,v,o),p)
     private fun fmt(n:Double?,digits:Int=0)=n?.takeIf{it.isFinite()}?.let{String.format(Locale.ROOT,"%.${digits}f",it)}?:"—"
-    fun draw(c:Canvas,r:ProbeRect,wide:Boolean,frame:SurfaceFrame,day:Boolean,options:SurfaceOptions=SurfaceOptions(),wallpaper:Bitmap?=null,page:SurfacePage=SurfacePage.DASH,dpi:Int=160,pagesEnabled:Boolean=false,nativeTabs:Boolean=false,topBand:ProbeRect?=null,criticalBounds:ProbeRect=r,history:List<LiveDetailPoint> = emptyList(),now:Long=0L,fieldHit:((SurfaceFieldHit)->Unit)?=null){
+    fun draw(c:Canvas,r:ProbeRect,wide:Boolean,frame:SurfaceFrame,day:Boolean,options:SurfaceOptions=SurfaceOptions(),wallpaper:Bitmap?=null,page:SurfacePage=SurfacePage.DASH,dpi:Int=160,pagesEnabled:Boolean=false,nativeTabs:Boolean=false,topBand:ProbeRect?=null,criticalBounds:ProbeRect=r,history:List<LiveDetailPoint> = emptyList(),now:Long=0L,fieldHit:((SurfaceFieldHit)->Unit)?=null,view:SurfaceView=SurfaceView.defaults(page).first()){
         val v=frame.snapshot;val p=if(day)light else dark
         // Paint a continuous background across the host surface; all actual
         // critical telemetry stays inside the host rectangle; the calibrated extension may be occluded.
@@ -77,7 +84,7 @@ class SurfaceDashboardRenderer{
                 }
                 }
                 if(page!=SurfacePage.DASH&&pagesEnabled){
-                    drawDetail(c,base,page,v,p,::text,::panel,criticalBounds.top)
+                    drawDetail(c,base,page,v,p,::text,::panel,criticalBounds.top,options,view)
                     return
                 }
             }
@@ -93,7 +100,7 @@ class SurfaceDashboardRenderer{
                     val l=band.left+i*unit;val mid=l+unit/2
                     panel(l,band.top.toFloat(),l+unit-margin*.4f,band.bottom.toFloat())
                     text(m.label,mid,band.top+hh*.33f,min(hh*.25f,unit*.20f),unit*.94f,p.muted)
-                    text(m.value(v),mid,band.top+hh*.76f,min(hh*.40f,unit*.26f),unit*.94f,p.ink,true)
+                    text(m.value(v),mid,band.top+hh*.76f,min(hh*.40f,unit*.26f),unit*.94f,metricColor(m,v,options,p),true)
                     hit(group,i,l,band.top.toFloat(),l+unit,band.bottom.toFloat())
                 }
                 c.restore()
@@ -135,7 +142,7 @@ class SurfaceDashboardRenderer{
                 text(state,x+w/2,body.bottom+alertH*.73f,min(alertH*.62f,w*.04f),w*.94f,statusColor,true)
             }
             val h=body.height.toFloat();val y=body.top.toFloat()
-            val socColor=when{v.soc==null->p.muted;v.soc<10->if(day)rgb(174,24,32)else rgb(255,118,124);v.soc<20->p.amber;else->p.green}
+            val socColor=metricColor(SurfaceMetric.SOC,v,options,p)
             val footerH=if(wide)0f else min(h*.045f,14f)
             val leftWidth=if(wide)w*.57f else w
             val statLabel=min(h*.048f,leftWidth*.041f)
@@ -144,8 +151,8 @@ class SurfaceDashboardRenderer{
                 SurfaceProbeLayout.showCompactTrip(body.width,body.height,dpi))
             val gaugeBottom=compact?.gaugeBottom?: (y+h*.72f)
             val cellW=(leftWidth-3*margin)/2
-            val speedColor=if(v.speedEstimated)p.amber else SurfaceGaugeColors.speed(frame.speedArc,day)
-            val powerColor=SurfaceGaugeColors.power(frame.powerArc,day)
+            val speedColor=tone(MetricColorEngine.speed(v.speed,v.speedEstimated,options.dynamicColors),p)
+            val powerColor=tone(MetricColorEngine.power(v.power,options.powerLimit.toDouble(),options.dynamicColors),p)
             fun dial(index:Int,number:String,unit:String,label:String,arc:Double?,limit:Double,color:Int){
                 val l=x+margin+index*(cellW+margin);val rr=l+cellW
                 panel(l,gaugeTop,rr,gaugeBottom)
@@ -190,7 +197,7 @@ class SurfaceDashboardRenderer{
                     val valueSize=if(wide)min(h*.070f,statW*.26f) else min(rh*.43f,statW*.26f)
                     text(m.label,cx,top+rh*.33f,labelSize,statW*.9f,p.muted)
                     val partial=m==SurfaceMetric.TRIP_EFF&&v.tripKmPerAh!=null&&v.surfaceTrip?.estimated==true
-                    text((if(partial)"≈" else "")+m.value(v),cx,top+rh*.78f,valueSize,statW*.92f,if(partial)p.amber else if(m==SurfaceMetric.SOC)socColor else p.ink,true)
+                    text((if(partial)"≈" else "")+m.value(v),cx,top+rh*.78f,valueSize,statW*.92f,if(partial)p.amber else metricColor(m,v,options,p),true)
                 }
             }
             metricRow(if(wide)options.widePrimary else options.compact,statTop,statBottom,true)
@@ -201,7 +208,7 @@ class SurfaceDashboardRenderer{
                 panel(x+margin,top,x+leftWidth-margin,bottom)
                 hit(SurfaceFieldGroup.BOTTOM,0,x+margin,top,x+leftWidth-margin,bottom)
                 val capacity=if(v.remaining!=null&&v.capacity!=null)(if(v.capacityEstimated)"≈"else "")+fmt(v.remaining,1)+" / "+fmt(v.capacity,1)+" Ah" else "—"
-                text(if(options.bottomMetric==SurfaceMetric.REMAIN)"剩余容量  "+capacity else options.bottomMetric.label+"  "+options.bottomMetric.value(v),x+leftWidth/2,top+(bottom-top)*.48f,min(h*.048f,leftWidth*.052f),leftWidth-4*margin,p.ink,true)
+                text(if(options.bottomMetric==SurfaceMetric.REMAIN)"剩余容量  "+capacity else options.bottomMetric.label+"  "+options.bottomMetric.value(v),x+leftWidth/2,top+(bottom-top)*.48f,min(h*.048f,leftWidth*.052f),leftWidth-4*margin,metricColor(options.bottomMetric,v,options,p),true)
                 val barL=x+2*margin;val barR=x+leftWidth-2*margin
                 val barTop=top+(bottom-top)*.65f;val barBottom=top+(bottom-top)*.82f
                 panel(barL,barTop,barR,barBottom,p.line)
@@ -221,7 +228,7 @@ class SurfaceDashboardRenderer{
                     hit(SurfaceFieldGroup.SIDE,i,l,top,l+detailW,top+rowH)
                     val cx=l+detailW/2
                     text(pair.first,cx,top+rowH*.34f,min(rowH*.28f,detailW*.16f),detailW*.92f,p.muted)
-                    text(pair.second,cx,top+rowH*.78f,min(rowH*.39f,detailW*.24f),detailW*.92f,p.ink,true)
+                    text(pair.second,cx,top+rowH*.78f,min(rowH*.39f,detailW*.24f),detailW*.92f,metricColor(options.wide[i],v,options,p),true)
                 }
             }
         }finally{c.restore()}
@@ -235,8 +242,8 @@ class SurfaceDashboardRenderer{
         val side=a==CurveArrangement.WIDE||a==CurveArrangement.COMPACT_SIDE
         val core=slots.core
         val cw=core.width.toFloat();val ch=core.height.toFloat();val cx=core.left+cw/2
-        val speedColor=if(v.speedEstimated)p.amber else p.green
-        val powerColor=if(v.power?.let{it<0}==true)p.green else p.amber
+        val speedColor=tone(MetricColorEngine.speed(v.speed,v.speedEstimated,o.dynamicColors),p)
+        val powerColor=tone(MetricColorEngine.power(v.power,o.powerLimit.toDouble(),o.dynamicColors),p)
         val state=when(v.state){"protection"->"BMS 保护 · 停车核对";"warning"->"BMS "+(v.rawSoc?.let{"$it% · "}?:"")+"停车核对";"online"->v.batterySource;else->"离线 · "+v.batterySource}
         val stateColor=if(v.state=="online")p.green else if(v.state=="protection"||v.state=="warning")p.amber else p.muted
         panel(core.left+g,core.top+g,core.right-g,core.bottom-g,p.panel)
@@ -253,8 +260,8 @@ class SurfaceDashboardRenderer{
             text(fmt(v.power,2),m2,core.top+ch*.60f,min(ch*.34f,cw*.17f),cw*.45f,powerColor,true)
             text(if(v.speedEstimated)"km/h · 预估" else "km/h",m1,core.top+ch*.74f,min(ch*.12f,cw*.06f),cw*.45f,p.muted,false)
             text("kW",m2,core.top+ch*.74f,min(ch*.12f,cw*.06f),cw*.45f,p.muted,false)
-            text("SOC "+SurfaceMetric.SOC.value(v),m1,core.top+ch*.94f,min(ch*.13f,cw*.06f),cw*.45f,p.green,true)
-            text("续航 "+SurfaceMetric.RANGE.value(v),m2,core.top+ch*.94f,min(ch*.13f,cw*.06f),cw*.45f,p.ink,true)
+            text("SOC "+SurfaceMetric.SOC.value(v),m1,core.top+ch*.94f,min(ch*.13f,cw*.06f),cw*.45f,metricColor(SurfaceMetric.SOC,v,o,p),true)
+            text("续航 "+SurfaceMetric.RANGE.value(v),m2,core.top+ch*.94f,min(ch*.13f,cw*.06f),cw*.45f,metricColor(SurfaceMetric.RANGE,v,o,p),true)
         }
         if(wide&&chartTop<r.top&&side){
             // Redundant connection/source summary above the guaranteed live numbers.
@@ -318,76 +325,99 @@ class SurfaceDashboardRenderer{
             val mid=f.left+ww*(i+.5f)
             fieldHit?.invoke(SurfaceFieldHit(SurfaceFieldSlot(if(wide)SurfaceFieldGroup.CURVE_WIDE else SurfaceFieldGroup.CURVE_COMPACT,i),ProbeRect((f.left+i*ww).toInt(),f.top,(f.left+(i+1)*ww).toInt(),f.bottom)))
             text(m.label,mid,f.top+fh*.31f,min(fh*.25f,ww*.14f),ww*.94f,p.muted,false)
-            text(m.value(v),mid,f.top+fh*(if(hasOffline).63f else .82f),min(fh*.36f,ww*.20f),ww*.94f,if(m==SurfaceMetric.SOC)p.green else p.ink,true)
+            text(m.value(v),mid,f.top+fh*(if(hasOffline).63f else .82f),min(fh*.36f,ww*.20f),ww*.94f,metricColor(m,v,o,p),true)
         }
         if(hasOffline)text("续航快照 "+java.text.SimpleDateFormat("MM-dd HH:mm",Locale.ROOT).format(java.util.Date(v.rangeSnapshotAt!!)),f.left+fw/2,f.bottom-g,min(fh*.22f,fw*.04f),fw*.96f,p.amber,false)
     }
 
     private fun drawDetail(c:Canvas,r:ProbeRect,page:SurfacePage,v:WebDashboardSnapshot,p:Palette,
         text:(String,Float,Float,Float,Float,Int,Boolean)->Unit,
-        panel:(Float,Float,Float,Float,Int)->Unit,safeTop:Int){
-        val w=r.width.toFloat();val h=r.height.toFloat();val x=r.left.toFloat();val y=r.top.toFloat()
-        val g=min(w*.012f,h*.018f)
-        fun metric(label:String,value:String,l:Float,t:Float,ww:Float,hh:Float,accent:Boolean=false,estimated:Boolean=false){
-            panel(l,t,l+ww,t+hh,p.panel)
-            text(label,l+ww/2,t+hh*.34f,min(hh*.29f,ww*.15f),ww*.94f,p.muted,false)
-            text(value,l+ww/2,t+hh*.78f,min(hh*.39f,ww*.25f),ww*.94f,if(estimated)p.amber else if(accent)p.green else p.ink,true)
-        }
+        panel:(Float,Float,Float,Float,Int)->Unit,safeTop:Int,o:SurfaceOptions,requested:SurfaceView){
+        val view=requested.takeIf{it.page==page}?:SurfaceView.defaults(page).first()
+        val w=r.width.toFloat();val x=r.left.toFloat()
+        // The calibrated upper band can be occluded; retain critical numbers in the guaranteed region.
+        val y=maxOf(r.top,safeTop).toFloat();val h=r.bottom-y
+        if(h<=12)return
+        val g=min(w*.012f,h*.016f)
         fun unit(n:Double?,digits:Int,u:String)=if(n==null||!n.isFinite())"—" else fmt(n,digits)+u
-        fun grid(items:List<Pair<String,String>>,cols:Int,top:Float,bottom:Float,accent:Int=-1,estimated:Boolean=false){
+        val start=y+h*.12f;val end=y+h*.88f
+        text(view.label,x+w/2,y+h*.085f,min(h*.067f,w*.045f),w*.94f,p.ink,true)
+        data class Item(val label:String,val value:String,val color:Int)
+        fun item(label:String,value:String,color:Int=p.ink)=Item(label,value,if(value=="—")p.muted else color)
+        fun m(metric:SurfaceMetric)=item(metric.label,metric.value(v),metricColor(metric,v,o,p))
+        fun grid(items:List<Item>,cols:Int){
             val rows=(items.size+cols-1)/cols
-            val slots=SurfaceMetricGrid.rows(top,bottom,g,rows,safeTop)
-            val ww=(w-(cols+1)*g)/cols
-            items.forEachIndexed{i,(label,value)->
-                metric(label,value,x+g+(i%cols)*(ww+g),slots.rowTop(i/cols),ww,slots.height,i==accent,estimated&&i in listOf(2,6,7))
+            if(rows==0)return
+            val ww=(w-(cols+1)*g)/cols;val hh=(end-start-(rows-1)*g)/rows
+            items.forEachIndexed{i,d->
+                val l=x+g+i%cols*(ww+g);val t=start+i/cols*(hh+g)
+                panel(l,t,l+ww,t+hh,p.panel)
+                text(d.label,l+ww/2,t+hh*.33f,min(hh*.29f,ww*.14f),ww*.94f,p.muted,false)
+                text(d.value,l+ww/2,t+hh*.78f,min(hh*.39f,ww*.25f),ww*.94f,d.color,true)
             }
         }
-        val footer=when(page){
-            SurfacePage.RANGE->{
-                val summaryBottom=maxOf(y+h*.23f,safeTop+(r.bottom-safeTop)*.12f)
-                val summaryTop=maxOf(y+g,summaryBottom-h*.21f)
-                grid(listOf("动态综合续航" to SurfaceMetric.RANGE.value(v),"可用能量" to SurfaceMetric.ENERGY.value(v),"净电耗" to SurfaceMetric.HISTORY.value(v)),3,summaryTop,summaryBottom,1)
-                val top=summaryBottom+g;val bottom=y+h*.91f
-                val labelW=w*.18f;val valueW=w*.23f
-                val rowH=(bottom-top)/7
-                val max=v.speedRanges.mapNotNull{it.second?.takeIf{n->n.isFinite()&&n>0}}.maxOrNull()?:1.0
-                (20..80 step 10).forEachIndexed{i,speed->
-                    val value=v.speedRanges.firstOrNull{it.first==speed}?.second?.takeIf{it.isFinite()&&it>=0}
-                    val t=top+i*rowH;val l=x+labelW;val right=x+w-valueW
-                    panel(x+g,t+g*.22f,x+w-g,t+rowH-g*.22f,p.panel)
-                    text("${speed-5}–${speed+5} km/h",x+labelW/2,t+rowH*.70f,rowH*.65f,labelW*.90f,p.ink,true)
-                    panel(l,t+rowH*.32f,right,t+rowH*.68f,p.line)
-                    if(value!=null&&value>0)panel(l,t+rowH*.32f,l+(right-l)*(value/max).coerceIn(0.0,1.0).toFloat(),t+rowH*.68f,p.green)
-                    text((if(speed in v.referenceRanges&&value!=null)"≈" else "")+unit(value,0," km"),right+valueW/2,t+rowH*.70f,rowH*.68f,valueW*.9f,p.ink,true)
-                }
-                "实际骑行分档 · ≈ 参考 · — 样本不足"
+        fun bars(data:List<Pair<String,Double?>>,suffix:String,colors:Int=p.green){
+            val rh=(end-start)/data.size.coerceAtLeast(1);val lw=w*.20f;val vw=w*.22f
+            val max=data.mapNotNull{it.second?.takeIf{n->n>0&&n.isFinite()}}.maxOrNull()?:1.0
+            data.forEachIndexed{i,(label,n)->
+                val t=start+i*rh;val l=x+lw;val rr=x+w-vw
+                panel(x+g,t+g*.2f,x+w-g,t+rh-g*.2f,p.panel)
+                text(label,x+lw/2,t+rh*.68f,rh*.58f,lw*.95f,p.ink,true)
+                panel(l,t+rh*.32f,rr,t+rh*.70f,p.line)
+                if(n!=null&&n.isFinite()&&n>0)panel(l,t+rh*.32f,l+(rr-l)*(n/max).coerceIn(0.0,1.0).toFloat(),t+rh*.70f,colors)
+                text(unit(n,if(suffix==" Wh/km")1 else 0,suffix),rr+vw/2,t+rh*.68f,rh*.59f,vw*.93f,if(n==null)p.muted else colors,true)
             }
-            SurfacePage.TRIP->{
+        }
+        fun period(t:SurfacePeriod?):String{
+            grid(listOf(item("骑行次数",t?.count?.toString()?:"—"),item("已记录里程",unit(t?.km,2," km")),item("净耗容量",unit(t?.netAh,2," Ah")),
+                item("净耗电量",unit(t?.netWh?.div(1000),3," kWh")),item("平均电耗",unit(t?.whKm,1," Wh/km")),item("实测时长",unit(t?.seconds?.div(60),0," min"))),3)
+            return if(t==null)"等待本地历史" else if(t.partial)"含部分采样 · 仅统计已记录数据" else "本地已记录骑行 · 按起始日期归属"
+        }
+        val footer=when(view){
+            SurfaceView.RANGE_SUMMARY->{grid(listOf(m(SurfaceMetric.RANGE),m(SurfaceMetric.ENERGY),m(SurfaceMetric.SOC),m(SurfaceMetric.REMAIN),m(SurfaceMetric.HISTORY),m(SurfaceMetric.RECENT)),3);"动态预测 · 依据历史净电耗 · 非保证续航"}
+            SurfaceView.RANGE_SPEED->{bars((20..80 step 10).map{n->(if(n in v.referenceRanges)"≈ " else "")+"${n-5}–${n+5} km/h" to v.speedRanges.firstOrNull{it.first==n}?.second}," km",metricColor(SurfaceMetric.RANGE,v,o,p));"实际骑行分档 · ≈ 参考 · — 样本不足"}
+            SurfaceView.RANGE_LIVE->{
+                val live=if(v.speed!=null&&v.speed>=5&&v.power!=null)v.power*1000/v.speed else null
+                grid(listOf(item("瞬时净电耗",unit(live,1," Wh/km"),tone(MetricColorEngine.consumption(live,v.consumption,o.dynamicColors),p)),m(SurfaceMetric.CURRENT),m(SurfaceMetric.VOLTAGE),m(SurfaceMetric.AVERAGE),m(SurfaceMetric.RECENT),m(SurfaceMetric.HISTORY)),3)
+                "瞬时值仅在时速≥5 km/h显示 · 非平均电耗"
+            }
+            SurfaceView.RANGE_HISTORY->{bars(v.historyViews?.daily?:List(7){ "—" to null }," Wh/km");"近7天有效配对历史 · 无足量样本留空"}
+            SurfaceView.TRIP_CURRENT->{
                 val t=v.surfaceTrip
-                val title=if(t==null)"等待行程记录" else if(t.live)"本次骑行 · 记录中" else "最近一次骑行 · 已记录"
-                val titleBase=y+h*.085f
-                text(title,x+w/2,titleBase,h*.057f,w*.9f,if(t?.estimated==true)p.amber else p.green,true)
-                grid(listOf("行程里程" to unit(t?.km,2," km"),"净耗容量" to unit(t?.netAh,2," Ah"),"平均电效" to unit(t?.kmPerAh,2," km/Ah"),
-                    "放电容量" to unit(t?.outAh,2," Ah"),"回充容量" to unit(t?.returnedAh,2," Ah"),"净耗电量" to unit(t?.kwh,3," kWh"),
-                    "平均电耗" to unit(t?.whPerKm,1," Wh/km"),"平均时速" to unit(t?.averageKmh,1," km/h"),"最高时速" to unit(t?.maxSpeed,0," km/h")),3,titleBase+g,y+h*.90f,2,t?.estimated==true)
-                if(t?.estimated==true)(t.samplingLabel?:"含估算/缺失") else if(t!=null&&t.outAh==null)"旧行程未采集 Ah · 不估算" else "净耗 = 放电 − 回充 · 有效样本才显示电效"
+                grid(listOf(item("行程里程",unit(t?.km,2," km")),item("净耗容量",unit(t?.netAh,2," Ah")),item("平均电效",unit(t?.kmPerAh,2," km/Ah")),
+                    item("放电容量",unit(t?.outAh,2," Ah")),item("回充容量",unit(t?.returnedAh,2," Ah"),p.green),item("净耗电量",unit(t?.kwh,3," kWh")),
+                    item("平均电耗",unit(t?.whPerKm,1," Wh/km"),tone(MetricColorEngine.consumption(t?.whPerKm,v.consumption,o.dynamicColors),p)),item("平均时速",unit(t?.averageKmh,1," km/h")),item("最高时速",unit(t?.maxSpeed,0," km/h"))),3)
+                (if(t==null)"等待行程" else if(t.live)"记录中" else "最近一次已记录骑行")+(t?.samplingLabel?.let{" · "+it}?:"")
             }
-            SurfacePage.BATTERY->{
-                grid(listOf(SurfaceMetric.SOC,SurfaceMetric.REMAIN,SurfaceMetric.CAPACITY,SurfaceMetric.VOLTAGE,SurfaceMetric.CURRENT,SurfaceMetric.DELTA,
-                    SurfaceMetric.TEMP,SurfaceMetric.MOS,SurfaceMetric.ENERGY,SurfaceMetric.MIN,SurfaceMetric.MAX).map{it.label to it.value(v)}+
-                    ("电池状态" to when(v.state){"online"->"已连接";"warning"->"提醒";"protection"->"保护";else->"等待数据"}),4,y+g,y+h*.91f,0)
-                "蚂蚁 BMS 实时数据 · 只读"
+            SurfaceView.TRIP_CYCLE->{val t=v.historyViews?.cycle
+                grid(listOf(item("周期里程",unit(t?.km,2," km")),item("骑行净耗",unit(t?.ah,2," Ah")),item("净耗电量",unit(t?.wh?.div(1000),3," kWh")),
+                    item("骑行次数",t?.rides?.toString()?:"—"),item("BMS计数充入",unit(t?.inAh,2," Ah")),item("BMS计数放出",unit(t?.outAh,2," Ah"))),3)
+                if(t==null)"尚无确认并结束的外部充电" else "起点 "+java.text.SimpleDateFormat("MM-dd HH:mm",Locale.ROOT).format(java.util.Date(t.anchor))+(if(t.incomplete)" · 部分采样/计数待核对" else " · 已记录")
             }
+            SurfaceView.TRIP_TODAY->period(v.historyViews?.today)
+            SurfaceView.TRIP_WEEK->period(v.historyViews?.week)
+            SurfaceView.BATTERY_LIVE->{grid(listOf(SurfaceMetric.SOC,SurfaceMetric.REMAIN,SurfaceMetric.CAPACITY,SurfaceMetric.VOLTAGE,SurfaceMetric.CURRENT,SurfaceMetric.DELTA,SurfaceMetric.TEMP,SurfaceMetric.MOS,SurfaceMetric.ENERGY,SurfaceMetric.MIN,SurfaceMetric.MAX).map(::m)+item("电池状态",v.state.let{when(it){"online"->"已连接";"warning"->"提醒";"protection"->"保护";else->"等待数据"}}),4);v.batterySource+" · 原始电压温度只读"}
+            SurfaceView.BATTERY_CELLS->{
+                if(v.cells.isEmpty())text("停车且实时速度有效时显示单体电压",x+w/2,(start+end)/2,h*.075f,w*.94f,p.muted,true)
+                else {val low=v.cells.minOrNull();val high=v.cells.maxOrNull()
+                    grid(v.cells.mapIndexed{i,n->item("#${i+1}",unit(n/1000.0,3," V"),if(low!=high&&n==low)p.amber else if(low!=high&&n==high)p.blue else p.ink)},if(v.cells.size>20)8 else 5)}
+                "最低/最高为相对标记 · 不代表电芯损坏"
+            }
+            SurfaceView.BATTERY_COMPARE->{
+                grid(listOf(item("BMS 电量",unit(v.rawSoc?.toDouble(),0,"%")),item("Dash 估算电量",unit(v.dashSoc,1,"%")),m(SurfaceMetric.SOC),
+                    item("BMS 剩余",unit(v.rawRemaining,3," Ah")),item("Dash 估算剩余",unit(v.dashRemaining,3," Ah")),item("差值 Dash−BMS",unit(v.dashRemaining?.let{d->v.rawRemaining?.let{d-it}},3," Ah"))),3)
+                "Dash 可信度 "+(v.dashConfidence?:"—")+" · 仪表 "+v.batterySource
+            }
+            SurfaceView.BATTERY_TEMP->{grid(listOf(m(SurfaceMetric.TEMP),m(SurfaceMetric.MOS),m(SurfaceMetric.DELTA),m(SurfaceMetric.MIN),m(SurfaceMetric.MAX),m(SurfaceMetric.VOLTAGE)),3);"实时 BMS · 颜色提示非保护阈值"}
             else->""
         }
-        val (message,color)=when(v.state){
-            "protection"->"BMS 保护 · 请停车核对" to p.amber
-            "warning"->"电池提醒 · 请停车核对" to p.amber
-            "waiting","stopped"->if(page==SurfacePage.RANGE&&v.rangeSnapshotAt!=null)("离线续航 · 快照 "+java.text.SimpleDateFormat("MM-dd HH:mm",Locale.ROOT).format(java.util.Date(v.rangeSnapshotAt))) to p.amber else "等待有效 BMS 数据 · 过期读数留空" to p.muted
-            else->footer to p.muted
+        val message=when(v.state){
+            "protection"->"BMS 保护 · 请停车核对"
+            "warning"->"电池提醒 · 请停车核对"
+            "waiting","stopped"->if(v.rangeSnapshotAt!=null&&page==SurfacePage.RANGE)"离线续航 · "+java.text.SimpleDateFormat("MM-dd HH:mm",Locale.ROOT).format(java.util.Date(v.rangeSnapshotAt)) else "离线 · "+footer
+            else->footer
         }
-        text(message,x+w/2,y+h*.965f,min(h*.052f,w*.032f),w*.96f,color,v.state=="protection"||v.state=="warning")
+        val color=when(v.state){"protection"->tone(MetricTone.RED,p);"warning"->p.amber;else->p.muted}
+        text(message,x+w/2,y+h*.965f,min(h*.057f,w*.032f),w*.96f,color,v.state in listOf("warning","protection"))
     }
 }
-
-

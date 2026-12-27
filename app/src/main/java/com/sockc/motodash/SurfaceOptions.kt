@@ -29,7 +29,7 @@ data class SurfaceOptions(val compact:List<SurfaceMetric> = compactDefault,val w
     val curvePrimary:LiveMetric=LiveMetric.SPEED,val curveSecondary:LiveMetric?=LiveMetric.POWER,
     val curveArea:Boolean=false,val curveFixed:Boolean=false,val curveSwapColors:Boolean=false,
     val curveWideFields:List<SurfaceMetric> = curveWideDefault,val curveCompactFields:List<SurfaceMetric> = curveCompactDefault,
-    val curveTopFields:List<SurfaceMetric> = curveTopDefault,val widePrimary:List<SurfaceMetric> = compact){
+    val curveTopFields:List<SurfaceMetric> = curveTopDefault,val widePrimary:List<SurfaceMetric> = compact,val dynamicColors:Boolean=true){
     companion object{
         val curveWideDefault=listOf(SurfaceMetric.SOC,SurfaceMetric.RANGE,SurfaceMetric.TRIP_DISTANCE,SurfaceMetric.AVERAGE,SurfaceMetric.DELTA,SurfaceMetric.TEMP)
         val curveTopDefault=listOf(SurfaceMetric.TRIP_DISTANCE,SurfaceMetric.AVERAGE)
@@ -46,22 +46,22 @@ data class SurfaceOptions(val compact:List<SurfaceMetric> = compactDefault,val w
             return SurfaceOptions(list("aa_compact_metrics",compactDefault),list("aa_wide_metrics",wideDefault),
                 p.getInt("aa_wall_brightness",20).coerceIn(0,40),p.getInt("aa_wall_opacity",90).coerceIn(75,100),
                 p.getInt("aa_speed_scale",120).takeIf{it in listOf(80,100,120,160)}?:120,p.getInt("aa_power_scale",10).takeIf{it in listOf(5,10,15,20)}?:10,list("aa_top_metrics",topDefault),SurfaceMetric.entries.firstOrNull{it.name==p.getString("aa_bottom_metric",null)}?:SurfaceMetric.REMAIN,
-                p.getBoolean("aa_curve_wide",false),p.getBoolean("aa_curve_compact",false),
+                p.getBoolean("aa_curve_wide",false),p.getBoolean("aa_curve_wide",false),
                 p.getInt("aa_curve_seconds",60).takeIf{it in listOf(30,60,180,300)}?:60,
                 LiveMetric.entries.firstOrNull{it.name==p.getString("aa_curve_primary",null)}?:LiveMetric.SPEED,
                 p.getString("aa_curve_secondary","POWER")?.let{n->LiveMetric.entries.firstOrNull{it.name==n}},
                 p.getBoolean("aa_curve_area",false),p.getBoolean("aa_curve_fixed",false),p.getBoolean("aa_curve_swap_colors",false),
-                list("aa_curve_wide_fields",curveWideDefault),list("aa_curve_compact_fields",curveCompactDefault),list("aa_curve_top_fields",curveTopDefault),list("aa_wide_primary_metrics",list("aa_compact_metrics",compactDefault)))
+                list("aa_curve_wide_fields",curveWideDefault),list("aa_curve_compact_fields",curveCompactDefault),list("aa_curve_top_fields",curveTopDefault),list("aa_wide_primary_metrics",list("aa_compact_metrics",compactDefault)),p.getBoolean("aa_dynamic_colors",true))
         }
     }
-    fun withTheme(wide:Boolean,curve:Boolean)=if(wide)copy(curveWide=curve)else copy(curveCompact=curve)
-    fun isCurve(wide:Boolean)=if(wide)curveWide else curveCompact
-    fun saveTheme(c:Context,wide:Boolean){c.getSharedPreferences("motodash",Context.MODE_PRIVATE).edit().putBoolean(if(wide)"aa_curve_wide" else "aa_curve_compact",isCurve(wide)).apply()}
+    fun withTheme(wide:Boolean,curve:Boolean)=copy(curveWide=curve,curveCompact=curve)
+    fun isCurve(wide:Boolean)=curveWide
+    fun saveTheme(c:Context,wide:Boolean){c.getSharedPreferences("motodash",Context.MODE_PRIVATE).edit().putBoolean("aa_curve_wide",curveWide).putBoolean("aa_curve_compact",curveWide).apply()}
     fun save(c:Context){
         c.getSharedPreferences("motodash",Context.MODE_PRIVATE).edit().putString("aa_compact_metrics",compact.joinToString(","){it.name})
             .putString("aa_wide_primary_metrics",widePrimary.joinToString(","){it.name}).putString("aa_wide_metrics",wide.joinToString(","){it.name}).putInt("aa_wall_brightness",brightness).putInt("aa_wall_opacity",opacity)
             .putInt("aa_speed_scale",speedLimit).putInt("aa_power_scale",powerLimit).putString("aa_top_metrics",topMetrics.joinToString(","){it.name}).putString("aa_bottom_metric",bottomMetric.name)
-            .putBoolean("aa_curve_wide",curveWide).putBoolean("aa_curve_compact",curveCompact).putInt("aa_curve_seconds",curveSeconds)
+            .putBoolean("aa_curve_wide",curveWide).putBoolean("aa_curve_compact",curveWide).putBoolean("aa_dynamic_colors",dynamicColors).putInt("aa_curve_seconds",curveSeconds)
             .putString("aa_curve_primary",curvePrimary.name).putString("aa_curve_secondary",curveSecondary?.name?:"OFF")
             .putBoolean("aa_curve_area",curveArea).putBoolean("aa_curve_fixed",curveFixed).putBoolean("aa_curve_swap_colors",curveSwapColors)
             .putString("aa_curve_wide_fields",curveWideFields.joinToString(","){it.name}).putString("aa_curve_compact_fields",curveCompactFields.joinToString(","){it.name}).putString("aa_curve_top_fields",curveTopFields.joinToString(","){it.name}).apply()

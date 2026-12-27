@@ -114,13 +114,14 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
     private var pageEnabled=false
     private var touchArea:ProbeRect?=null
     private var lastThemeTap=Long.MIN_VALUE
-    private fun toggleTheme(wide:Boolean){
+    private fun advanceView(){
+        if(!canSwitch())return
         val now=SystemClock.elapsedRealtime()
         if(lastThemeTap!=Long.MIN_VALUE&&now-lastThemeTap in 0..350)return
         lastThemeTap=now
-        val fresh=SurfaceOptions.read(carContext)
-        options=fresh.withTheme(wide,!fresh.isCurve(wide));options.saveTheme(carContext,wide)
-        publish("仪表主题切换");render()
+        if(SurfaceViewOptions.advance(carContext,pages.page)){
+            options=SurfaceOptions.read(carContext);publish("视图切换 · "+SurfaceViewOptions.current(carContext,pages.page).label);render()
+        }
     }
     private fun canSwitch():Boolean{
         val layout=SurfaceProbeLayout.calculate(width,height,dpi,visible,stable)
@@ -133,6 +134,9 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
     private var snapshotPack:String?=null
     private var snapshotChecked=0L
     private var offlineSnapshot:OfflineBattery?=null
+    private var historyPack:String?=null
+    private var historyChecked=Long.MIN_VALUE
+    private var historyViews:SurfaceHistoryViews?=null
     private var expandTop=true
     private fun expansion(layout:ProbeLayout)=SurfaceExpansion.plan(layout,width,height,dpi,visible,stable,hostApi,nativeTabs,expandTop)
     private var wallpaper:android.graphics.Bitmap?=null
@@ -172,11 +176,11 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
             val safe=touchArea?.takeIf{it==layout.bounds&&running&&surface?.isValid==true}?:return@post
             if(!nativeTabs&&layout.wide){
                 val tab=SurfacePageLayout.tab(safe,dpi,x,y)
-                if(tab!=null){if(tab==SurfacePage.DASH&&pages.page==tab&&canSwitch())toggleTheme(true)
+                if(tab!=null){if(pages.page==tab&&canSwitch())advanceView()
                     else changed(pages.click(tab,SystemClock.elapsedRealtime(),canSwitch()));return@post}
             }
-            if((!layout.wide||pages.page==SurfacePage.DASH)&&SurfaceThemeTap.contains(SurfaceThemeTap.core(safe,layout.wide,options.isCurve(layout.wide),dpi,nativeTabs),x,y))
-                toggleTheme(layout.wide)
+            if(layout.wide&&pages.page==SurfacePage.DASH&&SurfaceThemeTap.contains(SurfaceThemeTap.core(safe,true,options.isCurve(true),dpi,nativeTabs),x,y))
+                advanceView()
         }}
         override fun onScroll(distanceX:Float,distanceY:Float){handler.post{
             scrolls++
@@ -211,6 +215,7 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
     init{
         lifecycle.addObserver(object:DefaultLifecycleObserver{
             override fun onStart(owner:LifecycleOwner){
+                SessionStore.load(carContext);ChargeBills.load(carContext);ChargeGrouping.load(carContext)
                 AutoWake.carOpened(carContext,wakeToken)
                 SurfaceProbeDiagnostics.load(carContext)
                 refreshHostTheme()
@@ -235,7 +240,7 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
         val status=Action.Builder().setIcon(icon(R.drawable.aa_status))
             .setOnClickListener{handler.post{
                 val layout=SurfaceProbeLayout.calculate(width,height,dpi,visible,stable)
-                if(running&&surface?.isValid==true&&layout!=null&&touchArea==layout.bounds&&(!layout.wide||pages.page==SurfacePage.DASH))toggleTheme(layout.wide)
+                if(running&&surface?.isValid==true&&layout!=null&&touchArea==layout.bounds&&layout.wide)advanceView()
                 else main.post{CarToast.makeText(carContext,MonitorService.data.value.status,CarToast.LENGTH_SHORT).show()}
             }}.build()
         val nav=NavigationTemplate.Builder().setActionStrip(ActionStrip.Builder().addAction(status).build())
@@ -249,7 +254,7 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
             handler.post{
                 val next=SurfacePage.entries.firstOrNull{it.name==tabContentId}?:return@post
                 val allowed=canSwitch()
-                if(allowed&&next==SurfacePage.DASH&&pages.page==next){toggleTheme(true);return@post}
+                if(allowed&&pages.page==next){advanceView();return@post}
                 val didChange=pages.click(next,SystemClock.elapsedRealtime(),allowed)
                 if(didChange){lastThemeTap=SystemClock.elapsedRealtime();changed(true)} else if(allowed&&next!=pages.page)syncNativeTab(force=true)
             }
@@ -299,7 +304,16 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
                     val raw=d.battery.takeIf{live}?:offlineSnapshot?.battery.takeIf{!live}
                     val rawAt=if(live)System.currentTimeMillis()-(now-d.batteryAt).coerceAtLeast(0L)else offlineSnapshot?.capturedAt
                     val selected=BatteryEngineStore.display(carContext,pack,raw,rawAt,live)
-                    telemetry.update(WebDashboardSnapshot.sample(d,now,SessionStore.state.value.rows,RidePreferences.read(carContext,pack),allowEstimate=true,profile=model,offline=offlineSnapshot.takeIf{!live},pack=pack,selected=selected),now)
+                    val rows=SessionStore.state.value.rows
+                    if(historyPack!=pack||historyChecked==Long.MIN_VALUE||now-historyChecked>=3000){
+                        historyPack=pack;historyChecked=now
+                        historyViews=pack?.takeIf{SessionStore.state.value.loaded}?.let{k->
+                            SurfaceHistorySummary.summarize((listOfNotNull(d.tripLive,d.session)+rows).distinctBy{it.id},k,System.currentTimeMillis(),d.session?.id,ChargeBills.state.value,ChargeGrouping.state.value,raw.takeIf{live})
+                        }
+                    }
+                    val dash=BatteryEngineStore.load(carContext,pack)
+                    telemetry.update(WebDashboardSnapshot.sample(d,now,rows,RidePreferences.read(carContext,pack),allowEstimate=true,profile=model,offline=offlineSnapshot.takeIf{!live},pack=pack,selected=selected).copy(
+                        dashRemaining=dash?.remaining.takeIf{live},dashSoc=dash?.soc.takeIf{live},dashConfidence=dash?.confidence?.label.takeIf{live},historyViews=historyViews),now)
                     options=SurfaceOptions.read(carContext)
                     val prefs=carContext.getSharedPreferences("motodash",Context.MODE_PRIVATE)
                     themeMode=prefs.getString("aa_surface_theme","auto")?:"auto"
@@ -323,7 +337,7 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
                     val canvasBounds=ProbeRect(0,0,canvas.width,canvas.height)
                     val body=plan.body.intersect(canvasBounds).takeIf{it.usable}?:safe
                     val statusBand=plan.statusBand?.intersect(canvasBounds)?.takeIf{it.usable}
-                    renderer.draw(canvas,body,layout.wide,it,day,options,wallpaper,pages.page,dpi,pageEnabled,nativeTabs,statusBand,safe,MonitorService.data.value.extendedHistory,now)
+                    renderer.draw(canvas,body,layout.wide,it,day,options,wallpaper,pages.page,dpi,pageEnabled,nativeTabs,statusBand,safe,MonitorService.data.value.extendedHistory,now,view=SurfaceViewOptions.current(carContext,pages.page))
                     painted=true
                 }
             }

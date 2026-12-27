@@ -103,7 +103,7 @@ import java.util.Locale
         // A vehicle-side theme change must not be overwritten by a field edit.
         val fresh=SurfaceOptions.read(c)
         val merged=next.copy(curveWide=if(next.curveWide!=options.curveWide)next.curveWide else fresh.curveWide,
-            curveCompact=if(next.curveCompact!=options.curveCompact)next.curveCompact else fresh.curveCompact)
+            curveCompact=if(next.curveWide!=options.curveWide)next.curveWide else fresh.curveWide)
         options=merged;merged.save(c)
     }
     var wide by remember{mutableStateOf(false)}
@@ -155,13 +155,17 @@ import java.util.Locale
             listOf(true,false).forEach{v->FilterChip(selected=wide==v,onClick={wide=v},label={Text(if(v)"全屏" else "分屏")},modifier=Modifier.weight(1f))}
         }
         Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){
-            listOf(false,true).forEach{v->FilterChip(selected=curve==v,onClick={update(options.withTheme(wide,v))},label={Text(if(v)"动态曲线" else "数字指针")},modifier=Modifier.weight(1f))}
+            listOf(false,true).forEach{v->FilterChip(selected=curve==v,onClick={val target=if(v)SurfaceView.CURVE else SurfaceView.POINTER;val enabled=SurfaceViewOptions.enabled(c,SurfacePage.DASH);if(target !in enabled)SurfaceViewOptions.save(c,SurfacePage.DASH,enabled+target);update(options.withTheme(wide,v))},label={Text(if(v)"动态曲线" else "数字指针")},modifier=Modifier.weight(1f))}
         }
         Row(verticalAlignment=Alignment.CenterVertically){
-            Text("主题预览 · 模拟数据",fontSize=12.sp,modifier=Modifier.weight(1f))
+            Text("全屏 / 分屏共享主题 · 模拟数据",fontSize=12.sp,modifier=Modifier.weight(1f))
             TextButton(onClick={zoom=true},contentPadding=PaddingValues(horizontal=6.dp)){Text("放大",fontSize=12.sp)}
         }
-        val rendered=remember(wide,options,day,wallpaper){SurfaceThemePreview.render(wide,options,day,wallpaper)}
+        var scene by remember{mutableIntStateOf(0)}
+        Row(horizontalArrangement=Arrangement.spacedBy(3.dp)){
+            listOf("正常","高负载","低电量","回充").forEachIndexed{i,name->FilterChip(selected=scene==i,onClick={scene=i},label={Text(name,fontSize=11.sp)},modifier=Modifier.weight(1f))}
+        }
+        val rendered=remember(wide,options,day,wallpaper,scene){SurfaceThemePreview.render(wide,options,day,wallpaper,scene)}
         SurfacePreviewImage(rendered,Modifier.fillMaxWidth(),if(wide)180.dp else 210.dp){edit=it}
         if(zoom)androidx.compose.ui.window.Dialog(onDismissRequest={zoom=false},properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false)){
             Card(Modifier.fillMaxWidth().padding(12.dp)){Column(Modifier.padding(8.dp)){
@@ -212,6 +216,11 @@ import java.util.Locale
             else->options.copy(compact=SurfaceOptions.compactDefault,topMetrics=SurfaceOptions.topDefault,bottomMetric=SurfaceMetric.REMAIN)
         })}){Text("恢复当前布局默认字段",fontSize=12.sp)}
         HorizontalDivider()
+        SurfaceViewEditor(c)
+        HorizontalDivider()
+        Row(verticalAlignment=Alignment.CenterVertically){Text("动态数据变色",fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f));Switch(checked=options.dynamicColors,onCheckedChange={update(options.copy(dynamicColors=it))})}
+        Text("SOC 31–100% 绿色 · 21–30% 黄色 · 11–20% 橙色 · 0–10% 红色；实际报警优先。",fontSize=11.sp)
+        HorizontalDivider()
         Text("公共外观",fontWeight=FontWeight.Bold,fontSize=13.sp)
         Row(horizontalArrangement=Arrangement.spacedBy(5.dp),verticalAlignment=Alignment.CenterVertically){
             FilterChip(selected=!day,enabled=!busy,onClick={day=false},label={Text("夜间",fontSize=12.sp)})
@@ -222,9 +231,39 @@ import java.util.Locale
         if(message.isNotEmpty())Text(message,fontSize=11.sp)
         Row(verticalAlignment=Alignment.CenterVertically){Text("壁纸亮度",fontSize=12.sp);Slider(value=options.brightness.toFloat(),onValueChange={update(options.copy(brightness=it.toInt()))},valueRange=0f..40f,modifier=Modifier.weight(1f));Text("${options.brightness}%",fontSize=12.sp)}
         Row(verticalAlignment=Alignment.CenterVertically){Text("卡片不透明度",fontSize=12.sp);Slider(value=options.opacity.toFloat(),onValueChange={update(options.copy(opacity=it.toInt()))},valueRange=75f..100f,modifier=Modifier.weight(1f));Text("${options.opacity}%",fontSize=12.sp)}
-        UiHelp("车机点击当前仪表标签或核心数字区切换主题；宿主不传递重复标签点击时使用核心数字区或现有状态图标。全屏与分屏主题分别记忆。全屏与分屏字段独立，曲线参数和量程为公共配置。","车机仪表")
+        UiHelp("全屏重复点击当前标签切换已启用视图；状态图标可作为备用入口。分屏由宿主展开，跟随全屏仪表主题。两种布局字段独立，曲线参数和量程共用。","车机仪表")
     }
 }
+@Composable private fun SurfaceViewEditor(c:Context){
+    var page by remember{mutableStateOf(SurfacePage.RANGE)}
+    var revision by remember{mutableIntStateOf(0)}
+    val p=remember(c){c.getSharedPreferences("motodash",Context.MODE_PRIVATE)}
+    DisposableEffect(p){
+        val listener=android.content.SharedPreferences.OnSharedPreferenceChangeListener{_,k->if(k?.startsWith("aa_views_")==true)revision++}
+        p.registerOnSharedPreferenceChangeListener(listener)
+        onDispose{p.unregisterOnSharedPreferenceChangeListener(listener)}
+    }
+    val chosen=remember(page,revision){SurfaceViewOptions.enabled(c,page)}
+    fun save(items:List<SurfaceView>){SurfaceViewOptions.save(c,page,items);revision++}
+    Text("全屏导航切换",fontWeight=FontWeight.Bold,fontSize=13.sp)
+    Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+        SurfacePage.entries.forEach{v->FilterChip(selected=page==v,onClick={page=v},label={Text(v.label,fontSize=11.sp)},modifier=Modifier.weight(1f))}
+    }
+    Text("勾选参与循环的视图，↑↓调整顺序；至少保留一个。",fontSize=11.sp)
+    (chosen+SurfaceView.choices(page).filter{it !in chosen}).forEach{v->
+        val i=chosen.indexOf(v)
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+            Checkbox(checked=i>=0,enabled=i<0||chosen.size>1,onCheckedChange={on->save(if(on)chosen+v else chosen-v)})
+            Text((if(i>=0)"${i+1}. " else "")+v.label,modifier=Modifier.weight(1f),fontSize=12.sp)
+            if(i>=0){
+                TextButton(enabled=i>0,onClick={save(chosen.toMutableList().apply{val a=removeAt(i);add(i-1,a)})},contentPadding=PaddingValues(0.dp)){Text("↑")}
+                TextButton(enabled=i<chosen.lastIndex,onClick={save(chosen.toMutableList().apply{val a=removeAt(i);add(i+1,a)})},contentPadding=PaddingValues(0.dp)){Text("↓")}
+            }
+        }
+    }
+    TextButton(onClick={save(SurfaceView.defaults(page))}){Text("恢复当前导航默认视图",fontSize=12.sp)}
+}
+
 @Composable private fun SurfacePreviewImage(rendered:SurfaceThemePreview.Result,modifier:Modifier,maxHeight:androidx.compose.ui.unit.Dp=460.dp,onField:(SurfaceFieldSlot)->Unit){
     val ratio=rendered.bitmap.width.toFloat()/rendered.bitmap.height
     val current by rememberUpdatedState(onField)
@@ -260,7 +299,7 @@ import java.util.Locale
         listOf("综合剩余续航" to (fmt(range(overall.consumption))+" km"),"剩余可用能量" to (fmt(display.usableWh(prefs)?.div(1000),2)+" kWh")).forEach{(label,value)->
             Card(Modifier.weight(1f)){Column(Modifier.padding(10.dp)){
                 Text(label,fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(value,fontSize=24.sp,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.primary)
+                Text(value,fontSize=24.sp,fontWeight=FontWeight.Bold,color=metricToneColor(MetricColorEngine.soc(display.soc,b?.soc?.toDouble(),live==null,live?.protection?.let{it!=0L}==true,dynamicMetricColors())))
                 if(label=="综合剩余续航")Text(fmt(overall.consumption,1)+" Wh/km · "+if(overall.reference)"参考" else "估算",fontSize=11.sp)
                 else Text("预留 "+prefs.reserve+"%",fontSize=11.sp)
             }}
@@ -277,7 +316,7 @@ import java.util.Locale
                 Text(if(consumption==null)"暂无数据" else fmt(consumption,1)+" Wh/km",fontSize=12.sp)
                 Text(fmt(bin?.km?:0.0,2)+" km · "+if(bin?.consumption!=null)"有效" else if(consumption!=null)"参考" else "样本不足",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Text(fmt(range(consumption))+" km",modifier=Modifier.weight(1f))
+            Text(fmt(range(consumption))+" km",modifier=Modifier.weight(1f),color=metricToneColor(if(range(consumption)==null)MetricTone.MUTED else MetricColorEngine.soc(display.soc,b?.soc?.toDouble(),live==null,live?.protection?.let{it!=0L}==true,dynamicMetricColors())))
         }
     }
     UiHelp("正常加减速及回充都参与；仅同步有效速度与 BMS 功率积分。跨档按时间比例分配；5km有效加权样本为有效预测，0.2km起显示参考。综合按近期有效骑行加权，样本不足使用最近10km真实配对净耗。离线只使用带时间的快照。","预测口径")
