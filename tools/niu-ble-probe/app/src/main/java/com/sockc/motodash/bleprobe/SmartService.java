@@ -161,7 +161,7 @@ public final class SmartService extends Service {
         if(rootBusy||!active)return;
         rootBusy=true;final int run=token;final long launched=initAt;event("请求Root停止官方 App（用户本次授权）");
         new Thread(()->{
-            boolean ok=false;Process process=null;
+            boolean ok=false;java.lang.Process process=null;
             try{process=new ProcessBuilder("su","-c","am force-stop --user 0 "+NIU).redirectErrorStream(true).start();
                 ok=process.waitFor(10,TimeUnit.SECONDS)&&process.exitValue()==0;}
             catch(Exception ignored){}finally{if(process!=null)process.destroy();}
