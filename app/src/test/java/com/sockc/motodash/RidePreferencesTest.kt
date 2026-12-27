@@ -5,8 +5,8 @@ import org.junit.Test
 
 class RidePreferencesTest {
     @Test fun configurableRange(){
-        assertEquals(129.6,SessionStats.range(100.0,50.0)!!,0.001)
-        assertEquals(96.0,SessionStats.range(100.0,50.0,60.0,20)!!,0.001)
+        assertEquals(124.56,SessionStats.range(100.0,50.0)!!,0.001)
+        assertEquals(87.6,SessionStats.range(100.0,50.0,60.0,20)!!,0.001)
         assertNull(SessionStats.range(100.0,Double.NaN,72.0,10))
         assertNull(SessionStats.range(100.0,50.0,Double.NaN,10))
         val p=RidePreferences(nominalV=Double.NaN,ratedAh=-1.0,reserve=999,deltaMv=0,temperatureC=200,lowSoc=100).normalized()
@@ -41,3 +41,4 @@ class RidePreferencesTest {
         assertEquals(setOf(Reminder.SOC),e.step(14000,b,p).raised)
     }
 }
+

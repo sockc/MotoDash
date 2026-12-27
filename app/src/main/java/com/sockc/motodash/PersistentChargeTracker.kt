@@ -99,7 +99,7 @@ internal class PersistentChargeTracker(private val ids:()->String={UUID.randomUU
             }else if(idle(p)&&idle(s))proof=proof.copy(pausedSeconds=proof.pausedSeconds+dt/1000.0)
         }
         val oldPhase=proof.phase
-        proof=proof.copy(phase=if(charging(s))ChargePhase.CHARGING else ChargePhase.PAUSED)
+        proof=proof.copy(phase=if(charging(s))ChargePhase.CHARGING else ChargePhase.PAUSED,inferred=proof.inferred||oldPhase==ChargePhase.PAUSED&&charging(s))
         val evidence=r.evidence!!.sample(s.copy(fix=null),p,0.0,0.0,!adjacent).copy(chargeProof=proof)
         val updated=r.copy(end=s.wall,seconds=r.seconds+measured.seconds,chargeAh=r.chargeAh+measured.inAh,chargeWh=r.chargeWh+measured.inWh,
             dischargeAh=(r.dischargeAh?:0.0)+measured.outAh,dischargeWh=r.dischargeWh+measured.outWh,endSoc=s.soc,endIn=s.cumIn,endOut=s.cumOut,

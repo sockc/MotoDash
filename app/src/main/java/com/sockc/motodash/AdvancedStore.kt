@@ -66,7 +66,8 @@ object AdvancedStore{
     }
     @Synchronized fun finish(c:Context,k:String){
         val s=load(c,k);val r=s.run?:return
-        val n=s.copy(run=null,reports=(listOf(r.copy(finished=true))+s.reports))
+        val fresh=activePack==k&&last[k]?.let{android.os.SystemClock.elapsedRealtime()-it.at in 0..3000}==true
+        val n=s.copy(run=null,reports=(listOf(r.finishAt(System.currentTimeMillis(),fresh))+s.reports))
         state.value=state.value+(k to n);save(c,k,n)
     }
     @Synchronized fun pause(c:Context){

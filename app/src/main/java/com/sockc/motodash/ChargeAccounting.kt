@@ -21,14 +21,16 @@ object ChargeAccounting{
         appendLine("id,pack,start_iso,end_iso,raw_ids,confirmed_external,measured_seconds,wall_seconds,missing_seconds,observed_pause_seconds,observed_other_gap_seconds,unobserved_gap_seconds,gaps,measured_in_Ah,measured_in_kWh,measured_net_in_Ah,measured_net_in_kWh,counter_gap_Ah,bms_charge_seconds,bms_gap_charge_seconds,soc_start,soc_end,first_voltage,last_voltage,grid_kWh,paid,electricity_fee,service_fee,actual_rate,estimated_fee,efficiency_pct,persisted_phase,observed_pause_internal_seconds,offline_internal_seconds,recovered_counter_Ah,unverified_counter_Ah,unknown_gaps,inferred_continuity")
         rows.filter{it.kind==SessionKind.CHARGE}.forEach{r->
             val d=ChargeContinuity.breakdown(r,raw);val b=bills[r.id];val pause=pauseEvidence(r)
+            val actualPause=d.persistedPauseSeconds?.let{it+(pause?.pauseSeconds?:0.0)}?:pause?.pauseSeconds
+            val actualObserved=d.persistedPauseSeconds?.let{it+(pause?.observedGapSeconds?:0.0)}?:pause?.observedGapSeconds
             appendLine(listOf(r.id,r.pack.takeLast(8),java.time.Instant.ofEpochMilli(r.start),java.time.Instant.ofEpochMilli(r.end),ChargeContinuity.rawIds(r).joinToString("|"),b!=null,
-                d.measuredSeconds,d.wallSeconds,d.missingSeconds,pause?.pauseSeconds,pause?.let{(it.observedGapSeconds-it.pauseSeconds).coerceAtLeast(0.0)},pause?.let{(d.missingSeconds-it.observedGapSeconds).coerceAtLeast(0.0)},d.gapCount,r.chargeAh,r.chargeWh/1000,r.netAh?.let{-it},-r.netWh/1000,d.counterGapAh,d.bmsChargeSeconds,d.gapChargeSeconds,r.startSoc,r.endSoc,r.evidence?.firstV,r.evidence?.lastV,b?.gridKwh,b?.actualPaid,b?.electricityFee,b?.serviceFee,b?.actualRate,b?.estimatedFee,b?.let{efficiency(r,it)},d.phase,d.persistedPauseSeconds,d.persistedOfflineSeconds,d.recoveredAh,d.referenceAh,d.unknownGaps,d.inferred).joinToString(","){csvCell(it)})
+                d.measuredSeconds,d.wallSeconds,d.missingSeconds,actualPause,actualObserved?.let{(it-(actualPause?:0.0)).coerceAtLeast(0.0)},actualObserved?.let{(d.missingSeconds-it).coerceAtLeast(0.0)},d.gapCount,r.chargeAh,r.chargeWh/1000,r.netAh?.let{-it},-r.netWh/1000,d.counterGapAh,d.bmsChargeSeconds,d.gapChargeSeconds,r.startSoc,r.endSoc,r.evidence?.firstV,r.evidence?.lastV,b?.gridKwh,b?.actualPaid,b?.electricityFee,b?.serviceFee,b?.actualRate,b?.estimatedFee,b?.let{efficiency(r,it)},d.phase,d.persistedPauseSeconds,d.persistedOfflineSeconds,d.recoveredAh,d.referenceAh,d.unknownGaps,d.inferred).joinToString(","){csvCell(it)})
         }
     }
     fun efficiency(r:SessionRecord,b:ChargeBill):Double?{
         val grid=b.gridKwh?:return null
         val wall=(r.end-r.start)/1000.0
-        if(r.kind!=SessionKind.CHARGE||wall<=0||r.seconds/wall<0.98||r.gapEnd)return null
+        if(r.kind!=SessionKind.CHARGE||wall<=0||r.seconds/wall<0.98||r.gapEnd||r.evidence?.chargeProof?.let{it.phase!=ChargePhase.COMPLETE||it.gaps>0||it.inferred}==true)return null
         val net=(r.chargeWh-r.dischargeWh)/1000
         return (net/grid*100).takeIf{it in 0.0..100.0}
     }

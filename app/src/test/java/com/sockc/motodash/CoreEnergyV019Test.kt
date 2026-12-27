@@ -92,6 +92,10 @@ class CoreEnergyV019Test {
         assertNull(c.correctedNetAh);assertEquals(1,c.unresolvedGaps);assertEquals(0.0,c.recoveredIn,0.0)
         val legacy=r.copy(trackingGaps=false,gaps=1)
         assertNull(legacy.correctedNetAh)
+        val offlineFinish=a.finishAt(base+10800000,false)
+        assertTrue(offlineFinish.finished);assertEquals(2,offlineFinish.gaps)
+        assertNull(offlineFinish.correctedNetAh);assertNull(offlineFinish.counterIn)
+        assertEquals(1,offlineFinish.unresolvedGaps)
     }
     @Test fun reserveFixedPackBasisAndFusionReason(){
         val p=RidePreferences()

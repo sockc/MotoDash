@@ -9,7 +9,7 @@ class EnergyPersistence019Test {
     @Test fun sqliteRoundTripPreservesOpenIdAndAtomicSample(){
         val c=InstrumentationRegistry.getInstrumentation().targetContext
         val id=UUID.randomUUID().toString()
-        val pack="e".repeat(64)
+        val pack=SessionStore.pack(UUID.randomUUID().toString())
         val start=System.currentTimeMillis()-100000
         val r=SessionRecord(id,pack,SessionKind.CHARGE,start,start+40000,40.0,chargeWh=20.0,chargeAh=.25,
             startSoc=20,endSoc=21,maxDelta=7,maxTemp=20,dischargeAh=0.0,startIn=100.0,endIn=100.25,startOut=50.0,endOut=50.0,gapEnd=true,

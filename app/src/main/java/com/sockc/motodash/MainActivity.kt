@@ -1098,7 +1098,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     if(record.kind==SessionKind.RIDE)RoutePanel(record)
     var points by remember(record.id){mutableStateOf<List<SessionPoint>?>(null)}
     var failed by remember(record.id){mutableStateOf(false)}
-    LaunchedEffect(record.id,record.segments,record.seconds.toLong()/15){
+    LaunchedEffect(record.id,record.segments,(record.end-record.start)/15000){
         val result=withContext(Dispatchers.IO){runCatching{record.segments.ifEmpty{listOf(record.id)}.flatMap{SessionStore.points(context,it)}.map{p->if(p.at!=null)p.copy(second=(p.at-record.start)/1000)else p}.sortedBy{it.second}}}
         points=result.getOrNull();failed=result.isFailure
     }
@@ -2299,7 +2299,7 @@ private fun chargeDuration(sec:Double):String{
     val stops=events.orEmpty().filter{it.point.event.startsWith("BMS 充入停止")}
     if(stops.isNotEmpty())Text("低 SOC 充入停止观察 "+stops.size+" 次 · 原因未知（非故障判定）",fontSize=12.sp,color=amber)
     if(jumps!=null&&jumps.isNotEmpty())Text("SOC/Ah 跳变 "+jumps.sumOf{it.jumps.size}+" 次（含结束后最多5分钟观察窗；不计入充入量）",color=amber,fontSize=12.sp)
-    if(confirmed&&r.endSoc-r.startSoc>=50&&d.missingSeconds<=d.wallSeconds*.02&&r.evidence?.firstV!=null&&jumps!=null&&jumps.isEmpty()&&r.evidence?.socJumps==0&&!r.gapEnd){
+    if(confirmed&&r.evidence?.chargeProof?.let{it.phase==ChargePhase.COMPLETE&&!it.inferred&&it.gaps==0}!=false&&r.endSoc-r.startSoc>=50&&d.missingSeconds<=d.wallSeconds*.02&&r.evidence?.firstV!=null&&jumps!=null&&jumps.isEmpty()&&r.evidence?.socJumps==0&&!r.gapEnd){
         val estimate=r.netAh?.let{-it}?.takeIf{it>0}?.times(100.0/(r.endSoc-r.startSoc))
         Text("SOC 外推容量（非实际满容量） "+fmt(estimate,2)+" Ah",fontSize=12.sp)
     }else Text("容量外推：证据不足或存在跳变 / 缺失，不将剩余Ah变化作为真实容量。",fontSize=11.sp,color=muted)

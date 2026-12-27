@@ -36,6 +36,13 @@ data class CapacityRun(val start:Long,val end:Long,val charge:Boolean,val rated:
     val unresolvedGaps get()=if(trackingGaps)gapEvidence.count{!it.verified}+omittedGaps else gaps
     val accountedCoverage get()=if(end>start&&trackingGaps)((totals.seconds+gapEvidence.filter{it.verified}.sumOf{(it.end-it.start)/1000.0})*1000/(end-start)).coerceIn(0.0,1.0)else null
     val correctedNetAh get()=(netAh+netRecovered).takeIf{trackingGaps&&unresolvedGaps==0&&validCounters&&counterIn!=null&&counterOut!=null&&kotlin.math.abs(counterIn!!-totals.inAh-recoveredIn)<=maxOf(.05,counterIn!!*.08)&&kotlin.math.abs(counterOut!!-totals.outAh-recoveredOut)<=maxOf(.05,counterOut!!*.08)}
+    fun finishAt(now:Long,fresh:Boolean):CapacityRun{
+        if(fresh||now<=end)return copy(finished=true)
+        val g=CapacityGap(end,now,null,null,false)
+        return copy(end=now,endIn=null,endOut=null,gaps=gaps+1,validCounters=false,finished=true,
+            gapEvidence=if(trackingGaps&&gapEvidence.size<512)gapEvidence+g else gapEvidence,
+            omittedGaps=omittedGaps+if(trackingGaps&&gapEvidence.size>=512)1 else 0)
+    }
     fun advance(p:MeasureSample,m:Measure?,verified:Boolean):CapacityRun{
         if(p.wall<=end)return this
         val b=p.battery;val ci=b.counters.chargeAh;val co=b.counters.dischargeAh
