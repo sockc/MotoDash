@@ -138,7 +138,9 @@ class MonitorService:Service(){
             val updatedTrip=tracker.liveRide
             val rideDistance=if(updatedTrip!=null&&priorTrip!=null&&updatedTrip.id==priorTrip.id)(updatedTrip.km-priorTrip.km).coerceAtLeast(0.0) else 0.0
             RangeLearningStore.select(this@MonitorService,k,speed?.source?:RangeLearningStore.state.value.source)
-            RangeLearningStore.step(this@MonitorService,energy,wall)
+            val pairedEnergy=energy?.takeIf{historySpeed!=null&&kotlin.math.abs(historySpeed.at-d.batteryAt)<=1500}
+                ?.copy(at=d.batteryAt)
+            RangeLearningStore.step(this@MonitorService,pairedEnergy,wall)
             val segment=RangeSegments.between(lastEnergy,energy)?.first
             val previous=lastEnergy
             val usedWh=if(previous!=null&&energy!=null&&previous.source==energy.source&&previous.pack==energy.pack&&energy.at-previous.at in 1..2500)
@@ -292,7 +294,7 @@ class MonitorService:Service(){
     private fun connect(){
         reconnectSleeping=false;stopScan();closeLink(allowRideResume=true);val addr=address?:return
         packKey=SessionStore.pack(addr)
-        data.update{it.copy(pack=packKey)}
+        data.update{it.copy(pack=packKey,extendedHistory=if(it.pack==packKey)it.extendedHistory else emptyList())}
         status("连接中… · "+antChannel.title)
         diag{it.copy(attempts=it.attempts+1,stage="CONNECT",mtu=null,properties="",profile="",linkNotifications=0,linkWriteCallbacks=0,subscription="",services="")}
         try{gatt=adapter.getRemoteDevice(addr).connectGatt(this,false,callback,BluetoothDevice.TRANSPORT_LE)}catch(e:Exception){fail("连接失败");return}

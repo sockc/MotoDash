@@ -709,7 +709,9 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     val context=LocalContext.current
     val offline by produceState<Pair<String?,OfflineBattery?>?>(null,pack,b!=null){value=pack to if(b==null)withContext(Dispatchers.IO){BatterySnapshotStore.read(context,pack)}else null}
     val cachedBattery=offline?.takeIf{b==null&&it.first==pack}?.second
-    val consumption=remember(combined,pack){SessionStats.recentConsumption(combined,pack)}
+    val learning by RangeLearningStore.state.collectAsState()
+    val rangeProfile=remember(learning,pack){RangeLearningStore.prediction(context,pack,System.currentTimeMillis())}
+    val consumption=DynamicRange.overall(rangeProfile,SessionStats.recentConsumption(combined,pack)).consumption
     val trip=d.tripLive?.takeIf{it.pack==pack}
     val m=Metrics(b,speed,d,consumption,prefs,trip=trip,speedEstimated=speedEstimated)
     var full by rememberSaveable{mutableStateOf(false)}
@@ -762,7 +764,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                                 SessionPanel(sessions,combined,d.session,pack,true)
                             }
                             2->{BatteryEnergyPanel(pack,b,combined,d.tripLive,d.session,sessions.loaded,bills,links)
-                                Rc4RangePanel(d,prefs);CapacityPanel(b,pack,sessions,d.session,prefs)
+                                Rc4RangePanel(d,prefs,pack,cachedBattery);CapacityPanel(b,pack,sessions,d.session,prefs)
                             }
                             3->{BatteryReportPanel(pack,b?:cachedBattery?.battery,b!=null,cachedBattery?.capturedAt,prefs)
                                 if(pack!=null)IndependentCapacityPanel(b,pack,prefs.ratedAh);BatteryHealthPanel(b,pack)
@@ -786,6 +788,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                     0->{
                         DashboardPanel(m,settings,wide,{tab=3})
                         if(b==null&&cachedBattery!=null)Text("离线电池 · ${cachedBattery.battery.soc}% / ${fmt(cachedBattery.battery.remaining,1)} Ah · 详情见电池页",fontSize=12.sp,color=muted)
+                        if(b==null&&cachedBattery!=null)Text("离线续航 "+fmt(SessionStats.range(cachedBattery.battery.remaining,consumption,prefs.nominalV,prefs.reserve),0)+" km · "+formatBatteryTime(cachedBattery.capturedAt),fontSize=12.sp,color=muted)
                         TripSummary(m.trip,m.d.tripLive?.id==m.trip?.id&&m.trip!=null)
                         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                             Button(onClick={full=true},modifier=Modifier.weight(1f)){Text("全屏仪表")}

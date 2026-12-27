@@ -5,7 +5,7 @@ data class WebDashboardSnapshot(
     val speed:Double?,val gpsTtl:Long,val power:Double?,val batteryTtl:Long,
     val soc:Int?,val range:Double?,val delta:Int?,val voltage:Double?,val current:Double?,
     val remaining:Double?,val capacity:Double?,val temp:Int?,val mos:Int?,val distance:Double?,
-    val consumption:Double?,val cells:List<Int>,val state:String,val day:Boolean,val speedSource:SpeedSource?=null,val recentConsumption:Double?=null,val dynamicRange:Double?=null,val energyKwh:Double?=null,val peakPower:Double?=null,val averageConsumption:Double?=null,val minCell:String?=null,val maxCell:String?=null,val speedRanges:List<Pair<Int,Double?>> = emptyList(),val tripDistance:Double?=null,val tripNetAh:Double?=null,val tripKmPerAh:Double?=null,val tripNetKwh:Double?=null,val tripReturnedAh:Double?=null,val surfaceTrip:SurfaceTripSummary?=null,val wakeStatus:String?=null,val speedEstimated:Boolean=false
+    val consumption:Double?,val cells:List<Int>,val state:String,val day:Boolean,val speedSource:SpeedSource?=null,val recentConsumption:Double?=null,val dynamicRange:Double?=null,val energyKwh:Double?=null,val peakPower:Double?=null,val averageConsumption:Double?=null,val minCell:String?=null,val maxCell:String?=null,val speedRanges:List<Pair<Int,Double?>> = emptyList(),val tripDistance:Double?=null,val tripNetAh:Double?=null,val tripKmPerAh:Double?=null,val tripNetKwh:Double?=null,val tripReturnedAh:Double?=null,val surfaceTrip:SurfaceTripSummary?=null,val wakeStatus:String?=null,val speedEstimated:Boolean=false,val rangeReference:Boolean=false,val rangeSnapshotAt:Long?=null,val referenceRanges:Set<Int> = emptySet()
 ){
     fun json():String {
         fun n(v:Number?)=v?.takeIf{it.toDouble().isFinite()}?.toString()?:"null"
@@ -18,18 +18,22 @@ data class WebDashboardSnapshot(
         ).joinToString(",","{","}")
     }
     companion object{
-        fun sample(d:Dashboard,now:Long,history:List<SessionRecord>,prefs:RidePreferences,allowEstimate:Boolean=false):WebDashboardSnapshot{
+        fun sample(d:Dashboard,now:Long,history:List<SessionRecord>,prefs:RidePreferences,allowEstimate:Boolean=false,profile:RangeProfile?=null,offline:OfflineBattery?=null,pack:String?=d.pack):WebDashboardSnapshot{
             fun ttl(at:Long)=if(d.active&&LiveHistory.fresh(now,at)) (3000L-(now-at)).coerceAtLeast(0L) else 0L
             val estimated=if(allowEstimate)DisplaySpeed.estimated(d,now) else null
             val speed=estimated?.kmh?:d.speed?.takeIf{ttl(d.gpsAt)>0&&it.isFinite()&&it>=0}
             val b=d.battery?.takeIf{ttl(d.batteryAt)>0}
-            val consumption=if(b!=null)SessionStats.recentConsumption(SessionStats.combined(history,d.session),d.pack) else null
-            val range=SessionStats.range(b?.remaining,consumption,prefs.nominalV,prefs.reserve)
-            val model=RangeLearningStore.state.value.takeIf{it.pack==d.pack&&it.source==(d.speedSource?:it.source)}?.profile
-            val recent=model?.recentConsumption
-            val dynamic=SessionStats.range(b?.remaining,recent,prefs.nominalV,prefs.reserve)
-            val energy=b?.remaining?.takeIf{it.isFinite()&&it>=0}?.let{it*prefs.nominalV/1000}
-            val ranges=(20..80 step 10).map{n->n to SessionStats.range(b?.remaining,model?.bin(n,System.currentTimeMillis())?.consumption,prefs.nominalV,prefs.reserve)}
+            val model=profile?:RangeLearningStore.state.value.takeIf{it.pack==pack}?.profile
+            val historical=SessionStats.recentConsumption(SessionStats.combined(history,d.session),pack)
+            val chosen=DynamicRange.overall(model,historical)
+            val consumption=chosen.consumption
+            val remaining=b?.remaining?:offline?.battery?.remaining
+            val range=SessionStats.range(remaining,consumption,prefs.nominalV,prefs.reserve)
+            val recent=model?.recentReference
+            val dynamic=range
+            val energy=remaining?.takeIf{it.isFinite()&&it>=0}?.let{it*prefs.nominalV*(1-prefs.reserve/100.0)/1000}
+            val ranges=(20..80 step 10).map{n->n to SessionStats.range(remaining,model?.bin(n,System.currentTimeMillis())?.referenceConsumption,prefs.nominalV,prefs.reserve)}
+            val references=(20..80 step 10).filter{n->model?.bin(n,System.currentTimeMillis())?.let{it.referenceConsumption!=null&&it.consumption==null}==true}.toSet()
             fun cell(minimum:Boolean):String?{
                 val cells=b?.cells?:return null
                 if(cells.isEmpty())return null
@@ -42,7 +46,7 @@ data class WebDashboardSnapshot(
             val state=when{!d.active->"stopped";b==null->"waiting";b.protection!=0L->"protection";CarBatteryView.hasWarning(b.warning)||d.reminders.isNotEmpty()->"warning";else->"online"}
             return WebDashboardSnapshot(speed,if(estimated!=null)(5001-(now-estimated.at)).coerceAtLeast(0) else if(speed!=null)ttl(d.gpsAt) else 0,b?.power?.div(1000.0),if(b!=null)ttl(d.batteryAt) else 0,
                 b?.soc,range,b?.delta,b?.voltage,b?.current,b?.remaining,b?.capacity,b?.temperatures?.maxOrNull(),b?.mos,
-                d.km.takeIf{d.active},consumption,if(speed!=null&&speed<=1.0)b?.cells.orEmpty() else emptyList(),state,prefs.day,d.speedSource,recent,dynamic,energy,d.peakKw,d.session?.consumption,cell(true),cell(false),ranges,trip?.km,trip?.netAh,trip?.kmPerAh,trip?.netWh?.div(1000),trip?.chargeAh,surfaceTrip,if(!d.active)AutoWake.diagnostics.value.stage else null,estimated!=null)
+                d.km.takeIf{d.active},consumption,if(speed!=null&&speed<=1.0)b?.cells.orEmpty() else emptyList(),state,prefs.day,d.speedSource,recent,dynamic,energy,d.peakKw,d.session?.consumption,cell(true),cell(false),ranges,trip?.km,trip?.netAh,trip?.kmPerAh,trip?.netWh?.div(1000),trip?.chargeAh,surfaceTrip,if(!d.active)AutoWake.diagnostics.value.stage else null,estimated!=null,chosen.reference,offline?.capturedAt.takeIf{b==null},references)
         }
     }
 }

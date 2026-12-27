@@ -90,6 +90,46 @@ import java.util.Locale
             }
         }
     }
+    Text("车机仪表样式",fontWeight=FontWeight.Bold)
+    listOf(true,false).forEach{full->
+        Text(if(full)"全屏仪表" else "分屏仪表",fontSize=12.sp)
+        val curve=if(full)options.curveWide else options.curveCompact
+        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            listOf(false,true).forEach{v->FilterChip(selected=curve==v,onClick={update(if(full)options.copy(curveWide=v)else options.copy(curveCompact=v))},label={Text(if(v)"动态曲线" else "数字指针")})}
+        }
+    }
+    fun setMetric(primary:Boolean,item:LiveMetric?){
+        if(primary&&item!=null)update(options.copy(curvePrimary=item,curveSecondary=options.curveSecondary.takeUnless{it==item}))
+        else if(!primary)update(options.copy(curveSecondary=item.takeUnless{it==options.curvePrimary}))
+    }
+    listOf(true,false).forEach{primary->
+        var open by remember{mutableStateOf(false)}
+        val selected=if(primary)options.curvePrimary else options.curveSecondary
+        Box{OutlinedButton(onClick={open=true}){Text((if(primary)"主曲线" else "副曲线")+" · "+(selected?.label?:"关闭"))}
+            DropdownMenu(expanded=open,onDismissRequest={open=false}){
+                if(!primary)DropdownMenuItem(text={Text("关闭")},onClick={setMetric(false,null);open=false})
+                LiveMetric.entries.forEach{item->DropdownMenuItem(text={Text(item.label)},onClick={setMetric(primary,item);open=false})}
+            }}
+    }
+    Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){listOf(30,60,180,300).forEach{n->FilterChip(selected=options.curveSeconds==n,onClick={update(options.copy(curveSeconds=n))},label={Text("${n}s")})}}
+    Row(verticalAlignment=Alignment.CenterVertically){Text("半透明面积",Modifier.weight(1f));Switch(options.curveArea,{update(options.copy(curveArea=it))})}
+    Row(verticalAlignment=Alignment.CenterVertically){Text("时速／功率固定量程",Modifier.weight(1f));Switch(options.curveFixed,{update(options.copy(curveFixed=it))})}
+    Row(verticalAlignment=Alignment.CenterVertically){Text("交换曲线颜色",Modifier.weight(1f));Switch(options.curveSwapColors,{update(options.copy(curveSwapColors=it))})}
+    var curveFieldsWide by remember{mutableStateOf(true)}
+    Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+        FilterChip(selected=curveFieldsWide,onClick={curveFieldsWide=true},label={Text("全屏底部字段")})
+        FilterChip(selected=!curveFieldsWide,onClick={curveFieldsWide=false},label={Text("分屏底部字段")})
+    }
+    val fields=if(curveFieldsWide)options.curveWideFields else options.curveCompactFields
+    fields.chunked(2).forEachIndexed{row,items->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)){items.forEachIndexed{col,item->
+        val i=row*2+col;var open by remember(curveFieldsWide,i){mutableStateOf(false)}
+        Box(Modifier.weight(1f)){OutlinedButton(onClick={open=true},modifier=Modifier.fillMaxWidth()){Text(item.label,fontSize=11.sp)}
+            DropdownMenu(expanded=open,onDismissRequest={open=false}){SurfaceMetric.entries.forEach{m->DropdownMenuItem(text={Text(m.label)},onClick={
+                val next=fields.toMutableList();val old=next.indexOf(m);if(old>=0)next[old]=item;next[i]=m
+                update(if(curveFieldsWide)options.copy(curveWideFields=next)else options.copy(curveCompactFields=next));open=false
+            })}}}
+    }}}
+    UiHelp("动态曲线按实际可用区域自动布局；仅使用已有实时采样，断线留白，行驶中不提供复杂设置。","曲线仪表")
     Text("车机自定义壁纸",fontWeight=FontWeight.Bold)
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
         FilterChip(selected=!day,enabled=!busy,onClick={day=false},label={Text("夜间")})
@@ -156,38 +196,43 @@ import java.util.Locale
     }
     OutlinedButton(onClick={update(SurfaceOptions())}){Text("恢复默认仪表字段与量程")}
 }
-@Composable fun Rc4RangePanel(d:Dashboard,prefs:RidePreferences){
+@Composable fun Rc4RangePanel(d:Dashboard,prefs:RidePreferences,pack:String?,offline:OfflineBattery?){
+    val c=LocalContext.current
     val model by RangeLearningStore.state.collectAsState()
     val history by SessionStore.state.collectAsState()
     val now=android.os.SystemClock.elapsedRealtime()
-    val b=d.battery?.takeIf{d.active&&LiveHistory.fresh(now,d.batteryAt)}
-    val profile=model.profile.takeIf{model.pack!=null&&model.pack==d.pack}
+    val live=d.battery?.takeIf{d.active&&LiveHistory.fresh(now,d.batteryAt)&&d.pack==pack}
+    val b=live?:offline?.battery
+    val profile=remember(model,pack){RangeLearningStore.prediction(c,pack,System.currentTimeMillis())}
     fun fmt(n:Double?,digits:Int=0)=n?.let{String.format(Locale.ROOT,"%."+digits+"f",it)}?:"—"
     fun range(consumption:Double?)=SessionStats.range(b?.remaining,consumption,prefs.nominalV,prefs.reserve)
-    val combined=SessionStats.recentConsumption(SessionStats.combined(history.rows,d.session),d.pack)
-    Text("续航预测",fontWeight=FontWeight.Bold)
+    val historical=SessionStats.recentConsumption(SessionStats.combined(history.rows,d.session),pack)
+    val overall=DynamicRange.overall(profile,historical)
+    Text("动态续航预测",fontWeight=FontWeight.Bold)
+    if(live==null)Text(offline?.let{"离线估算 · 快照 "+java.text.SimpleDateFormat("MM-dd HH:mm",Locale.ROOT).format(java.util.Date(it.capturedAt))}?: "等待电池数据",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-        listOf("综合续航" to combined,"动态续航" to profile?.recentConsumption).forEach{(label,consumption)->
+        listOf("综合剩余续航" to (fmt(range(overall.consumption))+" km"),"剩余可用能量" to (fmt(b?.remaining?.times(prefs.nominalV)?.times(1-prefs.reserve/100.0)?.div(1000),2)+" kWh")).forEach{(label,value)->
             Card(Modifier.weight(1f)){Column(Modifier.padding(10.dp)){
                 Text(label,fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(fmt(range(consumption))+" km",fontSize=24.sp,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.primary)
-                Text(fmt(consumption,1)+" Wh/km · 估算",fontSize=11.sp)
+                Text(value,fontSize=24.sp,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.primary)
+                if(label=="综合剩余续航")Text(fmt(overall.consumption,1)+" Wh/km · "+if(overall.reference)"参考" else "估算",fontSize=11.sp)
+                else Text("预留 "+prefs.reserve+"%",fontSize=11.sp)
             }}
         }
     }
-    Text("剩余能量 "+fmt(b?.remaining?.times(prefs.nominalV)?.div(1000),2)+" kWh · 预留 "+prefs.reserve+"% · 动态有效 "+fmt(profile?.recentKm,1)+" km",fontSize=12.sp)
-    Text("定速续航 · "+model.source.label,fontWeight=FontWeight.SemiBold)
-    Row(Modifier.fillMaxWidth()){Text("时速",Modifier.weight(1f),fontSize=11.sp);Text("电耗 / 学习",Modifier.weight(1.5f),fontSize=11.sp);Text("预测",Modifier.weight(1f),fontSize=11.sp)}
+    Text("速度区间 · 实际净电耗",fontWeight=FontWeight.SemiBold)
+    Row(Modifier.fillMaxWidth()){Text("时速区间",Modifier.weight(1.15f),fontSize=11.sp);Text("净电耗 / 样本",Modifier.weight(1.5f),fontSize=11.sp);Text("预测",Modifier.weight(1f),fontSize=11.sp)}
     for(n in 20..80 step 10){
-        val bin=profile?.bin(n,System.currentTimeMillis())
-        Row(Modifier.fillMaxWidth().padding(vertical=2.dp),horizontalArrangement=Arrangement.SpaceBetween){
-            Text("$n km/h",modifier=Modifier.weight(1f))
+        val bin=profile?.bins?.get(n)
+        val consumption=bin?.referenceConsumption
+        Row(Modifier.fillMaxWidth().padding(vertical=4.dp),horizontalArrangement=Arrangement.SpaceBetween){
+            Text("${n-5}–${n+5} km/h",modifier=Modifier.weight(1.15f),fontSize=12.sp)
             Column(Modifier.weight(1.5f)){
-                Text(if(bin?.consumption==null)"学习 "+fmt(bin?.km?:0.0,1)+" / 5 km" else fmt(bin.consumption,1)+" Wh/km",fontSize=12.sp)
-                LinearProgressIndicator(progress={((bin?.km?:0.0)/5).toFloat().coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth().padding(end=10.dp))
+                Text(if(consumption==null)"暂无数据" else fmt(consumption,1)+" Wh/km",fontSize=12.sp)
+                Text(fmt(bin?.km?:0.0,2)+" km · "+if(bin?.consumption!=null)"有效" else if(consumption!=null)"参考" else "样本不足",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Text(fmt(range(bin?.consumption))+" km",modifier=Modifier.weight(1f))
+            Text(fmt(range(consumption))+" km",modifier=Modifier.weight(1f))
         }
     }
-    UiHelp("剩余能量为剩余Ah × 标称电压估算，续航按预留比例扣减。定速模型 5km有效加权样本起算；不保证实际行驶距离。","预测口径")
+    UiHelp("正常加减速及回充都参与；仅同步有效速度与 BMS 功率积分。跨档按时间比例分配；5km有效加权样本为有效预测，0.2km起显示参考。综合按近期有效骑行加权，样本不足使用最近10km真实配对净耗。离线只使用带时间的快照。","预测口径")
 }

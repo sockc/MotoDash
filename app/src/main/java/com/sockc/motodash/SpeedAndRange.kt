@@ -86,11 +86,13 @@ data class SpeedBin(val km:Double=0.0,val wh:Double=0.0,val wall:Long=0){
         val factor=0.5.pow(((now-wall).coerceAtLeast(0L)/86400000.0)/30.0)
         return if(wall==0L)this else SpeedBin(km*factor,wh*factor,now)
     }
-    val consumption get()=if(km>=5.0&&wh>0)(wh/km).takeIf{it.isFinite()&&it in 5.0..300.0} else null
+    val referenceConsumption get()=if(km>=0.2&&wh>0)(wh/km).takeIf{it.isFinite()&&it in 5.0..300.0} else null
+    val consumption get()=referenceConsumption.takeIf{km>=5.0}
 }
 data class RangeProfile(val bins:Map<Int,SpeedBin> = emptyMap(),val recent:List<EnergySlice> = emptyList()){
     val recentKm get()=recent.sumOf{it.km}
-    val recentConsumption get()=if(recentKm>=9.999)(recent.sumOf{it.wh}/recentKm).takeIf{it.isFinite()&&it in 5.0..300.0} else null
+    val recentReference get()=if(recentKm>=0.2)(recent.sumOf{it.wh}/recentKm).takeIf{it.isFinite()&&it in 5.0..300.0} else null
+    val recentConsumption get()=recentReference.takeIf{recentKm>=9.999}
     fun bin(speed:Int,wall:Long)=bins[speed]?.decayed(wall)?:SpeedBin()
     fun add(slice:EnergySlice,stableBin:Int?,wall:Long):RangeProfile{
         val rows=recent.toMutableList()
@@ -110,17 +112,51 @@ data class RangeProfile(val bins:Map<Int,SpeedBin> = emptyMap(),val recent:List<
         return RangeProfile(updated,rows)
     }
 }
-object RangeSegments{
-    fun center(speed:Double)=((speed+5.0)/10.0).toInt()*10
-    fun between(a:EnergySample?,b:EnergySample?):Pair<EnergySlice,Int?>?{
-        if(a==null||b==null||a.pack!=b.pack||a.source!=b.source||b.at-a.at !in 1..2500)return null
-        if(!a.speed.isFinite()||!b.speed.isFinite()||a.speed !in 0.0..216.0||b.speed !in 0.0..216.0||(a.speed<2.0&&b.speed<2.0)||
-            !a.power.isFinite()||!b.power.isFinite())return null
-        val dt=(b.at-a.at)/3600000.0
-        val km=(a.speed+b.speed)/2*dt
-        val wh=(a.power+b.power)/2*dt
-        val bin=center(a.speed).takeIf{it==center(b.speed)&&it in 10..120&&abs(a.speed-b.speed)<=3.0*(b.at-a.at)/1000.0}
-        return EnergySlice(km,wh) to bin
+data class RangePrediction(val consumption:Double?,val reference:Boolean)
+object DynamicRange{
+    fun overall(profile:RangeProfile?,historical:Double?):RangePrediction{
+        return when{
+            historical!=null->RangePrediction(historical,false)
+            profile?.recentConsumption!=null->RangePrediction(profile.recentConsumption,false)
+            else->RangePrediction(profile?.recentReference,profile?.recentReference!=null)
+        }
+    }
+    fun merge(profiles:Collection<RangeProfile>,recent:List<EnergySlice>,wall:Long):RangeProfile{
+        val bins=mutableMapOf<Int,SpeedBin>()
+        profiles.forEach{profile->profile.bins.forEach{(n,v)->
+            val old=bins[n]?:SpeedBin(0.0,0.0,wall);val b=v.decayed(wall)
+            bins[n]=SpeedBin(old.km+b.km,old.wh+b.wh,wall)
+        }}
+        return RangeProfile(bins,recent)
     }
 }
-
+object RangeSegments{
+    fun center(speed:Double)=((speed+5.0)/10.0).toInt()*10
+    private fun valid(a:EnergySample?,b:EnergySample?)=a!=null&&b!=null&&a.pack==b.pack&&a.source==b.source&&b.at-a.at in 1..2500&&
+        a.speed.isFinite()&&b.speed.isFinite()&&a.speed in 0.0..216.0&&b.speed in 0.0..216.0&&
+        (a.speed>=2.0||b.speed>=2.0)&&a.power.isFinite()&&b.power.isFinite()
+    /** Split the linear interval at every bin boundary, integrating both signed power and distance.
+     * Each portion contributes exactly once; stationary-only intervals and signal gaps never enter. */
+    fun slices(a:EnergySample?,b:EnergySample?):List<Pair<EnergySlice,Int?>>{
+        if(!valid(a,b))return emptyList()
+        requireNotNull(a);requireNotNull(b)
+        val hours=(b.at-a.at)/3600000.0
+        val ds=b.speed-a.speed
+        val breaks=mutableListOf(0.0,1.0)
+        if(ds!=0.0)for(boundary in 5..215 step 10){
+            val f=(boundary-a.speed)/ds
+            if(f>0.0&&f<1.0)breaks+=f
+        }
+        return breaks.sorted().zipWithNext().map{(l,r)->
+            val mid=(l+r)/2
+            val v=a.speed+ds*mid
+            val power=a.power+(b.power-a.power)*mid
+            EnergySlice(v*hours*(r-l),power*hours*(r-l)) to center(v).takeIf{it in 10..120}
+        }
+    }
+    fun between(a:EnergySample?,b:EnergySample?):Pair<EnergySlice,Int?>?{
+        val parts=slices(a,b)
+        if(parts.isEmpty())return null
+        return EnergySlice(parts.sumOf{it.first.km},parts.sumOf{it.first.wh}) to parts.map{it.second}.distinct().singleOrNull()
+    }
+}

@@ -12,7 +12,7 @@ enum class SurfaceMetric(val label:String){
     fun value(v:WebDashboardSnapshot):String{
         fun fmt(n:Double?,digits:Int,unit:String)=n?.takeIf{it.isFinite()}?.let{String.format(Locale.ROOT,"%."+digits+"f",it)+unit}?:"—"
         return when(this){
-            SOC->v.soc?.let{"$it%"}?:"—";RANGE->fmt(v.range,0," km");DYNAMIC->fmt(v.dynamicRange,0," km")
+            SOC->v.soc?.let{"$it%"}?:"—";RANGE->(if(v.rangeReference&&v.range!=null)"≈" else "")+fmt(v.range,0," km");DYNAMIC->(if(v.rangeReference&&v.dynamicRange!=null)"≈" else "")+fmt(v.dynamicRange,0," km")
             DELTA->v.delta?.let{"$it mV"}?:"—";VOLTAGE->fmt(v.voltage,2," V");CURRENT->fmt(v.current,1," A")
             REMAIN->fmt(v.remaining,1," Ah");CAPACITY->fmt(v.capacity,1," Ah");TEMP->fmt(v.temp?.toDouble(),0," °C");MOS->fmt(v.mos?.toDouble(),0," °C")
             DISTANCE->fmt(v.distance,2," km");HISTORY->fmt(v.consumption,0," Wh/km");RECENT->fmt(v.recentConsumption,0," Wh/km")
@@ -24,8 +24,14 @@ enum class SurfaceMetric(val label:String){
     }
 }
 data class SurfaceOptions(val compact:List<SurfaceMetric> = compactDefault,val wide:List<SurfaceMetric> = wideDefault,
-    val brightness:Int=20,val opacity:Int=90,val speedLimit:Int=120,val powerLimit:Int=10,val topMetrics:List<SurfaceMetric> = topDefault,val bottomMetric:SurfaceMetric=SurfaceMetric.REMAIN){
+    val brightness:Int=20,val opacity:Int=90,val speedLimit:Int=120,val powerLimit:Int=10,val topMetrics:List<SurfaceMetric> = topDefault,val bottomMetric:SurfaceMetric=SurfaceMetric.REMAIN,
+    val curveWide:Boolean=false,val curveCompact:Boolean=false,val curveSeconds:Int=60,
+    val curvePrimary:LiveMetric=LiveMetric.SPEED,val curveSecondary:LiveMetric?=LiveMetric.POWER,
+    val curveArea:Boolean=false,val curveFixed:Boolean=false,val curveSwapColors:Boolean=false,
+    val curveWideFields:List<SurfaceMetric> = curveWideDefault,val curveCompactFields:List<SurfaceMetric> = curveCompactDefault){
     companion object{
+        val curveWideDefault=listOf(SurfaceMetric.SOC,SurfaceMetric.RANGE,SurfaceMetric.TRIP_DISTANCE,SurfaceMetric.AVERAGE,SurfaceMetric.DELTA,SurfaceMetric.TEMP)
+        val curveCompactDefault=listOf(SurfaceMetric.VOLTAGE,SurfaceMetric.CURRENT,SurfaceMetric.DELTA,SurfaceMetric.TEMP)
         val topDefault=listOf(SurfaceMetric.VOLTAGE,SurfaceMetric.TEMP)
         val compactDefault=listOf(SurfaceMetric.SOC,SurfaceMetric.RANGE,SurfaceMetric.DELTA)
         val wideDefault=listOf(SurfaceMetric.VOLTAGE,SurfaceMetric.CURRENT,SurfaceMetric.REMAIN,SurfaceMetric.TRIP_AH,SurfaceMetric.TEMP,SurfaceMetric.TRIP_EFF,SurfaceMetric.TRIP_DISTANCE,SurfaceMetric.DYNAMIC)
@@ -37,13 +43,23 @@ data class SurfaceOptions(val compact:List<SurfaceMetric> = compactDefault,val w
             }
             return SurfaceOptions(list("aa_compact_metrics",compactDefault),list("aa_wide_metrics",wideDefault),
                 p.getInt("aa_wall_brightness",20).coerceIn(0,40),p.getInt("aa_wall_opacity",90).coerceIn(75,100),
-                p.getInt("aa_speed_scale",120).takeIf{it in listOf(80,100,120,160)}?:120,p.getInt("aa_power_scale",10).takeIf{it in listOf(5,10,15,20)}?:10,list("aa_top_metrics",topDefault),SurfaceMetric.entries.firstOrNull{it.name==p.getString("aa_bottom_metric",null)}?:SurfaceMetric.REMAIN)
+                p.getInt("aa_speed_scale",120).takeIf{it in listOf(80,100,120,160)}?:120,p.getInt("aa_power_scale",10).takeIf{it in listOf(5,10,15,20)}?:10,list("aa_top_metrics",topDefault),SurfaceMetric.entries.firstOrNull{it.name==p.getString("aa_bottom_metric",null)}?:SurfaceMetric.REMAIN,
+                p.getBoolean("aa_curve_wide",false),p.getBoolean("aa_curve_compact",false),
+                p.getInt("aa_curve_seconds",60).takeIf{it in listOf(30,60,180,300)}?:60,
+                LiveMetric.entries.firstOrNull{it.name==p.getString("aa_curve_primary",null)}?:LiveMetric.SPEED,
+                p.getString("aa_curve_secondary","POWER")?.let{n->LiveMetric.entries.firstOrNull{it.name==n}},
+                p.getBoolean("aa_curve_area",false),p.getBoolean("aa_curve_fixed",false),p.getBoolean("aa_curve_swap_colors",false),
+                list("aa_curve_wide_fields",curveWideDefault),list("aa_curve_compact_fields",curveCompactDefault))
         }
     }
     fun save(c:Context){
         c.getSharedPreferences("motodash",Context.MODE_PRIVATE).edit().putString("aa_compact_metrics",compact.joinToString(","){it.name})
             .putString("aa_wide_metrics",wide.joinToString(","){it.name}).putInt("aa_wall_brightness",brightness).putInt("aa_wall_opacity",opacity)
-            .putInt("aa_speed_scale",speedLimit).putInt("aa_power_scale",powerLimit).putString("aa_top_metrics",topMetrics.joinToString(","){it.name}).putString("aa_bottom_metric",bottomMetric.name).apply()
+            .putInt("aa_speed_scale",speedLimit).putInt("aa_power_scale",powerLimit).putString("aa_top_metrics",topMetrics.joinToString(","){it.name}).putString("aa_bottom_metric",bottomMetric.name)
+            .putBoolean("aa_curve_wide",curveWide).putBoolean("aa_curve_compact",curveCompact).putInt("aa_curve_seconds",curveSeconds)
+            .putString("aa_curve_primary",curvePrimary.name).putString("aa_curve_secondary",curveSecondary?.name?:"OFF")
+            .putBoolean("aa_curve_area",curveArea).putBoolean("aa_curve_fixed",curveFixed).putBoolean("aa_curve_swap_colors",curveSwapColors)
+            .putString("aa_curve_wide_fields",curveWideFields.joinToString(","){it.name}).putString("aa_curve_compact_fields",curveCompactFields.joinToString(","){it.name}).apply()
     }
 }
 

@@ -121,6 +121,9 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
     private var hostDark=true
     private var themeMode="auto"
     private var options=SurfaceOptions()
+    private var snapshotPack:String?=null
+    private var snapshotChecked=0L
+    private var offlineSnapshot:OfflineBattery?=null
     private var expandTop=true
     private fun expansion(layout:ProbeLayout)=SurfaceExpansion.plan(layout,width,height,dpi,visible,stable,hostApi,nativeTabs,expandTop)
     private var wallpaper:android.graphics.Bitmap?=null
@@ -264,7 +267,14 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
                 val now=SystemClock.elapsedRealtime()
                 if(telemetry.needsSample(now)){
                     val d=MonitorService.data.value
-                    telemetry.update(WebDashboardSnapshot.sample(d,now,SessionStore.state.value.rows,RidePreferences.read(carContext,d.pack),allowEstimate=true),now)
+                    val pack=d.pack?:d.chosen?.let(SessionStore::pack)
+                    val live=d.active&&LiveHistory.fresh(now,d.batteryAt)&&d.battery!=null
+                    if(snapshotPack!=pack||!live&&now-snapshotChecked>=3000){
+                        snapshotPack=pack;snapshotChecked=now
+                        offlineSnapshot=if(live)null else BatterySnapshotStore.read(carContext,pack)
+                    }
+                    val model=RangeLearningStore.prediction(carContext,pack,System.currentTimeMillis())
+                    telemetry.update(WebDashboardSnapshot.sample(d,now,SessionStore.state.value.rows,RidePreferences.read(carContext,pack),allowEstimate=true,profile=model,offline=offlineSnapshot.takeIf{!live},pack=pack),now)
                     options=SurfaceOptions.read(carContext)
                     val prefs=carContext.getSharedPreferences("motodash",Context.MODE_PRIVATE)
                     themeMode=prefs.getString("aa_surface_theme","auto")?:"auto"
@@ -288,7 +298,7 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
                     val canvasBounds=ProbeRect(0,0,canvas.width,canvas.height)
                     val body=plan.body.intersect(canvasBounds).takeIf{it.usable}?:safe
                     val statusBand=plan.statusBand?.intersect(canvasBounds)?.takeIf{it.usable}
-                    renderer.draw(canvas,body,layout.wide,it,day,options,wallpaper,pages.page,dpi,pageEnabled,nativeTabs,statusBand,safe)
+                    renderer.draw(canvas,body,layout.wide,it,day,options,wallpaper,pages.page,dpi,pageEnabled,nativeTabs,statusBand,safe,MonitorService.data.value.extendedHistory,now)
                     painted=true
                 }
             }
