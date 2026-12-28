@@ -103,15 +103,22 @@ class SurfaceDashboardRenderer{
             fun topFields(band:ProbeRect,metrics:List<SurfaceMetric>,group:SurfaceFieldGroup){
                 c.save();c.clipRect(band.left,band.top,band.right,band.bottom)
                 val ww=band.width.toFloat();val hh=band.height.toFloat()
-                val visible=if(ww<96)metrics.take(1)else metrics
-                val unit=ww/visible.size.coerceAtLeast(1)
-                visible.forEachIndexed{i,m->
-                    val l=band.left+i*unit;val mid=l+unit/2
-                    panel(l,band.top.toFloat(),l+unit-margin*.4f,band.bottom.toFloat())
-                    SurfaceMetricIcons.draw(c,m,l+unit*.10f,band.top+hh*.25f,min(hh*.24f,unit*.12f),p.muted)
-                    text(m.label,mid+unit*.07f,band.top+hh*.33f,min(hh*.25f,unit*.20f),unit*.76f,p.muted)
-                    text(m.value(v),mid,band.top+hh*.76f,min(hh*.40f,unit*.26f),unit*.94f,metricColor(m,v,options,p),true)
-                    hit(group,i,l,band.top.toFloat(),l+unit,band.bottom.toFloat())
+                val vertical=ww<170f && hh>=32f
+                val unit=if(vertical)hh/metrics.size.coerceAtLeast(1) else ww/metrics.size.coerceAtLeast(1)
+                metrics.forEachIndexed{i,m->
+                    if(vertical){
+                        val t=band.top+i*unit;val l=band.left.toFloat()
+                        SurfaceMetricIcons.draw(c,m,l+unit*.55f,t+unit*.51f,unit*.68f,p.muted)
+                        text(m.label,l+ww*.32f,t+unit*.72f,unit*.68f,ww*.42f,p.muted)
+                        text(m.value(v),l+ww*.76f,t+unit*.72f,unit*.76f,ww*.45f,metricColor(m,v,options,p),true)
+                        hit(group,i,l,t,band.right.toFloat(),t+unit)
+                    }else{
+                        val l=band.left+i*unit;val mid=l+unit/2
+                        SurfaceMetricIcons.draw(c,m,l+unit*.10f,band.top+hh*.25f,min(hh*.24f,unit*.12f),p.muted)
+                        text(m.label,mid+unit*.07f,band.top+hh*.33f,min(hh*.25f,unit*.20f),unit*.76f,p.muted)
+                        text(m.value(v),mid,band.top+hh*.76f,min(hh*.40f,unit*.26f),unit*.94f,metricColor(m,v,options,p),true)
+                        hit(group,i,l,band.top.toFloat(),l+unit,band.bottom.toFloat())
+                    }
                 }
                 c.restore()
             }
@@ -140,7 +147,7 @@ class SurfaceDashboardRenderer{
             val showSafeStatus=!wide&&!statusInBand
             val sh=if(showSafeStatus)min(SurfaceProbeLayout.statusHeight(base.height,dpi),(base.height*.07f).toInt()).coerceAtLeast(1) else 0
             val headerB=base.top+sh
-            val info=if(v.speedEstimated)"预估时速" else v.speedSource?.label?:"等待定位"
+            val info=if(v.speed==null||v.speedEstimated)"" else v.speedSource?.label.orEmpty()
             if(statusInBand)topFields(validTop!!,options.topMetrics,SurfaceFieldGroup.TOP)
             if(!wide)c.clipRect(r.left,r.top,r.right,r.bottom)
             if(sh>0)topFields(ProbeRect(base.left,base.top,base.right,headerB),options.topMetrics,SurfaceFieldGroup.TOP)
@@ -161,11 +168,11 @@ class SurfaceDashboardRenderer{
                 SurfaceProbeLayout.showCompactTrip(body.width,body.height,dpi))
             val gaugeBottom=compact?.gaugeBottom?: (y+h*.72f)
             val cellW=(leftWidth-3*margin)/2
-            val speedColor=MetricColorEngine.speedArgb(v.speed,v.speedEstimated,options.dynamicColors,day)
-            val powerColor=tone(MetricColorEngine.power(v.power,options.powerLimit.toDouble(),options.dynamicColors),p)
+            val speedColor=options.gaugeColors.speedColor(v.speed,v.speedEstimated,options.dynamicColors,day,p.ink,p.muted)
+            val powerColor=options.gaugeColors.powerColor(v.power,options.dynamicColors,day,p.ink,p.muted)
             fun dial(index:Int,number:String,unit:String,label:String,arc:Double?,limit:Double,color:Int){
                 val l=x+margin+index*(cellW+margin);val rr=l+cellW
-                panel(l,gaugeTop,rr,gaugeBottom)
+                if(wallpaper==null)panel(l,gaugeTop,rr,gaugeBottom)
                 val cx=(l+rr)/2
                 val rad=minOf(cellW*.43f,(gaugeBottom-gaugeTop)*(if(wide).40f else .43f),if(wide)(gaugeBottom-criticalBounds.top)*.60f else Float.MAX_VALUE).coerceAtLeast(1f)
                 // Upper arc can extend, but the live speed/power digits remain in the host-safe region.
@@ -192,8 +199,8 @@ class SurfaceDashboardRenderer{
                 text(unit,cx,cy+rad*.46f,rad*.24f,cellW*.8f,p.muted)
                 text(label,cx,gaugeBottom-rad*.15f,min(rad*.27f,h*.052f),cellW*.90f,color,true)
             }
-            dial(0,fmt(v.speed),"km/h",if(v.speedEstimated)"预估时速" else (v.speedSource?.label?:"定位")+" 时速",frame.speedArc,options.speedLimit.toDouble(),speedColor)
-            dial(1,fmt(v.power,2),"kW",if(v.power==null)"电池功率" else if(v.power<0)"充入功率" else "放电功率",frame.powerArc,options.powerLimit.toDouble(),powerColor)
+            dial(0,GaugeColors.speedText(v.speed,v.speedEstimated),"km/h","时速",frame.speedArc.takeIf{v.speed?.isFinite()==true},options.speedLimit.toDouble(),speedColor)
+            dial(1,fmt(v.power,2),"kW",if(v.power==null)"电池功率" else if(v.power<0)"充入功率" else "放电功率",frame.powerArc?.takeIf{v.power?.isFinite()==true && it*(v.power?:0.0)>=0}?:v.power?.takeIf{it.isFinite()},options.powerLimit.toDouble(),powerColor)
             val statTop=compact?.statTop?: (gaugeBottom+margin)
             val statBottom=compact?.let{it.statTop+it.rowHeight}?: (y+h*.985f)
             val statW=(leftWidth-4*margin)/3
@@ -225,7 +232,7 @@ class SurfaceDashboardRenderer{
                 val barTop=top+(bottom-top)*.65f;val barBottom=top+(bottom-top)*.82f
                 panel(barL,barTop,barR,barBottom,p.line)
                 v.soc?.coerceIn(0,100)?.takeIf{it>0}?.let{panel(barL,barTop,barL+(barR-barL)*it/100f,barBottom,socColor)}
-                text(state+" · "+info,x+w/2,body.bottom-margin*.25f,min(footerH*.93f,w*.037f),w*.96f,statusColor,true)
+                text(listOf(state,info).filter{it.isNotBlank()}.joinToString(" · "),x+w/2,body.bottom-margin*.25f,min(footerH*.93f,w*.037f),w*.96f,statusColor,true)
             }
             if(wide){
                 val rw=w-leftWidth
@@ -267,9 +274,8 @@ class SurfaceDashboardRenderer{
         val amber=if(day)rgb(156,91,0)else rgb(255,198,30)
         val rawSocColor=metricColor(SurfaceMetric.SOC,v,o,p)
         val socColor=if(rawSocColor==p.green)green else rawSocColor
-        val speedColor=if(v.speed==null||v.speedEstimated||(v.speed>=60.0||v.speed<30.0)&&o.dynamicColors)MetricColorEngine.speedArgb(v.speed,v.speedEstimated,o.dynamicColors,day)else p.ink
-        val powerTone=MetricColorEngine.power(v.power,o.powerLimit.toDouble(),o.dynamicColors)
-        val powerColor=if(powerTone==MetricTone.NORMAL&&(o.theme==SurfaceView.RACE||o.theme==SurfaceView.CURVE)&&o.dynamicColors)amber else tone(powerTone,p)
+        val speedColor=o.gaugeColors.speedColor(v.speed,v.speedEstimated,o.dynamicColors,day,p.ink,p.muted)
+        val powerColor=o.gaugeColors.powerColor(v.power,o.dynamicColors,day,p.ink,p.muted)
         val rangeColor=if(v.range==null||v.state!="online"||v.soc?.let{it<=30}==true)metricColor(SurfaceMetric.RANGE,v,o,p)else p.ink
         fun text(t:String,cx:Float,b:Float,size:Float,maxW:Float,color:Int,bold:Boolean=false,italic:Boolean=false){
             paint.style=Paint.Style.FILL;paint.shader=null;paint.color=color;paint.alpha=255
@@ -299,7 +305,7 @@ class SurfaceDashboardRenderer{
             }
             val shape=if(hex)android.graphics.Path().apply{moveTo(l+a,t);lineTo(rr-a,t);lineTo(rr,(t+b)/2);lineTo(rr-a,b);lineTo(l+a,b);lineTo(l,(t+b)/2);close()}else path
             paint.style=Paint.Style.FILL
-            if(wallpaper){paint.color=black;paint.alpha=o.opacity*255/100}
+            if(wallpaper){paint.color=black;paint.alpha=(o.opacity*65/100)}
             else {paint.shader=LinearGradient(l,t,rr,b,black,if(day)black else Color.rgb(Color.red(color)/12+3,Color.green(color)/12+5,Color.blue(color)/12+12),Shader.TileMode.CLAMP);paint.alpha=255}
             c.drawPath(shape,paint);paint.shader=null;paint.alpha=255
             if(bottomOnly){
@@ -332,13 +338,13 @@ class SurfaceDashboardRenderer{
             val hh=b-t
             val size=minOf(hh*(if(speed).60f else .49f),ww*(if(speed).66f else .41f),((b-maxOf(t,safeTop.toFloat()))*.87f).coerceAtLeast(3f))
             val baseline=maxOf(t+hh*.64f,safeTop+size*.79f)
-            text(if(speed)fmt(v.speed)else fmt(v.power,2),cx,baseline,size,ww*.96f,if(speed)speedColor else powerColor,true,italic)
-            text(if(speed){if(v.speedEstimated)"km/h · 预估" else "km/h"}else if(v.power?.let{it<0}==true)"kW · 充入" else "kW",cx,baseline+min(hh*.18f,ww*.12f),min(hh*.14f,ww*.105f),ww*.94f,p.muted)
+            text(if(speed)GaugeColors.speedText(v.speed,v.speedEstimated)else fmt(v.power,2),cx,baseline,size,ww*.96f,if(speed)speedColor else powerColor,true,italic)
+            text(if(speed)"km/h"else if(v.power?.let{it<0}==true)"kW · 充入" else "kW",cx,baseline+min(hh*.18f,ww*.12f),min(hh*.14f,ww*.105f),ww*.94f,p.muted)
         }
-        fun soc(cx:Float,t:Float,b:Float,ww:Float,segments:Boolean){
+        fun soc(cx:Float,t:Float,b:Float,ww:Float,segments:Boolean,lift:Boolean=false){
             val hh=b-t;val size=min(hh*.32f,ww*.31f)
-            val baseline=maxOf(t+hh*.48f,safeTop+hh*.10f+size*.90f)
-            text("SOC",cx,maxOf(t+hh*.19f,safeTop+hh*.10f),min(hh*.13f,ww*.14f),ww*.94f,socColor,true)
+            val baseline=maxOf(t+hh*(if(lift).38f else .48f),safeTop+hh*(if(lift).03f else .10f)+size*.90f)
+            text("SOC",cx,maxOf(t+hh*(if(lift).10f else .19f),safeTop+hh*(if(lift).04f else .10f)),min(hh*.13f,ww*.14f),ww*.94f,socColor,true)
             text(SurfaceMetric.SOC.value(v),cx,baseline,size,ww*.94f,socColor,true,true)
             battery(cx-ww*.32f,baseline+hh*.10f,cx+ww*.32f,baseline+hh*.30f,segments)
         }
@@ -353,7 +359,7 @@ class SurfaceDashboardRenderer{
             line(l,zero,rr,zero,if(gt)purple else cyan,1.5f)
             points.groupBy{((it.first-(now-30000L))/1000L).toInt().coerceIn(0,29)}.forEach{(i,samples)->
                 val power=samples.last().second;val ratio=(abs(power)/o.powerLimit).coerceIn(0.0,1.0).toFloat()
-                val color=if(power<0)green else if(gt)purple else if(i<14)cyan else pink
+                val color=if(o.dynamicColors)o.gaugeColors.powerColor(power,true,day,p.ink,p.muted) else if(power<0)green else if(gt)purple else if(i<14)cyan else pink
                 val top=if(power>=0)zero-(zero-t)*ratio else zero
                 val bot=if(power>=0)zero else zero+(b-zero)*ratio
                 rect(l+i*step,top, l+(i+1)*step-step*.18f,bot,color,1f,if(gt)130 else 235)
@@ -361,24 +367,24 @@ class SurfaceDashboardRenderer{
             }
         }
         fun arrows(l:Float,t:Float,rr:Float,b:Float){
-            val power=frame.powerArc?.takeIf{it.isFinite()}
+            val power=frame.powerArc?.takeIf{it.isFinite()&&v.power?.isFinite()==true&&it*(v.power?:0.0)>=0}
             val frac=power?.let{(abs(it)/o.powerLimit).coerceIn(0.0,1.0)}?:0.0
             val stride=(rr-l)/12
             for(i in 0 until 12){
                 val index=if((power?:0.0)<0)11-i else i
                 val a=l+index*stride;val z=a+stride-2;val notch=stride*.28f
                 val path=android.graphics.Path().apply{moveTo(a,t);lineTo(z-notch,t);lineTo(z,(t+b)/2);lineTo(z-notch,b);lineTo(a,b);lineTo(a+notch,(t+b)/2);close()}
-                val color=if((power?:0.0)<0)green else when{ i<4->green;i<7->rgb(160,226,0);i<9->amber;i<11->rgb(255,127,0);else->red }
+                val color=if(o.dynamicColors)powerColor else if((power?:0.0)<0)green else when{ i<4->green;i<7->rgb(160,226,0);i<9->amber;i<11->rgb(255,127,0);else->red }
                 paint.style=Paint.Style.FILL;paint.color=if(frac*12>i)color else track;c.drawPath(path,paint)
             }
         }
         fun dial(cx:Float,cy:Float,rad:Float,speed:Boolean){
-            val arc=if(speed)frame.speedArc else frame.powerArc;val limit=if(speed)o.speedLimit.toDouble()else o.powerLimit.toDouble()
+            val arc=if(speed)frame.speedArc.takeIf{v.speed?.isFinite()==true} else frame.powerArc?.takeIf{v.power?.isFinite()==true && it*(v.power?:0.0)>=0}?:v.power?.takeIf{it.isFinite()};val limit=if(speed)o.speedLimit.toDouble()else o.powerLimit.toDouble()
             val oval=RectF(cx-rad,cy-rad,cx+rad,cy+rad)
             val start=if(speed)150f else 215f
             val amount=(arc?.takeIf{it.isFinite()}?.let{abs(it)/limit}?:0.0).coerceIn(0.0,1.0).toFloat()
             val sweep=if(speed)240f*amount else if((arc?:0.0)<0)-65f*amount else 175f*amount
-            val clr=if(speed)purple else if((arc?:0.0)<0)green else pink
+            val clr=if(o.dynamicColors||speed&&v.speedEstimated){if(speed)speedColor else powerColor}else if(speed)purple else if((arc?:0.0)<0)green else pink
             paint.style=Paint.Style.STROKE;paint.strokeCap=Paint.Cap.BUTT;paint.color=track;paint.strokeWidth=rad*.115f;c.drawArc(oval,150f,240f,false,paint)
             if(!day){paint.color=clr;paint.alpha=36;paint.strokeWidth=rad*.23f;c.drawArc(oval,start,sweep,false,paint);paint.alpha=255}
             paint.strokeWidth=rad*.10f;paint.color=clr;c.drawArc(oval,start,sweep,false,paint)
@@ -396,18 +402,18 @@ class SurfaceDashboardRenderer{
                 val yy=cy+sin(a).toFloat()*rad*.72f
                 if(yy>=safeTop+rad*.12f)text(if(speed)fmt(limit*i/4)else fmt(if(i==0)-limit else (i-1)*limit/3),cx+cos(a).toFloat()*rad*.72f,yy+rad*.04f,rad*.13f,rad*.40f,p.muted)
             }
-            text(if(speed)fmt(v.speed)else fmt(v.power,2),cx,maxOf(cy+rad*.15f,safeTop+rad*.58f),rad*(if(speed).70f else .51f),rad*1.56f,if(speed)speedColor else powerColor,true,true)
-            text(if(speed){if(v.speedEstimated)"km/h · 预估" else "km/h"}else if(v.power?.let{it<0}==true)"kW · 充入" else "kW",cx,maxOf(cy+rad*.42f,safeTop+rad*.82f),rad*.18f,rad*1.70f,p.muted)
+            text(if(speed)GaugeColors.speedText(v.speed,v.speedEstimated)else fmt(v.power,2),cx,maxOf(cy+rad*.15f,safeTop+rad*.58f),rad*(if(speed).70f else .51f),rad*1.56f,if(speed)speedColor else powerColor,true,true)
+            text(if(speed)"km/h"else if(v.power?.let{it<0}==true)"kW · 充入" else "kW",cx,maxOf(cy+rad*.42f,safeTop+rad*.82f),rad*.18f,rad*1.70f,p.muted)
         }
         // GT compact: asymmetric dual dials, readable within the host's real safe bounds.
         // Reuse SurfaceTelemetry's interpolated arcs but always print the unfiltered snapshot.
         fun gtCompactDial(cx:Float,cy:Float,rad:Float,speed:Boolean){
             if(rad<5f)return
-            val indicator=if(speed)GtCompactDial.speed(v.speed,frame.speedArc,o.speedLimit,o.dynamicColors,v.speedEstimated,day)
-                else GtCompactDial.power(v.power,frame.powerArc,o.powerLimit,o.dynamicColors,day)
+            val indicator=if(speed)GtCompactDial.speed(v.speed,frame.speedArc,o.speedLimit,o.dynamicColors,v.speedEstimated,day,o.gaugeColors)
+                else GtCompactDial.power(v.power,frame.powerArc,o.powerLimit,o.dynamicColors,day,o.gaugeColors)
             val oval=RectF(cx-rad,cy-rad,cx+rad,cy+rad)
             val outer=RectF(cx-rad*1.10f,cy-rad*1.10f,cx+rad*1.10f,cy+rad*1.10f)
-            val accent=indicator.color
+            val accent=if(o.dynamicColors||speed&&v.speedEstimated){if(speed)speedColor else powerColor}else indicator.color
             paint.shader=null;paint.style=Paint.Style.STROKE;paint.strokeCap=Paint.Cap.ROUND
             paint.color=track;paint.strokeWidth=rad*.115f
             c.drawArc(oval,GtCompactDial.START,GtCompactDial.SWEEP,false,paint)
@@ -449,10 +455,10 @@ class SurfaceDashboardRenderer{
             }else{
                 scaleLabel(150f,"-"+o.powerLimit);scaleLabel(225f,"0");scaleLabel(390f,o.powerLimit.toString())
             }
-            val value=if(speed)fmt(v.speed)else fmt(v.power,2)
-            val numberColor=if(!indicator.available)p.muted else if(speed){if(v.speedEstimated)amber else p.ink}else accent
+            val value=if(speed)GaugeColors.speedText(v.speed,v.speedEstimated)else fmt(v.power,2)
+            val numberColor=if(!indicator.available)p.muted else if(o.dynamicColors||speed&&v.speedEstimated){if(speed)speedColor else powerColor}else if(speed)p.ink else accent
             text(value,cx,cy+rad*.12f,rad*(if(speed).91f else .64f),rad*1.50f,numberColor,true,true)
-            text(if(speed){if(v.speedEstimated)"km/h · 预估" else "km/h"}else if(v.power?.let{it<0}==true)"kW · 充入" else "kW",
+            text(if(speed)"km/h"else if(v.power?.let{it<0}==true)"kW · 充入" else "kW",
                 cx,cy+rad*.39f,rad*.18f,rad*1.26f,p.muted)
         }
         fun chart(l:Float,t:Float,rr:Float,b:Float,axes:Boolean){
@@ -494,8 +500,7 @@ class SurfaceDashboardRenderer{
         }
         fun fieldIcon(m:SurfaceMetric,cx:Float,cy:Float,s:Float,color:Int)=SurfaceMetricIcons.draw(c,m,cx,cy,s,color)
         // Dark, uncluttered instrument substrate; wallpaper remains visible through user opacity.
-        rect(x,y,x+w,bottom,black,0f,if(wallpaper)o.opacity*255/100 else 255)
-        val state=when(v.state){"online"->if(v.speed==null)"等待车速" else ""; "protection"->"BMS 保护 · 停车核对";"warning"->"BMS 提醒 · 停车核对";else->v.rangeSnapshotAt?.let{"离线快照 "+java.text.SimpleDateFormat("MM-dd HH:mm",Locale.ROOT).format(java.util.Date(it))}?:v.wakeStatus?:"等待 BMS"}
+        val state=when(v.state){"online"->""; "protection"->"BMS 保护 · 停车核对";"warning"->"BMS 提醒 · 停车核对";else->v.rangeSnapshotAt?.let{"离线快照 "+java.text.SimpleDateFormat("MM-dd HH:mm",Locale.ROOT).format(java.util.Date(it))}?:v.wakeStatus?:"等待 BMS"}
         val alertH=if(state.isEmpty())0f else min(h*.075f,21f)
         val footerH=if(wide)maxOf(39f,h*.18f)else maxOf(44f,h*.19f)
         val footerB=bottom-alertH;val footerT=footerB-footerH
@@ -511,7 +516,7 @@ class SurfaceDashboardRenderer{
                     val cy=min(mainB-rad*.39f,maxOf(artT+rad*1.08f,safeT+rad*.43f))
                     dial(x+w*.23f,cy,rad,true);dial(x+w*.77f,cy,rad,false)
                     val centerT=safeT;val centerB=mainB
-                    soc(x+w*.50f,centerT,centerT+(centerB-centerT)*.66f,w*.18f,true)
+                    soc(x+w*.50f,centerT,centerT+(centerB-centerT)*.66f,w*.18f,true,lift=true)
                     range(x+w*.50f,centerT+(centerB-centerT)*.66f,centerB,w*.22f)
                 }
                 SurfaceView.CYBER->{
@@ -558,7 +563,8 @@ class SurfaceDashboardRenderer{
                 SurfaceView.GT->{
                     val speedRadius=min(w*.222f,mh*.51f)
                     val powerRadius=min(w*.187f,mh*.43f)
-                    val centerY=min(mainB-speedRadius*.58f,artT+mh*.55f)
+                    val originalY=min(mainB-speedRadius*.58f,artT+mh*.55f)
+                    val centerY=originalY-min(mh*.06f,(originalY-speedRadius*1.10f-artT).coerceAtLeast(0f))
                     gtCompactDial(x+w*.263f,centerY,speedRadius,true)
                     gtCompactDial(x+w*.758f,centerY,powerRadius,false)
                     val trimY=mainB-g*.38f
@@ -752,4 +758,5 @@ class SurfaceDashboardRenderer{
         }
     }
 }
+
 

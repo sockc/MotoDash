@@ -31,6 +31,8 @@ object SurfaceThemePreview {
             2->base.copy(soc=9,rawSoc=9,remaining=12.1,range=18.0,dynamicRange=18.0,energyKwh=.78,state="warning")
             3->base.copy(power=-1.28,current=-16.3)
             4->base.copy(speed=null,power=null,current=null,voltage=null,soc=null,rawSoc=null,range=null,dynamicRange=null,delta=null,temp=null,state="waiting")
+            5->base.copy(speed=72.0,speedEstimated=true)
+            6->base.copy(speed=null)
             else->base
         }
         val hits=mutableListOf<SurfaceFieldHit>()
@@ -44,4 +46,5 @@ object SurfaceThemePreview {
         return Result(result,hits.map{h->h.copy(rect=ProbeRect(h.rect.left-crop.left,h.rect.top-crop.top,h.rect.right-crop.left,h.rect.bottom-crop.top))})
     }
 }
+
 

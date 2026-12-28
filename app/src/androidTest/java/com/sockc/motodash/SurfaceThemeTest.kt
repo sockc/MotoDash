@@ -32,7 +32,7 @@ class SurfaceThemeTest {
                 theme==SurfaceView.POINTER->SurfaceFieldGroup.PRIMARY
                 wide->SurfaceFieldGroup.STYLED_WIDE
                 else->SurfaceFieldGroup.STYLED_COMPACT}
-            assertEquals(if(curve){if(wide)6 else 2}else if(theme==SurfaceView.POINTER)3 else 4,r.hits.count{it.slot.group==group})
+            assertEquals(if(curve){if(wide)6 else 3}else if(theme==SurfaceView.POINTER)3 else 4,r.hits.count{it.slot.group==group})
             if(theme!=SurfaceView.POINTER){
                 assertFalse(r.hits.any{it.slot.group==SurfaceFieldGroup.BOTTOM})
                 if(!day&&scene==0){
@@ -42,6 +42,36 @@ class SurfaceThemeTest {
             }
             r.bitmap.recycle()
         }
+    }
+    @Test fun missingSpeedKeepsFieldGeometryAndThreeTopSlots(){
+        for(wide in listOf(false,true))for(theme in SurfaceView.choices(SurfacePage.DASH)){
+            val o=SurfaceOptions().withTheme(theme)
+            val a=SurfaceThemePreview.render(wide,o,false,null,0)
+            val b=SurfaceThemePreview.render(wide,o,false,null,6)
+            val c=SurfaceThemePreview.render(wide,o,false,null,5)
+            try{
+                assertEquals(a.hits,b.hits);assertEquals(a.hits,c.hits)
+                if(!wide)assertEquals(3,a.hits.count{it.slot.group==SurfaceFieldGroup.TOP||it.slot.group==SurfaceFieldGroup.CURVE_TOP})
+            }finally{a.bitmap.recycle();b.bitmap.recycle();c.bitmap.recycle()}
+        }
+    }
+    @Test fun colorConfigAndLegacyTopFieldsPersist(){
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        val p=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
+        val old=SurfaceOptions.read(c)
+        try{
+            p.edit().putString("aa_dashboard_theme","GT").putString("aa_theme_GT_top_metrics","MOS,MIN")
+                .putInt("aa_speed_scale",100).putInt("aa_power_scale",15).commit()
+            val migrated=SurfaceOptions.read(c)
+            assertEquals(listOf(SurfaceMetric.MOS,SurfaceMetric.MIN,SurfaceMetric.DELTA),migrated.topMetrics)
+            assertEquals(100,migrated.speedLimit);assertEquals(15,migrated.powerLimit)
+            val custom=GaugeColors(gradient=false,regen=0x123456)
+            migrated.copy(speedLimit=85,powerLimit=12,gaugeColors=custom).save(c)
+            val saved=SurfaceOptions.read(c)
+            assertEquals(custom,saved.gaugeColors);assertEquals(85,saved.speedLimit);assertEquals(12,saved.powerLimit)
+            saved.withTheme(SurfaceView.RACE).saveTheme(c,false)
+            assertEquals(custom,SurfaceOptions.read(c).gaugeColors)
+        }finally{old.save(c)}
     }
     private fun export(bitmap:android.graphics.Bitmap,name:String){
         // Encode to a real file first. MediaStore test-only export persists if
@@ -73,7 +103,7 @@ class SurfaceThemeTest {
                 try{
                     assertEquals(329,result.bitmap.width)
                     assertEquals(4,result.hits.count{it.slot.group==SurfaceFieldGroup.STYLED_COMPACT})
-                    assertEquals(2,result.hits.count{it.slot.group==SurfaceFieldGroup.TOP})
+                    assertEquals(3,result.hits.count{it.slot.group==SurfaceFieldGroup.TOP})
                     assertFalse(result.hits.any{it.slot.group==SurfaceFieldGroup.BOTTOM})
                     export(result.bitmap,"GT-${if(day)"day" else "night"}-$scene.png")
                 }finally{result.bitmap.recycle()}
@@ -201,3 +231,4 @@ class SurfaceThemeTest {
         }
     }
 }
+

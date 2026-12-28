@@ -4,6 +4,13 @@ import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.background
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -182,7 +189,7 @@ import java.util.Locale
         SurfaceView.choices(SurfacePage.DASH).chunked(3).forEach{themes->
             Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
                 themes.forEach{target->
-                    val preview=remember(wide,target,day,geometry){SurfaceThemePreview.render(wide,SurfaceOptions().withTheme(target),day,null,geometry=geometry)}
+                    val preview=remember(wide,target,day,geometry,options.gaugeColors,options.dynamicColors,options.speedLimit,options.powerLimit){SurfaceThemePreview.render(wide,SurfaceOptions().withTheme(target).copy(gaugeColors=options.gaugeColors,dynamicColors=options.dynamicColors,speedLimit=options.speedLimit,powerLimit=options.powerLimit),day,null,geometry=geometry)}
                     Column(Modifier.weight(1f).clickable{SurfaceViewOptions.selectTheme(c,target);options=SurfaceOptions.read(c)}){
                         SurfacePreviewImage(preview,Modifier.fillMaxWidth(),65.dp){SurfaceViewOptions.selectTheme(c,target);options=SurfaceOptions.read(c)}
                         FilterChip(selected=options.theme==target,onClick={SurfaceViewOptions.selectTheme(c,target);options=SurfaceOptions.read(c)},label={Text(target.label,fontSize=10.sp)},modifier=Modifier.fillMaxWidth())
@@ -195,8 +202,8 @@ import java.util.Locale
             TextButton(onClick={zoom=true},contentPadding=PaddingValues(horizontal=6.dp)){Text("放大",fontSize=12.sp)}
         }
         var scene by remember{mutableIntStateOf(0)}
-        Row(horizontalArrangement=Arrangement.spacedBy(3.dp)){
-            listOf("正常","高负载","低电量","回充").forEachIndexed{i,name->FilterChip(selected=scene==i,onClick={scene=i},label={Text(name,fontSize=11.sp)},modifier=Modifier.weight(1f))}
+        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(3.dp)){
+            listOf("正常","高负载","低电量","回充","无数据","预估").forEachIndexed{i,name->FilterChip(selected=scene==i,onClick={scene=i},label={Text(name,fontSize=11.sp)})}
         }
         val rendered=remember(wide,options,day,wallpaper,scene,geometry){SurfaceThemePreview.render(wide,options,day,wallpaper,scene,geometry)}
         SurfacePreviewImage(rendered,Modifier.fillMaxWidth(),if(wide)180.dp else 210.dp){edit=it}
@@ -235,26 +242,19 @@ import java.util.Locale
                 }
             }
         }
-        if(!curve||options.curveFixed){
-            Text("仪表量程",fontWeight=FontWeight.Bold,fontSize=13.sp)
-            Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){
-                SurfaceChoice("时速 km/h",options.speedLimit,listOf(80,100,120,160),{it.toString()},Modifier.weight(1f)){update(options.copy(speedLimit=it))}
-                SurfaceChoice("功率 kW",options.powerLimit,listOf(5,10,15,20),{it.toString()},Modifier.weight(1f)){update(options.copy(powerLimit=it))}
-            }
-        }
+        GaugeColorEditor(options,::update)
         TextButton(onClick={update(when{
             curve&&wide->options.copy(curveWideFields=SurfaceOptions.curveWideDefault)
             curve->options.copy(curveCompactFields=SurfaceOptions.curveCompactDefault,curveTopFields=SurfaceOptions.curveTopDefault)
             styled&&wide->options.copy(styledWideFields=SurfaceOptions.styledDefault)
-            styled->options.copy(styledCompactFields=SurfaceOptions.styledDefault,topMetrics=SurfaceOptions.topDefault)
+            styled->options.copy(styledCompactFields=SurfaceOptions.styledCompactDefault,topMetrics=SurfaceOptions.topDefault)
             wide->options.copy(widePrimary=SurfaceOptions.compactDefault,wide=SurfaceOptions.wideDefault)
             else->options.copy(compact=SurfaceOptions.compactDefault,topMetrics=SurfaceOptions.topDefault,bottomMetric=SurfaceMetric.REMAIN)
         })}){Text("恢复当前布局默认字段",fontSize=12.sp)}
         HorizontalDivider()
-        SurfaceViewEditor(c,fullGeometry,options,day,wallpaper)
-        HorizontalDivider()
-        Row(verticalAlignment=Alignment.CenterVertically){Text("动态数据变色",fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f));Switch(checked=options.dynamicColors,onCheckedChange={update(options.copy(dynamicColors=it))})}
-        Text("SOC 31–100% 绿色 · 21–30% 黄色 · 11–20% 橙色 · 0–10% 红色；实际报警优先。",fontSize=11.sp)
+        var navExpanded by rememberSaveable{mutableStateOf(false)}
+        Row(Modifier.fillMaxWidth().clickable{navExpanded=!navExpanded}.padding(vertical=5.dp),verticalAlignment=Alignment.CenterVertically){Text("全屏导航切换",modifier=Modifier.weight(1f),fontWeight=FontWeight.Bold,fontSize=13.sp);Text(if(navExpanded)"⌃" else "⌄")}
+        if(navExpanded)SurfaceViewEditor(c,fullGeometry,options,day,wallpaper)
         HorizontalDivider()
         Text("公共外观",fontWeight=FontWeight.Bold,fontSize=13.sp)
         Row(horizontalArrangement=Arrangement.spacedBy(5.dp),verticalAlignment=Alignment.CenterVertically){
@@ -280,7 +280,6 @@ import java.util.Locale
     }
     val chosen=remember(page,revision){SurfaceViewOptions.enabled(c,page)}
     fun save(items:List<SurfaceView>){SurfaceViewOptions.save(c,page,items);revision++}
-    Text("全屏导航切换",fontWeight=FontWeight.Bold,fontSize=13.sp)
     Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
         SurfacePage.entries.forEach{v->FilterChip(selected=page==v,onClick={page=v},label={Text(v.label,fontSize=11.sp)},modifier=Modifier.weight(1f))}
     }
@@ -366,3 +365,96 @@ import java.util.Locale
     UiHelp("正常加减速及回充都参与；仅同步有效速度与 BMS 功率积分。跨档按时间比例分配；5km有效加权样本为有效预测，0.2km起显示参考。综合按近期有效骑行加权，样本不足使用最近10km真实配对净耗。骑行中有配对证据的静止放电计入近10km净耗，不进入速度区间。旧样本未保存未衰减里程；新版实采单独显示。离线只使用带时间的快照。","预测口径")
 }
 
+
+
+private data class GaugeDraft(val threshold:String,val hex:String)
+@Composable private fun GaugeInput(value:String,onChange:(String)->Unit,modifier:Modifier=Modifier,numeric:Boolean=false){
+    val colors=MaterialTheme.colorScheme
+    BasicTextField(value=value,onValueChange=onChange,singleLine=true,modifier=modifier,
+        textStyle=TextStyle(color=colors.onSurface,fontSize=13.sp),
+        keyboardOptions=KeyboardOptions(keyboardType=if(numeric)KeyboardType.Decimal else KeyboardType.Ascii),
+        decorationBox={inner->Surface(shape=MaterialTheme.shapes.small,color=colors.surfaceVariant){
+            Box(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=8.dp),contentAlignment=Alignment.CenterStart){inner()}
+        }})
+}
+
+/** One compact shared editor; the existing AA preview consumes the same stored profile. */
+@Composable private fun GaugeColorEditor(o:SurfaceOptions,update:(SurfaceOptions)->Unit){
+    var expanded by rememberSaveable{mutableStateOf(false)}
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+        Column(Modifier.weight(1f).clickable{expanded=!expanded}){
+            Text("仪表量程与动态配色 "+(if(expanded)"⌃" else "⌄"),fontWeight=FontWeight.Bold,fontSize=13.sp)
+            Text("${o.speedLimit} km/h · ${o.powerLimit} kW · 全主题共用",fontSize=11.sp)
+        }
+        Switch(checked=o.dynamicColors,onCheckedChange={update(o.copy(dynamicColors=it))})
+    }
+    if(!expanded)return
+    var speedMode by rememberSaveable{mutableStateOf(true)}
+    var speedMax by remember(o.speedLimit){mutableStateOf(o.speedLimit.toString())}
+    var powerMax by remember(o.powerLimit){mutableStateOf(o.powerLimit.toString())}
+    fun draft(items:List<GaugeStop>)=items.map{GaugeDraft(it.at.toString().removeSuffix(".0"),GaugeColors.hex(it.rgb))}
+    var speed by remember(o.gaugeColors){mutableStateOf(draft(o.gaugeColors.speed))}
+    var power by remember(o.gaugeColors){mutableStateOf(draft(o.gaugeColors.power))}
+    var regen by remember(o.gaugeColors){mutableStateOf(GaugeColors.hex(o.gaugeColors.regen))}
+    var gradient by remember(o.gaugeColors){mutableStateOf(o.gaugeColors.gradient)}
+    val rows=if(speedMode)speed else power
+    fun replace(items:List<GaugeDraft>){if(speedMode)speed=items else power=items}
+    fun parse(items:List<GaugeDraft>,max:Double):List<GaugeStop>?{
+        val result=items.map{GaugeStop(it.threshold.toDoubleOrNull()?:return null,GaugeColors.parseHex(it.hex)?:return null)}
+        return result.takeIf{GaugeColors.valid(it,max)}
+    }
+    val s=parse(speed,200.0);val p=parse(power,40.0)
+    val sm=speedMax.toIntOrNull()?.takeIf{it in 20..200}
+    val pm=powerMax.toIntOrNull()?.takeIf{it in 1..40}
+    val r=GaugeColors.parseHex(regen)
+    val valid=s!=null&&p!=null&&sm!=null&&pm!=null&&r!=null
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp),verticalAlignment=Alignment.CenterVertically){
+        Column(Modifier.weight(1f)){Text("时速上限 km/h",fontSize=11.sp);GaugeInput(speedMax,{speedMax=it.take(3)},numeric=true)}
+        Column(Modifier.weight(1f)){Text("功率上限 kW",fontSize=11.sp);GaugeInput(powerMax,{powerMax=it.take(2)},numeric=true)}
+    }
+    Row(horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically){
+        FilterChip(selected=speedMode,onClick={speedMode=true},label={Text("车速",fontSize=12.sp)},modifier=Modifier.weight(1f))
+        FilterChip(selected=!speedMode,onClick={speedMode=false},label={Text("功率",fontSize=12.sp)},modifier=Modifier.weight(1f))
+        FilterChip(selected=gradient,onClick={gradient=!gradient},label={Text(if(gradient)"渐变" else "分段",fontSize=12.sp)},modifier=Modifier.weight(1f))
+    }
+    Text("阈值（${if(speedMode)"km/h" else "kW"}） / HEX 颜色",fontSize=11.sp)
+    var colorRow by remember(speedMode){mutableStateOf<Int?>(null)}
+    rows.forEachIndexed{i,row->
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp),verticalAlignment=Alignment.CenterVertically){
+            GaugeInput(row.threshold,{value->if(i!=0)replace(rows.toMutableList().apply{set(i,row.copy(threshold=value.take(7)))})},Modifier.weight(1f),true)
+            Box(Modifier.size(28.dp).background(Color(0xFF000000.toInt() or (GaugeColors.parseHex(row.hex)?:0)),MaterialTheme.shapes.small).clickable{colorRow=i})
+            GaugeInput(row.hex,{value->replace(rows.toMutableList().apply{set(i,row.copy(hex=value.take(7)))})},Modifier.weight(1.3f))
+            Text("−",Modifier.clickable(enabled=i>0&&rows.size>2){replace(rows.filterIndexed{j,_->j!=i})}.padding(horizontal=10.dp,vertical=6.dp),fontSize=18.sp)
+        }
+    }
+    if(!speedMode)Row(horizontalArrangement=Arrangement.spacedBy(5.dp),verticalAlignment=Alignment.CenterVertically){
+        Text("回充",fontSize=12.sp,modifier=Modifier.weight(1f))
+        Box(Modifier.size(28.dp).background(Color(0xFF000000.toInt() or (r?:0)),MaterialTheme.shapes.small).clickable{colorRow=-1})
+        GaugeInput(regen,{regen=it.take(7)},Modifier.weight(1.3f))
+    }
+    colorRow?.let{index->
+        AlertDialog(onDismissRequest={colorRow=null},title={Text("选择颜色")},text={
+            Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                GaugeColors.presets.chunked(4).forEach{palette->
+                    Row(horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                        palette.forEach{rgb->Box(Modifier.size(42.dp).background(Color(0xFF000000.toInt() or rgb),MaterialTheme.shapes.small).clickable{
+                            if(index<0)regen=GaugeColors.hex(rgb)else if(index in rows.indices)replace(rows.toMutableList().apply{set(index,get(index).copy(hex=GaugeColors.hex(rgb)))})
+                            colorRow=null
+                        })}
+                    }
+                }
+            }
+        },confirmButton={TextButton(onClick={colorRow=null}){Text("取消")}})
+    }
+    Row(horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically){
+        TextButton(enabled=rows.size<8,onClick={
+            val last=rows.last().threshold.toDoubleOrNull()?:0.0
+            val max=if(speedMode)200.0 else 40.0
+            if(last<max)replace(rows+GaugeDraft((last+(if(speedMode)10 else 1)).coerceAtMost(max).toString().removeSuffix(".0"),"FB7185"))
+        },contentPadding=PaddingValues(horizontal=5.dp)){Text("＋ 阈值",fontSize=12.sp)}
+        TextButton(onClick={val d=GaugeColors();speed=draft(d.speed);power=draft(d.power);regen=GaugeColors.hex(d.regen);gradient=d.gradient;speedMax="80";powerMax="10"},contentPadding=PaddingValues(horizontal=5.dp)){Text("恢复默认",fontSize=12.sp)}
+        Spacer(Modifier.weight(1f))
+        Button(enabled=valid,onClick={if(valid)update(o.copy(speedLimit=sm!!,powerLimit=pm!!,gaugeColors=GaugeColors(s!!,p!!,r!!,gradient)))},contentPadding=PaddingValues(horizontal=12.dp,vertical=4.dp)){Text("应用",fontSize=12.sp)}
+    }
+    if(!valid)Text("阈值从 0 开始递增；量程 20–200 km/h / 1–40 kW，颜色为六位 HEX。",fontSize=11.sp,color=MaterialTheme.colorScheme.error)
+}
