@@ -32,7 +32,7 @@ class SurfaceThemeTest {
                 theme==SurfaceView.POINTER->SurfaceFieldGroup.PRIMARY
                 wide->SurfaceFieldGroup.STYLED_WIDE
                 else->SurfaceFieldGroup.STYLED_COMPACT}
-            assertEquals(if(curve){if(wide)6 else 3}else if(theme==SurfaceView.POINTER)3 else 4,r.hits.count{it.slot.group==group})
+            assertEquals(if(curve){if(wide)6 else 3}else if(theme==SurfaceView.POINTER)3 else if(wide&&theme==SurfaceView.GT)6 else 4,r.hits.count{it.slot.group==group})
             if(theme!=SurfaceView.POINTER){
                 assertFalse(r.hits.any{it.slot.group==SurfaceFieldGroup.BOTTOM})
                 if(!day&&scene==0){
@@ -69,7 +69,7 @@ class SurfaceThemeTest {
                             val result=SurfaceThemePreview.render(true,options,day,wallpaper,scene,geometry)
                             try{
                                 assertEquals(base.hits,result.hits)
-                                assertEquals(if(theme==SurfaceView.GT)4 else 6,result.hits.count{
+                                assertEquals(6,result.hits.count{
                                     it.slot.group==(if(theme==SurfaceView.GT)SurfaceFieldGroup.STYLED_WIDE else SurfaceFieldGroup.CURVE_WIDE)})
                                 assertTrue(result.bitmap.width>0&&result.bitmap.height>0)
                                 if(geometry.width==640&&scene==1)export(result.bitmap,"UI-RC1-"+theme.name+"-"+(if(day)"day" else "night")+".png")
@@ -123,7 +123,7 @@ class SurfaceThemeTest {
         val wallpaper=android.graphics.Bitmap.createBitmap(640,410,android.graphics.Bitmap.Config.ARGB_8888)
         wallpaper.eraseColor(android.graphics.Color.rgb(50,85,125))
         try{
-            for(scene in 0..4)for(day in listOf(false,true)){
+            for(scene in listOf(0,1,2,3,4,5,6,7,8))for(day in listOf(false,true)){
                 val result=SurfaceThemePreview.render(false,options,day,if(scene==0&&day)wallpaper else null,scene)
                 try{
                     assertEquals(329,result.bitmap.width)
@@ -134,6 +134,43 @@ class SurfaceThemeTest {
                 }finally{result.bitmap.recycle()}
             }
         }finally{wallpaper.recycle()}
+    }
+    @Test fun gtRc2RestoresFourAndSixSlotsWithoutChangingOtherThemes(){
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val p=context.getSharedPreferences("motodash",Context.MODE_PRIVATE)
+        val old=SurfaceOptions.read(context)
+        val backup=p.getString("aa_theme_GT_styled_wide",null)
+        val fields=listOf(SurfaceMetric.VOLTAGE,SurfaceMetric.TRIP_DISTANCE,SurfaceMetric.DELTA,SurfaceMetric.TEMP)
+        try{
+            p.edit().putString("aa_dashboard_theme","GT").putString("aa_theme_GT_styled_wide",fields.joinToString(","){it.name}).commit()
+            val gt=SurfaceOptions.read(context)
+            assertEquals(fields+listOf(SurfaceMetric.CURRENT,SurfaceMetric.AVERAGE),gt.styledWideFields)
+            gt.copy(gtRegenLimit=3,gtAccentMode=6,gtSpeedAlert=60).save(context)
+            val read=SurfaceOptions.read(context)
+            assertEquals(3,read.gtRegenLimit);assertEquals(6,read.gtAccentMode);assertEquals(60,read.gtSpeedAlert)
+            assertEquals(gt.styledWideFields,read.styledWideFields)
+            SurfaceViewOptions.selectTheme(context,SurfaceView.RACE)
+            assertEquals(4,SurfaceOptions.read(context).styledWideFields.size)
+            SurfaceViewOptions.selectTheme(context,SurfaceView.GT)
+            assertEquals(gt.styledWideFields,SurfaceOptions.read(context).styledWideFields)
+        }finally{
+            old.save(context)
+            p.edit().putString("aa_theme_GT_styled_wide",backup).commit()
+        }
+    }
+    @Test fun gtRc2WideChargeRegenWarningsAndMissing(){
+        val o=SurfaceOptions().withTheme(SurfaceView.GT)
+        val base=SurfaceThemePreview.render(true,o,false,null)
+        try{
+            for(scene in listOf(3,4,7,8)){
+                val r=SurfaceThemePreview.render(true,o,false,null,scene)
+                try{
+                    assertEquals(base.hits,r.hits)
+                    assertEquals(6,r.hits.size)
+                    export(r.bitmap,"UI-RC2-GT-wide-"+scene+".png")
+                }finally{r.bitmap.recycle()}
+            }
+        }finally{base.bitmap.recycle()}
     }
     @Test fun legacyPreferencesMigrateAndEditorShowsOnlySelectedTheme(){
         val context=InstrumentationRegistry.getInstrumentation().targetContext

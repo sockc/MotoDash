@@ -15,8 +15,10 @@ class GtCompactDialTest {
     @Test fun bipolarPowerAndMissingData(){
         val drive=GtCompactDial.power(5.0,5.0,10,true,false)
         val regen=GtCompactDial.power(-5.0,-5.0,10,true,false)
-        assertEquals(225f,drive.start,0f);assertEquals(225f,regen.start,0f)
-        assertEquals(82.5f,drive.sweep,0f);assertEquals(-37.5f,regen.sweep,0f)
+        assertEquals(198f,drive.start,0f);assertEquals(198f,regen.start,0f)
+        assertEquals(96f,drive.sweep,0f);assertEquals(-48f,regen.sweep,0f)
+        assertEquals(-31.2f,GtCompactDial.power(-1.3,-1.3,40,true,false,regenLimit=2).sweep,.001f)
+        assertEquals(-15.6f,GtCompactDial.power(-1.3,-1.3,40,true,false,regenLimit=4).sweep,.001f)
         assertNotEquals(drive.color,regen.color)
         assertEquals(regen.sweep,GtCompactDial.power(-5.0,5.0,10,true,false).sweep,0f)
         assertEquals(0f,GtCompactDial.power(null,5.0,10,true,false).sweep,0f)

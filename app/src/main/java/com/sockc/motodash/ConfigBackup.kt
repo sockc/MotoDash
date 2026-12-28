@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 
 /** Explicit allowlist. No Bluetooth address, auth secret or runtime handle is imported; restoring preferences never starts a connection. */
 internal object ConfigBackup{
-    private val ints=setOf("reserve","alert_delta","alert_temp","alert_soc","aa_wall_brightness","aa_wall_opacity","aa_speed_scale","aa_power_scale","aa_curve_seconds")
+    private val ints=setOf("reserve","alert_delta","alert_temp","alert_soc","aa_wall_brightness","aa_wall_opacity","aa_speed_scale","aa_power_scale","aa_gt_regen_limit","aa_gt_accent_mode","aa_gt_speed_alert","aa_curve_seconds")
     private val floats=setOf("nominal_v","rated_ah")
     private val bools=setOf("alerts","day_theme","stay_awake","auto_connect","record_gps_route","aa_grid","aa_native_tabs","aa_expand_top_calibrated","aa_curve_wide","aa_curve_compact","aa_dynamic_colors","aa_curve_area","aa_curve_fixed","aa_curve_swap_colors")
     private val strings=setOf("metric_order","metric_hidden","phone_theme","aa_surface_theme","gps_mode","speed_mode","record_mode","electricity_price","aa_dashboard_theme","aa_curve_primary","aa_curve_secondary","aa_curve_wide_fields","aa_curve_compact_fields","aa_curve_top_fields","aa_gauge_palette")
@@ -29,7 +29,7 @@ internal object ConfigBackup{
         val k=if(pack.matches(key))key.substring(70)else key
         return when(type(key)){
             "i"->{require(value is Number&&value.toDouble()==value.toInt().toDouble());val n=value.toInt()
-                require(when(k){"reserve"->n in 0..40;"alert_delta"->n in 5..1000;"alert_temp"->n in 20..100;"alert_soc"->n in 1..50;"aa_wall_brightness"->n in 0..40;"aa_wall_opacity"->n in 75..100;"aa_speed_scale"->n in 20..200;"aa_power_scale"->n in 1..40;"aa_curve_seconds"->n in listOf(30,60,180,300);else->false});n}
+                require(when(k){"reserve"->n in 0..40;"alert_delta"->n in 5..1000;"alert_temp"->n in 20..100;"alert_soc"->n in 1..50;"aa_wall_brightness"->n in 0..40;"aa_wall_opacity"->n in 75..100;"aa_speed_scale"->n in 20..200;"aa_power_scale"->n in 1..40;"aa_gt_regen_limit"->n in 1..10;"aa_gt_accent_mode"->n in 0..9;"aa_gt_speed_alert"->n==0||n in 20..200;"aa_curve_seconds"->n in listOf(30,60,180,300);else->false});n}
             "f"->{require(value is Number);val n=value.toFloat();require(n.isFinite()&&if(k=="nominal_v")n in 12f..150f else n in 1f..1000f);n}
             "b"->{require(value is Boolean);value}
             "s"->{require(value is String&&value.length<=2048);if(k=="aa_gauge_palette")require(GaugeColors.decode(value)!=null);value}

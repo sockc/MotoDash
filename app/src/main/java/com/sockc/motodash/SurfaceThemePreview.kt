@@ -19,7 +19,7 @@ object SurfaceThemePreview {
             LiveDetailPoint(now-(300-i)*1000L,now-(300-i)*1000L,speed,power,78.4,power*1000/78.4,76.0,102.6,6.0,14.0,19.0)
         }
         val base=WebDashboardSnapshot(56.0,3000,2.84,3000,76,186.0,6,78.4,36.2,102.6,135.0,24,29,626.0,35.0,emptyList(),"online",day,
-            speedSource=SpeedSource.GPS,recentConsumption=38.0,dynamicRange=186.0,energyKwh=6.9,peakPower=5.1,averageConsumption=35.0,minCell="#3 3.919V",maxCell="#8 3.925V",
+            speedSource=if(options.theme==SurfaceView.GT)SpeedSource.VEHICLE else SpeedSource.GPS,gtVehicleConnected=options.theme==SurfaceView.GT,recentConsumption=38.0,dynamicRange=186.0,energyKwh=6.9,peakPower=5.1,averageConsumption=35.0,minCell="#3 3.919V",maxCell="#8 3.925V",
             speedRanges=(20..80 step 10).map{it to (345.0-it*2)},tripDistance=6.25,tripNetAh=2.8,tripKmPerAh=2.23,tripNetKwh=.219,tripReturnedAh=.23,
             recentRange=181.0,ratedCapacity=135.0,rawSoc=76,rawRemaining=102.6,dashSoc=75.4,dashRemaining=101.8,dashConfidence="参考",
             averageCellV=3.92,chargeMos=1,dischargeMos=1,
@@ -33,6 +33,8 @@ object SurfaceThemePreview {
             4->base.copy(speed=null,power=null,current=null,voltage=null,soc=null,rawSoc=null,range=null,dynamicRange=null,delta=null,temp=null,state="waiting")
             5->base.copy(speed=72.0,speedEstimated=true)
             6->base.copy(speed=null)
+            7->base.copy(speed=0.0,power=-2.5,current=-31.9,gtChargeSession=true)
+            8->base.copy(state="protection",protectionBits=1L shl 8,temp=75,delta=140,tempReminder=true)
             else->base
         }
         val hits=mutableListOf<SurfaceFieldHit>()

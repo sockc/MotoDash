@@ -29,6 +29,9 @@ class SurfaceDashboardRenderer{
         MetricTone.ORANGE->p.amber;MetricTone.RED->if(p==light)rgb(174,24,32)else rgb(255,118,124)
         MetricTone.MUTED->p.muted
     }
+    private val gtDecor=GtDecorColors()
+    private val gtSpeedScale=GtAutoScale(false)
+    private val gtPowerScale=GtAutoScale(true)
     private var previousSoc:MetricTone?=null
     private var frameSoc:MetricTone=MetricTone.MUTED
     private fun metricColor(m:SurfaceMetric,v:WebDashboardSnapshot,o:SurfaceOptions,p:Palette):Int{
@@ -378,88 +381,151 @@ class SurfaceDashboardRenderer{
                 paint.style=Paint.Style.FILL;paint.color=if(frac*12>i)color else track;c.drawPath(path,paint)
             }
         }
-        fun dial(cx:Float,cy:Float,rad:Float,speed:Boolean){
-            val arc=if(speed)frame.speedArc.takeIf{v.speed?.isFinite()==true} else frame.powerArc?.takeIf{v.power?.isFinite()==true && it*(v.power?:0.0)>=0}?:v.power?.takeIf{it.isFinite()};val limit=if(speed)o.speedLimit.toDouble()else o.powerLimit.toDouble()
-            val oval=RectF(cx-rad,cy-rad,cx+rad,cy+rad)
-            val start=if(speed)150f else 215f
-            val amount=(arc?.takeIf{it.isFinite()}?.let{abs(it)/limit}?:0.0).coerceIn(0.0,1.0).toFloat()
-            val sweep=if(speed)240f*amount else if((arc?:0.0)<0)-65f*amount else 175f*amount
-            val clr=if(o.dynamicColors||speed&&v.speedEstimated){if(speed)speedColor else powerColor}else if(speed)purple else if((arc?:0.0)<0)green else pink
-            paint.style=Paint.Style.STROKE;paint.strokeCap=Paint.Cap.BUTT;paint.color=track;paint.strokeWidth=rad*.115f;c.drawArc(oval,150f,240f,false,paint)
-            if(!day){paint.color=clr;paint.alpha=36;paint.strokeWidth=rad*.23f;c.drawArc(oval,start,sweep,false,paint);paint.alpha=255}
-            paint.strokeWidth=rad*.10f;paint.color=clr;c.drawArc(oval,start,sweep,false,paint)
-            if(!speed){paint.color=green;paint.alpha=100;paint.strokeWidth=rad*.028f;c.drawArc(oval,150f,65f,false,paint);paint.alpha=255}
-            paint.color=if(speed)purple else pink;paint.strokeWidth=1f
-            c.drawArc(RectF(cx-rad*1.12f,cy-rad*1.12f,cx+rad*1.12f,cy+rad*1.12f),150f,240f,false,paint)
-            for(i in 0..12){
-                val a=Math.toRadians(150.0+i*20)
-                val inner=rad*(if(i%3==0).79f else .86f)
-                line(cx+cos(a).toFloat()*inner,cy+sin(a).toFloat()*inner,cx+cos(a).toFloat()*rad*.94f,cy+sin(a).toFloat()*rad*.94f,p.muted)
+        val gtMode=gtInputMode(v.power,v.speed,v.gtChargeSession)
+        val gtLamps=if(o.theme==SurfaceView.GT)GtIndicators.tones(v,o)else emptyMap()
+        fun lamp(kind:GtLamp,cx:Float,cy:Float,size:Float){
+            if(size<2f)return
+            val level=gtLamps[kind]?:MetricTone.MUTED
+            val color=if(level==MetricTone.MUTED)track else if(level==MetricTone.BLUE)cyan else tone(level,p)
+            val u=size/2
+            fun seg(a:Float,b:Float,dd:Float,e:Float)=line(cx+a*u,cy+b*u,cx+dd*u,cy+e*u,color,maxOf(.8f,size*.09f))
+            fun circle(radius:Float){paint.style=Paint.Style.STROKE;paint.color=color;paint.strokeWidth=maxOf(.8f,size*.09f);paint.shader=null;c.drawCircle(cx,cy,u*radius,paint)}
+            when(kind){
+                GtLamp.VEHICLE->{seg(0f,-1f,0f,1f);seg(0f,-1f,.65f,-.5f);seg(.65f,-.5f,-.7f,.7f);seg(0f,1f,.65f,.5f);seg(.65f,.5f,-.7f,-.7f)}
+                GtLamp.GPS->{circle(.65f);seg(-1f,0f,-.65f,0f);seg(.65f,0f,1f,0f);seg(0f,-1f,0f,-.65f);seg(0f,.65f,0f,1f)}
+                GtLamp.BMS->{paint.style=Paint.Style.STROKE;paint.color=color;paint.strokeWidth=maxOf(.8f,size*.09f);c.drawRoundRect(cx-u,cy-u*.65f,cx+u*.72f,cy+u*.65f,u*.13f,u*.13f,paint);seg(.74f,-.27f,1f,-.27f);seg(.74f,.27f,1f,.27f);seg(-.7f,0f,-.25f,0f);seg(-.25f,0f,0f,-.35f);seg(0f,-.35f,.2f,.25f);seg(.2f,.25f,.5f,0f)}
+                GtLamp.SPEED->{circle(.92f);seg(0f,-.5f,0f,.22f);paint.style=Paint.Style.FILL;c.drawCircle(cx,cy+u*.56f,maxOf(.7f,u*.10f),paint)}
+                GtLamp.REGEN->{paint.style=Paint.Style.STROKE;paint.color=color;paint.strokeWidth=maxOf(.8f,size*.10f);c.drawArc(RectF(cx-u*.85f,cy-u*.85f,cx+u*.85f,cy+u*.85f),35f,285f,false,paint);seg(.86f,-.7f,.86f,-.15f);seg(.86f,-.15f,.30f,-.38f);seg(.15f,-.55f,-.3f,.03f);seg(-.3f,.03f,.25f,.03f);seg(.25f,.03f,-.12f,.58f)}
+                GtLamp.CHARGE->{paint.style=Paint.Style.STROKE;paint.color=color;paint.strokeWidth=maxOf(.8f,size*.09f);c.drawRoundRect(cx-u*.65f,cy-u*.48f,cx+u*.65f,cy+u*.35f,u*.15f,u*.15f,paint);seg(-.32f,-.5f,-.32f,-.95f);seg(.32f,-.5f,.32f,-.95f);seg(0f,.35f,0f,.85f);seg(0f,.85f,.55f,.85f)}
+                GtLamp.TEMP->SurfaceMetricIcons.draw(c,SurfaceMetric.TEMP,cx,cy,size,color)
+                GtLamp.WARNING->{seg(0f,-.95f,-.94f,.78f);seg(-.94f,.78f,.94f,.78f);seg(.94f,.78f,0f,-.95f);seg(0f,-.38f,0f,.18f);paint.style=Paint.Style.FILL;c.drawCircle(cx,cy+u*.48f,maxOf(.7f,u*.10f),paint)}
             }
-            // Tick labels in safe region only; the top of the ring may be under host chrome.
-            for(i in 0..4){
-                val a=Math.toRadians(150.0+i*60)
-                val yy=cy+sin(a).toFloat()*rad*.72f
-                if(yy>=safeTop+rad*.12f)text(if(speed)fmt(limit*i/4)else fmt(if(i==0)-limit else (i-1)*limit/3),cx+cos(a).toFloat()*rad*.72f,yy+rad*.04f,rad*.13f,rad*.40f,p.muted)
-            }
-            text(if(speed)GaugeColors.speedText(v.speed,v.speedEstimated)else fmt(v.power,2),cx,maxOf(cy+rad*.15f,safeTop+rad*.58f),rad*(if(speed).70f else .51f),rad*1.56f,if(speed)speedColor else powerColor,true,true)
-            text(if(speed)"km/h"else if(v.power?.let{it<0}==true)"kW · 充入" else "kW",cx,maxOf(cy+rad*.42f,safeTop+rad*.82f),rad*.18f,rad*1.70f,p.muted)
         }
-        // GT compact: asymmetric dual dials, readable within the host's real safe bounds.
-        // Reuse SurfaceTelemetry's interpolated arcs but always print the unfiltered snapshot.
-        fun gtCompactDial(cx:Float,cy:Float,rad:Float,speed:Boolean){
+        fun gtEnergy(cx:Float,baseline:Float,radius:Float,soc:Boolean,maxWidth:Float){
+            val color=if(soc)socColor else if(v.range==null)p.muted else if(v.soc==null)p.muted else socColor
+            val value=if(soc)SurfaceMetric.SOC.value(v)else SurfaceMetric.RANGE.value(v)
+            val size=radius*(if(soc).20f else .16f)
+            val iconW=radius*(if(soc).31f else .11f)
+            val gap=radius*.038f
+            paint.typeface=Typeface.create("sans-serif",Typeface.BOLD);paint.textSize=size
+            val tw=paint.measureText(value).coerceAtMost((maxWidth-iconW-gap).coerceAtLeast(1f))
+            val l=cx-(iconW+gap+tw)/2
+            val iy=baseline-size*.36f
+            if(soc){
+                val bh=radius*.115f
+                battery(l,iy-bh/2,l+iconW,iy+bh/2,true)
+            }else{
+                val right=l+iconW;val center=(l+right)/2;val hh=radius*.057f
+                line(l,iy+hh,center-iconW*.16f,iy-hh,color,maxOf(.8f,radius*.012f))
+                line(right,iy+hh,center+iconW*.16f,iy-hh,color,maxOf(.8f,radius*.012f))
+                line(center,iy-hh,center,iy-hh*.30f,color,maxOf(.8f,radius*.009f))
+                line(center,iy+hh*.15f,center,iy+hh,color,maxOf(.8f,radius*.009f))
+            }
+            text(value,l+iconW+gap+tw/2,baseline,size,tw.coerceAtLeast(1f),color,true)
+        }
+        // Shared non-symmetric GT power scale; the raw reading is never clamped.
+        fun gtDial(cx:Float,cy:Float,rad:Float,speed:Boolean,full:Boolean){
             if(rad<5f)return
             val indicator=if(speed)GtCompactDial.speed(v.speed,frame.speedArc,o.speedLimit,o.dynamicColors,v.speedEstimated,day,o.gaugeColors)
-                else GtCompactDial.power(v.power,frame.powerArc,o.powerLimit,o.dynamicColors,day,o.gaugeColors)
+                else GtCompactDial.power(v.power,frame.powerArc,o.powerLimit,o.dynamicColors,day,o.gaugeColors,o.gtRegenLimit)
             val oval=RectF(cx-rad,cy-rad,cx+rad,cy+rad)
-            val outer=RectF(cx-rad*1.10f,cy-rad*1.10f,cx+rad*1.10f,cy+rad*1.10f)
-            val accent=if(o.dynamicColors||speed&&v.speedEstimated){if(speed)speedColor else powerColor}else indicator.color
-            paint.shader=null;paint.style=Paint.Style.STROKE;paint.strokeCap=Paint.Cap.ROUND
-            paint.color=track;paint.strokeWidth=rad*.115f
-            c.drawArc(oval,GtCompactDial.START,GtCompactDial.SWEEP,false,paint)
+            val outer=RectF(cx-rad*1.12f,cy-rad*1.12f,cx+rad*1.12f,cy+rad*1.12f)
+            val accent=if(!speed&&v.power?.let{it<0}==true){
+                if(gtMode==GtInputMode.REGEN)o.gaugeColors.powerColor(v.power,true,day,green,p.muted)else cyan
+            }else if(o.dynamicColors||speed&&v.speedEstimated){if(speed)speedColor else powerColor}else indicator.color
+            paint.shader=null;paint.style=Paint.Style.STROKE;paint.strokeCap=Paint.Cap.BUTT;paint.color=track;paint.strokeWidth=rad*.115f
+            c.drawArc(oval,150f,240f,false,paint)
             if(!speed){
-                paint.color=green;paint.alpha=if(indicator.available)75 else 28
-                paint.strokeWidth=rad*.035f
-                c.drawArc(oval,GtCompactDial.START,GtCompactDial.REGEN_SWEEP,false,paint);paint.alpha=255
+                paint.color=green;paint.alpha=if(indicator.available)75 else 28;paint.strokeWidth=rad*.035f
+                c.drawArc(oval,150f,GtCompactDial.REGEN_SWEEP,false,paint);paint.alpha=255
             }
-            paint.color=if(indicator.available)accent else track;paint.alpha=if(day)150 else 110
-            paint.strokeWidth=maxOf(1f,rad*.018f);c.drawArc(outer,GtCompactDial.START,GtCompactDial.SWEEP,false,paint);paint.alpha=255
+            paint.color=gtDecor.color(o.gtAccentMode,if(speed)0 else 1,now,day);paint.strokeWidth=maxOf(1.8f,rad*.028f)
+            c.drawArc(outer,150f,240f,false,paint)
             if(indicator.available&&abs(indicator.sweep)>.01f){
-                if(!day){
-                    paint.color=accent;paint.alpha=26;paint.strokeWidth=rad*.24f
-                    c.drawArc(oval,indicator.start,indicator.sweep,false,paint)
-                    paint.alpha=65;paint.strokeWidth=rad*.16f
-                    c.drawArc(oval,indicator.start,indicator.sweep,false,paint);paint.alpha=255
-                }
-                paint.strokeWidth=rad*.105f;paint.color=accent
-                c.drawArc(oval,indicator.start,indicator.sweep,false,paint)
+                if(!day){paint.color=accent;paint.alpha=26;paint.strokeWidth=rad*.23f;c.drawArc(oval,indicator.start,indicator.sweep,false,paint);paint.alpha=255}
+                paint.strokeWidth=rad*.10f;paint.color=accent;c.drawArc(oval,indicator.start,indicator.sweep,false,paint)
                 val a=Math.toRadians((indicator.start+indicator.sweep).toDouble())
                 paint.style=Paint.Style.FILL;paint.color=if(day)accent else Color.WHITE
-                c.drawCircle(cx+cos(a).toFloat()*rad,cy+sin(a).toFloat()*rad,rad*.026f,paint)
+                c.drawCircle(cx+cos(a).toFloat()*rad,cy+sin(a).toFloat()*rad,rad*.024f,paint)
             }
-            // Short ticks, long major ticks. Power has an explicit asymmetric zero.
-            val tickAngles=if(speed)(0..12).map{GtCompactDial.START+it*20f}
-                else (0..3).map{GtCompactDial.START+it*25f}+(1..8).map{GtCompactDial.ZERO_POWER+it*(165f/8f)}
-            tickAngles.forEachIndexed{i,angle->
+            val ticks=if(speed)(0..12).map{150f+it*20f}else (0..2).map{150f+it*24f}+(1..8).map{198f+it*24f}
+            ticks.forEachIndexed{i,angle->
                 val active=indicator.available&&angle>=minOf(indicator.start,indicator.start+indicator.sweep)&&angle<=maxOf(indicator.start,indicator.start+indicator.sweep)
-                val a=Math.toRadians(angle.toDouble());val major=if(speed)i%3==0 else i==0||i==3||i==tickAngles.lastIndex
-                val inner=rad*(if(major).82f else .86f)
-                line(cx+cos(a).toFloat()*inner,cy+sin(a).toFloat()*inner,cx+cos(a).toFloat()*rad*.90f,cy+sin(a).toFloat()*rad*.90f,if(active)accent else p.muted,if(major)1.3f else .8f)
+                val a=Math.toRadians(angle.toDouble());val major=if(speed)i%3==0 else i in listOf(0,2,5,8,10)
+                val inner=rad*(if(major).81f else .86f)
+                line(cx+cos(a).toFloat()*inner,cy+sin(a).toFloat()*inner,cx+cos(a).toFloat()*rad*.94f,cy+sin(a).toFloat()*rad*.94f,if(active)accent else p.muted,if(major)1.3f else .8f)
             }
             fun scaleLabel(angle:Float,label:String){
-                val a=Math.toRadians(angle.toDouble())
-                text(label,cx+cos(a).toFloat()*rad*.65f,cy+sin(a).toFloat()*rad*.65f+rad*.045f,rad*.145f,rad*.48f,p.muted)
+                val a=Math.toRadians(angle.toDouble());val rLabel=rad*(if(full).72f else .74f)
+                val yy=cy+sin(a).toFloat()*rLabel
+                val font=rad*(if(full).13f else .12f)
+                if(yy>=safeTop+font*.75f)text(label,cx+cos(a).toFloat()*rLabel,yy+rad*.035f,font,rad*.40f,p.muted)
             }
             if(speed){
-                scaleLabel(150f,"0");scaleLabel(270f,(o.speedLimit/2).toString());scaleLabel(390f,o.speedLimit.toString())
+                scaleLabel(150f,"0");if(full)scaleLabel(210f,fmt(o.speedLimit/4.0))
+                scaleLabel(270f,fmt(o.speedLimit/2.0));if(full)scaleLabel(330f,fmt(o.speedLimit*.75));scaleLabel(390f,o.speedLimit.toString())
             }else{
-                scaleLabel(150f,"-"+o.powerLimit);scaleLabel(225f,"0");scaleLabel(390f,o.powerLimit.toString())
+                scaleLabel(150f,"-"+o.gtRegenLimit);scaleLabel(198f,"0")
+                val topValue=o.powerLimit*3/8.0
+                scaleLabel(270f,fmt(topValue,if(topValue%1.0==0.0)0 else 1))
+                if(full){val n=o.powerLimit*.75;scaleLabel(342f,fmt(n,if(n%1.0==0.0)0 else 1))}
+                scaleLabel(390f,o.powerLimit.toString())
             }
             val value=if(speed)GaugeColors.speedText(v.speed,v.speedEstimated)else fmt(v.power,2)
-            val numberColor=if(!indicator.available)p.muted else if(o.dynamicColors||speed&&v.speedEstimated){if(speed)speedColor else powerColor}else if(speed)p.ink else accent
-            text(value,cx,cy+rad*.12f,rad*(if(speed).91f else .64f),rad*1.50f,numberColor,true,true)
-            text(if(speed)"km/h"else if(v.power?.let{it<0}==true)"kW · 充入" else "kW",
-                cx,cy+rad*.39f,rad*.18f,rad*1.26f,p.muted)
+            val numberColor=if(!indicator.available)p.muted else if(!speed&&v.power?.let{it<0}==true)accent else if(o.dynamicColors||speed&&v.speedEstimated){if(speed)speedColor else powerColor}else if(speed)p.ink else accent
+            val size=rad*(if(full){if(speed).70f else .51f}else{if(speed).91f else .64f})
+            val numberY=maxOf(cy+rad*(if(full).17f else .23f),safeTop+size*.79f)
+            val unit=if(speed)"km/h"else when(gtMode){GtInputMode.CHARGING->"kW · 充电";GtInputMode.REGEN->"kW · 回收";else->if(v.power?.let{it<0}==true)"kW · 充入"else "kW"}
+            val unitY=maxOf(cy+rad*(if(full).44f else .50f),numberY+rad*.21f)
+            text(value,cx,numberY,size,rad*(if(full)1.24f else 1.50f),numberColor,true,true)
+            text(unit,cx,unitY,rad*.17f,rad*1.34f,p.muted)
+            if(rad>=25f){
+                val lamps=if(speed)listOf(GtLamp.VEHICLE,GtLamp.GPS,GtLamp.BMS,GtLamp.SPEED)else listOf(GtLamp.REGEN,GtLamp.CHARGE,GtLamp.TEMP,GtLamp.WARNING)
+                if(full){
+                    lamps.forEachIndexed{i,k->lamp(k,cx+rad*(if(i<2)-.76f else .76f),maxOf(safeTop+rad*.10f,cy+rad*(if(i%2==0)-.12f else .13f)),rad*.13f)}
+                }else{
+                    val ly=cy-rad*.53f
+                    if(ly-rad*.08f>=safeTop)lamps.forEachIndexed{i,k->lamp(k,cx+rad*(i-1.5f)*.225f,ly,rad*.13f)}
+                }
+            }
+        }
+        fun gtMiniChart(l:Float,t:Float,rr:Float,b:Float){
+            val ww=rr-l;val hh=b-t
+            if(ww<60||hh<14)return
+            val fs=minOf(ww*.032f,hh*.155f,13f).coerceAtLeast(4f)
+            val top=t+fs*1.65f;val bottom=b-fs*.4f
+            if(bottom-top<3)return
+            val ax=maxOf(fs*2.35f,ww*.07f);val left=l+ax;val right=rr-ax
+            text("km/h",l+ax*.5f,t+fs,fs,ax*.96f,amber)
+            text("30 s",(l+rr)/2,t+fs,fs,ww*.24f,p.muted)
+            text("kW",rr-ax*.5f,t+fs,fs,ax*.96f,cyan)
+            val metrics=listOf(LiveMetric.SPEED,LiveMetric.POWER);val colors=listOf(amber,cyan)
+            metrics.forEachIndexed{i,m->
+                val runs=SurfaceCurveModel.runs(history,m,now,30)
+                val scale=(if(i==0)gtSpeedScale else gtPowerScale).update(runs.flatten().map{it.second},now)
+                val color=colors[i];val ac=if(i==0)l+ax/2 else rr-ax/2
+                if(scale==null){text("—",ac,(top+bottom)/2,fs,ax*.95f,color);return@forEachIndexed}
+                val (lo,hi)=scale
+                fun yy(n:Double)=bottom-((n-lo)/(hi-lo)).coerceIn(0.0,1.0).toFloat()*(bottom-top)
+                fun tick(n:Double){text(fmt(n,if(n%1.0==0.0)0 else 1),ac,yy(n)+fs*.35f,fs*.90f,ax*.95f,color)}
+                tick(hi)
+                if(i==0){if(bottom-top>=fs*2.8f)tick((hi+lo)/2);tick(lo)}
+                else{
+                    tick(0.0)
+                    if(abs(yy(lo)-yy(0.0))>=fs*1.1f)tick(lo)
+                }
+                c.save();c.clipRect(left,top,right,bottom)
+                for(run in runs){
+                    fun xx(at:Long)=left+((at-(now-30_000L))/30_000.0).toFloat()*(right-left)
+                    if(run.size==1){paint.style=Paint.Style.FILL;paint.color=color;c.drawCircle(xx(run[0].first),yy(run[0].second),1.2f,paint)}
+                    else if(run.isNotEmpty()){
+                        val path=android.graphics.Path()
+                        run.forEachIndexed{j,(at,n)->if(j==0)path.moveTo(xx(at),yy(n))else path.lineTo(xx(at),yy(n))}
+                        trace(path,color,1.45f,false)
+                    }
+                }
+                c.restore()
+            }
         }
         fun chart(l:Float,t:Float,rr:Float,b:Float,axes:Boolean,reclaimTop:Boolean=false){
             val ww=rr-l;val hh=b-t
@@ -502,9 +568,18 @@ class SurfaceDashboardRenderer{
         }
         fun fieldIcon(m:SurfaceMetric,cx:Float,cy:Float,s:Float,color:Int)=SurfaceMetricIcons.draw(c,m,cx,cy,s,color)
         // Dark, uncluttered instrument substrate; wallpaper remains visible through user opacity.
-        val state=when(v.state){"online"->""; "protection"->"BMS 保护 · 停车核对";"warning"->"BMS 提醒 · 停车核对";else->v.rangeSnapshotAt?.let{"离线快照 "+java.text.SimpleDateFormat("MM-dd HH:mm",Locale.ROOT).format(java.util.Date(it))}?:v.wakeStatus?:"等待 BMS"}
-        val alertH=if(state.isEmpty())0f else min(h*.075f,21f)
-        val footerH=if(wide)maxOf(39f,h*.18f)else maxOf(44f,h*.19f)
+        var state=when(v.state){"online"->""; "protection"->"BMS 保护 · 停车核对";"warning"->"BMS 提醒 · 停车核对";else->v.rangeSnapshotAt?.let{"离线快照 "+java.text.SimpleDateFormat("MM-dd HH:mm",Locale.ROOT).format(java.util.Date(it))}?:v.wakeStatus?:"等待 BMS"}
+        if(o.theme==SurfaceView.GT){
+            if(v.power!=null&&(v.state=="warning"||v.state=="protection")){
+                val reasons=BmsFlags.labels(if(v.state=="protection")v.protectionBits else v.warningBits and BmsFlags.alarmMask,v.state=="protection").toMutableList()
+                if(v.deltaReminder)reasons.add("压差");if(v.tempReminder)reasons.add("温度")
+                if(v.rawSoc?.let{it<=10}==true)reasons.add("低电量")
+                state=(if(v.state=="protection")"BMS 保护"else "BMS 提醒")+(if(reasons.isEmpty())" · 停车核对"else " · "+reasons.joinToString("、"))
+            }
+            if(gtLamps[GtLamp.SPEED]==MetricTone.ORANGE)state=listOf(state,"车速提醒").filter{it.isNotBlank()}.joinToString(" · ")
+        }
+        val alertH=if(o.theme==SurfaceView.GT)min(h*.047f,15f)else if(state.isEmpty())0f else min(h*.075f,21f)
+        val footerH=if(wide)maxOf(39f,h*(if(o.theme==SurfaceView.GT).155f else .18f))else maxOf(44f,h*.19f)
         val footerB=bottom-alertH;val footerT=footerB-footerH
         val mainB=if(wide)footerT-g else footerT-maxOf(47f,h*.19f)
         val artT=y+g;val safeT=maxOf(safeTop.toFloat()+g,artT)
@@ -514,14 +589,12 @@ class SurfaceDashboardRenderer{
         if(wide){
             when(o.theme){
                 SurfaceView.GT->{
-                    val gt=WideGtLayout.calculate(x,w,artT,safeTop.toFloat(),mainB,g)
-                    dial(gt.speedX,gt.centerY,gt.speedRadius,true)
-                    dial(gt.powerX,gt.centerY,gt.powerRadius,false)
-                    text("SOC",gt.centerX,gt.socLabelY,gt.socLabelSize,gt.centerWidth,socColor,true)
-                    text(SurfaceMetric.SOC.value(v),gt.centerX,gt.socY,gt.socSize,gt.centerWidth,socColor,true,true)
-                    battery(gt.centerX-gt.batteryWidth/2,gt.batteryTop,gt.centerX+gt.batteryWidth/2,gt.batteryBottom,true)
-                    text("续航",gt.centerX,gt.rangeLabelY,gt.rangeLabelSize,gt.centerWidth,p.muted)
-                    text(SurfaceMetric.RANGE.value(v),gt.centerX,gt.rangeY,gt.rangeSize,gt.centerWidth,rangeColor,true)
+                    val gt=GtRc2Dials.wide(x,w,artT,safeTop.toFloat(),mainB,g)
+                    gtDial(gt.left,gt.cy,gt.r,true,true)
+                    gtDial(gt.right,gt.cy,gt.pr,false,true)
+                    val by=maxOf(safeTop+gt.r*.22f,gt.cy-gt.r*.41f)
+                    gtEnergy(gt.left,by,gt.r,true,gt.r*1.25f)
+                    gtEnergy(gt.right,by,gt.r,false,gt.pr*1.22f)
                 }
                 SurfaceView.CYBER->{
                     val l=x+w*.025f;val rr=x+w*.975f
@@ -572,18 +645,12 @@ class SurfaceDashboardRenderer{
             val left=x+g;val right=x+w-g
             when(o.theme){
                 SurfaceView.GT->{
-                    val speedRadius=min(w*.222f,mh*.51f)
-                    val powerRadius=min(w*.187f,mh*.43f)
-                    val originalY=min(mainB-speedRadius*.58f,artT+mh*.55f)
-                    val centerY=originalY-min(mh*.06f,(originalY-speedRadius*1.10f-artT).coerceAtLeast(0f))
-                    gtCompactDial(x+w*.263f,centerY,speedRadius,true)
-                    gtCompactDial(x+w*.758f,centerY,powerRadius,false)
-                    val trimY=mainB-g*.38f
-                    val trim=android.graphics.Path().apply{
-                        moveTo(x+w*.06f,trimY-g*.65f);lineTo(x+w*.16f,trimY)
-                        lineTo(x+w*.84f,trimY);lineTo(x+w*.94f,trimY-g*.65f)
-                    }
-                    trace(trim,purple,1.2f,false)
+                    val gt=GtRc2Dials.compact(x,w,artT,mainB)
+                    gtDial(gt.left,gt.cy,gt.r,true,false)
+                    gtDial(gt.right,gt.cy,gt.pr,false,false)
+                    val socTop=footerT-maxOf(28f,h*.12f)
+                    val chartTop=gt.cy+gt.r*.59f
+                    if(socTop-chartTop>=14f)gtMiniChart(left,chartTop,right,socTop-g*.45f)
                 }
                 SurfaceView.CYBER->{
                     cut(left,artT,right,mainB,purple)
@@ -612,6 +679,13 @@ class SurfaceDashboardRenderer{
                     chart(x+w*.335f,artT+contentH*.15f,x+w*.665f,mainB-contentH*.10f,false)
                 }
             }
+            if(o.theme==SurfaceView.GT){
+                val socTop=footerT-maxOf(28f,h*.12f)
+                val baseline=(socTop+footerT)/2+min(h*.027f,w*.026f)
+                val factor=min(w*.37f,h*.35f)
+                gtEnergy(x+w*.25f,baseline,factor,true,w*.45f)
+                gtEnergy(x+w*.75f,baseline,factor,false,w*.45f)
+            }else{
             val bandH=footerT-mainB;val mid=mainB+bandH*.5f
             val iconW=w*.13f;val iconH=min(bandH*.40f,w*.075f)
             battery(x+w*.075f,mid-iconH/2,x+w*.075f+iconW,mid+iconH/2,o.theme==SurfaceView.CYBER)
@@ -619,9 +693,10 @@ class SurfaceDashboardRenderer{
             line(x+w*.52f,mainB+bandH*.20f,x+w*.52f,footerT-bandH*.20f,track)
             text(SurfaceMetric.RANGE.value(v),x+w*.76f,mid+bandH*.13f,min(bandH*.40f,w*.115f),w*.42f,rangeColor,true)
             if(curve)line(x+g,mainB,x+w-g,mainB,track)
+            }
         }
         line(x+g,footerT,x+w-g,footerT,track)
-        val fields=if(curve){if(wide)o.curveWideFields else o.curveCompactFields}else if(wide)o.styledWideFields else o.styledCompactFields
+        val fields=if(curve){if(wide)o.curveWideFields else o.curveCompactFields}else if(wide){if(o.theme==SurfaceView.GT)SurfaceOptions.gtWideFields(o.styledWideFields)else o.styledWideFields}else o.styledCompactFields
         val group=if(curve){if(wide)SurfaceFieldGroup.CURVE_WIDE else SurfaceFieldGroup.CURVE_COMPACT}else if(wide)SurfaceFieldGroup.STYLED_WIDE else SurfaceFieldGroup.STYLED_COMPACT
         val col=w/fields.size.coerceAtLeast(1)
         fields.forEachIndexed{i,m->
@@ -633,7 +708,7 @@ class SurfaceDashboardRenderer{
             fieldIcon(m,l+col*.10f,footerT+footerH*.70f,min(col*.14f,footerH*.23f),if(m==SurfaceMetric.CURRENT||m==SurfaceMetric.VOLTAGE)cyan else p.muted)
             text(m.value(v),cx+col*.065f,footerT+footerH*.79f,labelSize,col*.77f,metricColor(m,v,o,p),true)
         }
-        if(state.isNotEmpty())text(state,x+w/2,bottom-g*.35f,min(alertH*.73f,w*.038f),w*.96f,if(v.state=="protection")red else if(v.state=="warning")amber else p.muted,true)
+        if(state.isNotEmpty())text(state,x+w/2,bottom-g*.35f,min(alertH*.73f,w*.038f),w*.96f,if(v.state=="protection")red else if(v.state=="warning"||gtLamps[GtLamp.SPEED]==MetricTone.ORANGE)amber else p.muted,true)
     }
 
     private fun drawDetail(c:Canvas,r:ProbeRect,page:SurfacePage,v:WebDashboardSnapshot,p:Palette,

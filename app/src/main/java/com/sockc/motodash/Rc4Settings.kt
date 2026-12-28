@@ -203,7 +203,7 @@ import java.util.Locale
         }
         var scene by remember{mutableIntStateOf(0)}
         Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(3.dp)){
-            listOf("正常","高负载","低电量","回充","无数据","预估").forEachIndexed{i,name->FilterChip(selected=scene==i,onClick={scene=i},label={Text(name,fontSize=11.sp)})}
+            (listOf("正常","高负载","低电量","回收","无数据","预估")+if(options.theme==SurfaceView.GT)listOf("无车速","充电","保护")else emptyList()).forEachIndexed{i,name->FilterChip(selected=scene==i,onClick={scene=i},label={Text(name,fontSize=11.sp)})}
         }
         val rendered=remember(wide,options,day,wallpaper,scene,geometry){SurfaceThemePreview.render(wide,options,day,wallpaper,scene,geometry)}
         SurfacePreviewImage(rendered,Modifier.fillMaxWidth(),if(wide)180.dp else 210.dp){edit=it}
@@ -242,11 +242,17 @@ import java.util.Locale
                 }
             }
         }
+        if(options.theme==SurfaceView.GT){
+            Text("GT 运动仪表 · 仅显示",fontWeight=FontWeight.Bold,fontSize=13.sp)
+            SurfaceChoice("能量回收量程",options.gtRegenLimit,(1..10).toList(),{n->"-$n kW"},Modifier.fillMaxWidth()){update(options.copy(gtRegenLimit=it))}
+            SurfaceChoice("外圈配色",options.gtAccentMode,(0..9).toList(),{n->when(n){0->"关闭动态 · 原色";1->"8色随机 · 5秒";else->GtDecorColors.names[n-2]}},Modifier.fillMaxWidth()){update(options.copy(gtAccentMode=it))}
+            SurfaceChoice("车速提醒（非道路限速）",options.gtSpeedAlert,listOf(0)+(20..200 step 10).toList(),{n->if(n==0)"关闭" else "$n km/h"},Modifier.fillMaxWidth()){update(options.copy(gtSpeedAlert=it))}
+        }
         GaugeColorEditor(options,::update)
         TextButton(onClick={update(when{
             curve&&wide->options.copy(curveWideFields=SurfaceOptions.curveWideDefault)
             curve->options.copy(curveCompactFields=SurfaceOptions.curveCompactDefault,curveTopFields=SurfaceOptions.curveTopDefault)
-            styled&&wide->options.copy(styledWideFields=SurfaceOptions.styledDefault)
+            styled&&wide->options.copy(styledWideFields=if(options.theme==SurfaceView.GT)SurfaceOptions.gtWideDefault else SurfaceOptions.styledDefault)
             styled->options.copy(styledCompactFields=SurfaceOptions.styledCompactDefault,topMetrics=SurfaceOptions.topDefault)
             wide->options.copy(widePrimary=SurfaceOptions.compactDefault,wide=SurfaceOptions.wideDefault)
             else->options.copy(compact=SurfaceOptions.compactDefault,topMetrics=SurfaceOptions.topDefault,bottomMetric=SurfaceMetric.REMAIN)

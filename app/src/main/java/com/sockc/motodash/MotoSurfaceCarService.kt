@@ -314,7 +314,7 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
                     }
                     val dash=BatteryEngineStore.load(carContext,pack)
                     telemetry.update(WebDashboardSnapshot.sample(d,now,rows,RidePreferences.read(carContext,pack),allowEstimate=true,profile=model,offline=offlineSnapshot.takeIf{!live},pack=pack,selected=selected).copy(
-                        dashRemaining=dash?.remaining.takeIf{live},dashSoc=dash?.soc.takeIf{live},dashConfidence=dash?.confidence?.label.takeIf{live},historyViews=historyViews),now)
+                        dashRemaining=dash?.remaining.takeIf{live},dashSoc=dash?.soc.takeIf{live},dashConfidence=dash?.confidence?.label.takeIf{live},historyViews=historyViews,gtVehicleConnected=VehicleProbeService.state.value.connected),now)
                     options=SurfaceOptions.read(carContext)
                     val prefs=carContext.getSharedPreferences("motodash",Context.MODE_PRIVATE)
                     themeMode=prefs.getString("aa_surface_theme","auto")?:"auto"
@@ -327,7 +327,7 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
                     wallpaperRevision=revision;wallpaperDay=day
                 }
                 telemetry.frame(now)?.let{
-                    animating=it.animating
+                    animating=it.animating||(options.theme==SurfaceView.GT&&options.gtAccentMode==1&&now%5000L<1000L)
                     touchArea=safe
                     pageEnabled=pages.available(layout.wide)
                     // Native tabs retain the selected full-screen page while compact
