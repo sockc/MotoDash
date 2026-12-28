@@ -76,10 +76,10 @@ internal data class HomeData(
     val battery:Battery?=null,val snapshot:OfflineBattery?=null,val display:BatteryDisplay?=null,val range:Double?=null,
     val speed:Double?=null,val speedEstimated:Boolean=false,val prefs:RidePreferences=RidePreferences(),
     val trip:SessionRecord?=null,val liveCharge:SessionRecord?=null,val history:SessionHistory=SessionHistory(),
-    val rows:List<SessionRecord> = emptyList(),val bills:Map<String,ChargeBill> = emptyMap(),val links:Map<String,ChargeLink> = emptyMap()
+    val rows:List<SessionRecord> = emptyList(),val bills:Map<String,ChargeBill> = emptyMap(),val links:Map<String,ChargeLink> = emptyMap(),val unread:Int=0
 )
 @Composable internal fun HomeOverview(data:HomeData,onDevices:()->Unit,onBattery:()->Unit,onEnergy:()->Unit,onCharge:()->Unit,onRide:()->Unit,
-    onAlarms:()->Unit,onInstrument:()->Unit,onOverlay:()->Unit){
+    onAlarms:()->Unit,onInstrument:()->Unit,onOverlay:()->Unit,onNotices:()->Unit=onAlarms){
     val c=LocalContext.current
     val custom by AlarmHistory.state.collectAsState()
     val archive by BmsArchiveStore.state.collectAsState()
@@ -107,16 +107,18 @@ internal data class HomeData(
     val pack=data.pack
     if(pack!=null)selected?.let{EventInspectorDialog(pack,it){selected=null}}
     HomeOverviewContent(data,historical,raw!=null&&custom.loaded,
-        error||custom.error!=null||archive.error!=null,onDevices,onBattery,onEnergy,onCharge,onRide,onAlarms,onInstrument,onOverlay,{selected=it})
+        error||custom.error!=null||archive.error!=null,onDevices,onBattery,onEnergy,onCharge,onRide,onAlarms,onInstrument,onOverlay,{selected=it},onNotices)
 }
-@Composable private fun HomeBell(onClick:()->Unit){
+@Composable private fun HomeBell(onClick:()->Unit,unread:Int){
     val color=MaterialTheme.colorScheme.onSurface
-    IconButton(onClick=onClick,modifier=Modifier.testTag("home-notice-center").semantics{contentDescription="异常记录"}){
+    IconButton(onClick=onClick,modifier=Modifier.testTag("home-notice-center").semantics{contentDescription="通知中心"}){
+        BadgedBox(badge={if(unread>0)Badge{Text(if(unread>99)"99+" else unread.toString())}}){
         Canvas(Modifier.size(24.dp)){
             val u=size.width/24f
             val p=Path().apply{moveTo(4*u,17*u);lineTo(6*u,14*u);lineTo(6*u,9*u);cubicTo(6*u,5*u,8*u,3*u,12*u,3*u);cubicTo(16*u,3*u,18*u,5*u,18*u,9*u);lineTo(18*u,14*u);lineTo(20*u,17*u);close()}
             drawPath(p,color,style=Stroke(1.7f*u,cap=StrokeCap.Round))
             drawArc(color,0f,180f,false,Offset(9*u,16*u),Size(6*u,5*u),style=Stroke(1.7f*u,cap=StrokeCap.Round))
+        }
         }
     }
 }
@@ -153,7 +155,7 @@ internal data class HomeData(
     }
 }
 @Composable internal fun HomeOverviewContent(data:HomeData,historical:List<HomeNotice>,historyReady:Boolean,historyError:Boolean,
-    onDevices:()->Unit,onBattery:()->Unit,onEnergy:()->Unit,onCharge:()->Unit,onRide:()->Unit,onAlarms:()->Unit,onInstrument:()->Unit,onOverlay:()->Unit,onEvent:(EventFocus)->Unit){
+    onDevices:()->Unit,onBattery:()->Unit,onEnergy:()->Unit,onCharge:()->Unit,onRide:()->Unit,onAlarms:()->Unit,onInstrument:()->Unit,onOverlay:()->Unit,onEvent:(EventFocus)->Unit,onNotices:()->Unit=onAlarms){
     val b=data.battery
     val live=b!=null
     val snapshot=data.snapshot?.takeIf{!live}
@@ -170,7 +172,7 @@ internal data class HomeData(
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)){
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             Text("首页",fontSize=20.sp,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
-            HomeBell(onAlarms)
+            HomeBell(onNotices,data.unread)
         }
         Row(Modifier.fillMaxWidth().clickable{onDevices()}.testTag("home-device-status").heightIn(min=38.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)){
             Column(Modifier.weight(1f)){

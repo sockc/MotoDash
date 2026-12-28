@@ -37,12 +37,13 @@ object BmsArchiveStore{
     }
     fun <T> backupAccess(context:Context,block:(SQLiteDatabase)->T):T = worker.submit(java.util.concurrent.Callable{block(db(context.applicationContext).writableDatabase)}).get()
     fun refreshAfterRestore(){state.value=state.value.copy(revision=state.value.revision+1)}
-    fun saveTelemetry(context:Context,pack:String,points:List<BatteryLogPoint>){
+    fun saveTelemetry(context:Context,pack:String,points:List<BatteryLogPoint>,deliverNotices:Boolean=false){
         if(points.isEmpty())return
         val app=context.applicationContext
         worker.execute{
             runCatching{
                 val d=db(app).writableDatabase
+                var extraNotice:BatteryLogPoint?=null
                 d.beginTransaction()
                 try{
                     val first=points.firstOrNull{it.event=="连接/恢复"}
@@ -55,6 +56,7 @@ object BmsArchiveStore{
                             }else null
                         }
                     }
+                    extraNotice=gap
                     (points+listOfNotNull(gap)).forEach{p->d.insertWithOnConflict("telemetry",null,ContentValues().apply{
                         put("pack",pack);put("at",p.at);put("voltage",p.voltage);put("current",p.current);put("power",p.power);put("soc",p.soc)
                         put("remaining",p.remaining);put("delta",p.delta);put("temp",p.temp);put("mos",p.mos);put("cells",p.cells);put("event",p.event);put("speed",p.speed);put("source",p.source);put("cum_in",p.cumIn);put("cum_out",p.cumOut);put("ah_change",p.ahChange);put("integrated_ah",p.integratedAh)
@@ -65,6 +67,7 @@ object BmsArchiveStore{
                     }
                     d.setTransactionSuccessful()
                 }finally{d.endTransaction()}
+                if(deliverNotices)runCatching{NoticeCenter.raw(app,pack,points+listOfNotNull(extraNotice))}
             }.onFailure{state.value=state.value.copy(error="电池采样日志写入失败")}
         }
     }

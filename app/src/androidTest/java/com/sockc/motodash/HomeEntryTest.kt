@@ -13,6 +13,8 @@ class HomeEntryTest{
         compose.onNodeWithTag("home-notice-center").assertDoesNotExist()
         compose.onNodeWithText("‹ 首页").performClick()
         compose.onNodeWithTag("home-notice-center").performScrollTo().performClick()
+        compose.onNodeWithText("通知中心").assertIsDisplayed()
+        compose.onNodeWithText("查看原始报警历史").performClick()
         compose.onNodeWithTag("battery-log-1").assertIsSelected()
     }
 }

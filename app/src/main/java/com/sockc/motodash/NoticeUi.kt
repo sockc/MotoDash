@@ -1,0 +1,140 @@
+package com.sockc.motodash
+
+import android.Manifest
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+@Composable internal fun NoticeInbox(state:NoticeState,livePack:String?,close:()->Unit,open:(NoticeEntry)->Unit,markAll:()->Unit,history:()->Unit,settings:()->Unit){
+    var category by rememberSaveable{mutableStateOf<String?>(null)}
+    var unreadOnly by rememberSaveable{mutableStateOf(false)}
+    val rows=remember(state.rows,category,unreadOnly){state.rows.filter{(!unreadOnly||!it.read)&&(category==null||it.kind.category.name==category)}}
+    BackHandler(onBack=close)
+    Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background){
+        Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal=10.dp,vertical=6.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                TextButton(onClick=close,contentPadding=PaddingValues(horizontal=3.dp)){Text("‹ 返回")}
+                Text("通知中心",fontSize=20.sp,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
+                TextButton(onClick=settings){Text("设置")}
+            }
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                FilterChip(unreadOnly,{unreadOnly=!unreadOnly},label={Text("未读 ${state.unread}")})
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick=markAll,enabled=state.unread>0){Text("全部已读")}
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                FilterChip(category==null,{category=null},label={Text("全部")})
+                NoticeCategory.entries.forEach{k->FilterChip(category==k.name,{category=k.name},label={Text(k.label)})}
+            }
+            Text("仅保存本机提醒记录；历史原始日志独立保留。已读不等于异常恢复。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedButton(onClick=history,modifier=Modifier.fillMaxWidth()){Text("查看原始报警历史")}
+            state.error?.let{Text(it,color=MaterialTheme.colorScheme.error,fontSize=12.sp)}
+            if(!state.loaded)Text("正在读取…",fontSize=12.sp)
+            else if(rows.isEmpty())Text(if(unreadOnly)"暂无未读通知" else "暂无此类通知",fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                items(rows,key={it.id}){n->
+                    val tone=when{
+                        n.recovery||n.resolvedAt!=null->MetricTone.MUTED
+                        n.kind==NoticeKind.PROTECT->MetricTone.RED
+                        n.kind.category==NoticeCategory.BATTERY||n.kind==NoticeKind.DEVICE_LINK->MetricTone.ORANGE
+                        n.kind.category==NoticeCategory.DATA->MetricTone.BLUE
+                        else->MetricTone.NORMAL
+                    }
+                    Card(Modifier.fillMaxWidth().testTag("notice-"+n.id).clickable{open(n)}){
+                        Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                                if(!n.read)Box(Modifier.size(7.dp).background(MaterialTheme.colorScheme.primary,CircleShape))
+                                Text(n.title,Modifier.weight(1f),fontSize=14.sp,fontWeight=FontWeight.SemiBold,color=metricToneColor(tone))
+                                Text(n.kind.category.label,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text(n.detail,fontSize=12.sp)
+                            Text(homeTime(n.at)+" · 电池 "+n.pack.takeLast(8)+(if(n.count>1)" · ${n.count} 次观察" else ""),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            when{
+                                n.resolvedAt!=null->Text("已观察恢复 · "+homeTime(n.resolvedAt),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                n.open->Text(if(livePack==n.pack)"最近观测尚未恢复" else "最近观测异常 · 当前状态未知",fontSize=11.sp,color=metricToneColor(tone))
+                                n.recovery->Text("恢复观察",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if(n.count>1)Text("最近一次 "+homeTime(n.lastAt)+" · 点开首条事件，其他原始事件在报警历史",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+@Composable private fun NoticeNumber(label:String,value:Int,min:Int,max:Int,unit:String,onSave:(Int)->Unit){
+    var draft by rememberSaveable(label,value){mutableStateOf(value.toString())}
+    val n=draft.toIntOrNull()
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
+        Column(Modifier.weight(1f)){Text(label,fontSize=13.sp);Text("$min–$max $unit",fontSize=10.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)}
+        OutlinedTextField(draft,{if(it.length<=4&&it.all{v->v.isDigit()})draft=it},modifier=Modifier.width(82.dp),singleLine=true,
+            keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number),textStyle=MaterialTheme.typography.bodyMedium)
+        TextButton(onClick={n?.let(onSave)},enabled=n!=null&&n in min..max&&n!=value){Text("保存",fontSize=12.sp)}
+    }
+}
+@Composable internal fun NoticeSettingsPanel(){
+    val c=LocalContext.current
+    val pref=remember(c){NoticePrefs.prefs(c)}
+    var revision by remember{mutableIntStateOf(0)}
+    fun bool(key:String,v:Boolean){pref.edit().putBoolean(key,v).apply();revision++}
+    fun number(key:String,v:Int){if(NoticePrefs.allowedInt(key,v)){pref.edit().putInt(key,v).apply();revision++}}
+    val launcher=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){revision++}
+    val master=remember(revision){NoticePrefs.master(c)}
+    val allowed=remember(revision){NoticePublisher.permitted(c)}
+    Text("系统通知",fontWeight=FontWeight.Bold,fontSize=15.sp)
+    DeviceSwitch("弹出系统通知",master,{bool(NoticePrefs.MASTER,it)},if(allowed)"系统通知权限已开启" else "系统通知权限未开启")
+    if(!allowed&&Build.VERSION.SDK_INT>=33)OutlinedButton(onClick={launcher.launch(Manifest.permission.POST_NOTIFICATIONS)},modifier=Modifier.fillMaxWidth()){Text("申请通知权限")}
+    OutlinedButton(onClick={
+        runCatching{c.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE,c.packageName))}
+    },modifier=Modifier.fillMaxWidth()){Text("Android 通知频道设置")}
+    Text("系统横幅、声音由 Android 及频道设置控制。关闭弹窗仍记录通知；不会修改保护板阈值或保护功能。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    NoticeCategory.entries.forEach{category->
+        Card(Modifier.fillMaxWidth()){
+            Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
+                val kinds=NoticeKind.entries.filter{it.category==category}
+                val opened=remember(revision,category){kinds.count{NoticePrefs.system(c,it)}}
+                DeviceDisclosure(category.label+"提醒","系统通知 $opened/${kinds.size}"){
+                    kinds.forEach{k->key(k){
+                        val enabled=remember(revision,k){NoticePrefs.system(c,k)}
+                        DeviceSwitch(k.label,enabled,{bool(NoticePrefs.enabledKey(k),it)})
+                        DeviceDisclosure(k.label+" · 规则"){
+                            val cool=remember(revision,k){NoticePrefs.cooldown(c,k)}
+                            NoticeNumber("同类弹窗冷却",cool,0,3600,"秒"){number(NoticePrefs.coolKey(k),it)}
+                            if(k.canRecover)DeviceSwitch("恢复时也通知",remember(revision,k){NoticePrefs.recovery(c,k)},{bool(NoticePrefs.recoverKey(k),it)})
+                            if(k in NoticePrefs.durationKinds)NoticeNumber("连续确认时间",remember(revision,k){NoticePrefs.duration(c,k)},1,120,"秒"){number(NoticePrefs.durationKey(k),it)}
+                        }
+                    }}
+                }
+            }
+        }
+    }
+    Text("自定义提醒",fontWeight=FontWeight.Bold,fontSize=15.sp)
+    DeviceSwitch("充入达到目标电量",remember(revision){NoticePrefs.targetEnabled(c)},{bool(NoticePrefs.TARGET_ENABLED,it)},"按 BMS 报告电量和已有充入会话判断")
+    NoticeNumber("目标电量",remember(revision){NoticePrefs.target(c)},1,100,"%"){number(NoticePrefs.TARGET,it)}
+    DeviceSwitch("低续航估算提醒",remember(revision){NoticePrefs.rangeEnabled(c)},{bool(NoticePrefs.RANGE_ENABLED,it)},"沿用首页续航估算，缺少数据不提醒")
+    NoticeNumber("剩余续航低于",remember(revision){NoticePrefs.range(c)},1,300,"km"){number(NoticePrefs.RANGE,it)}
+    Text("压差、温度、低电量数值使用下方当前电池的已有自定义阈值。连续异常不反复弹窗；断连不推断恢复。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+}

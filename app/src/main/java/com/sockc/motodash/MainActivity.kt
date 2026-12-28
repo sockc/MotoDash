@@ -200,6 +200,9 @@ class MainActivity:ComponentActivity(){
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         SessionStore.load(this)
+        NoticeCenter.load(this)
+        NoticePublisher.prepare(this)
+        NoticeRouter.accept(intent)
         val initial=loadSettings()
         saveSettings(initial)
         val savedAddress=prefs.getString("address",null)
@@ -226,6 +229,7 @@ class MainActivity:ComponentActivity(){
             }
         }
     }
+    override fun onNewIntent(intent:Intent){super.onNewIntent(intent);NoticeRouter.accept(intent)}
     override fun onStart(){super.onStart();MonitorService.phoneVisible.value=true;AutoWake.request(this,WakeSource.PHONE,intent.getBooleanExtra("wake_retry",false));intent.removeExtra("wake_retry")}
     override fun onStop(){MonitorService.phoneVisible.value=false;super.onStop()}
 }
@@ -555,7 +559,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
 }
 @Composable private fun SettingsPanel(s:DashboardSettings,update:(DashboardSettings)->Unit,prefs:RidePreferences,updatePrefs:(RidePreferences)->Unit,pack:String?,stopped:Boolean,demo:()->Unit,openRelease:()->Unit,page:String,navigate:(String)->Unit,phoneTheme:String,updateTheme:(String)->Unit,canReset:Boolean,onReset:()->Unit){
     val groups=listOf("常规" to listOf("外观与屏幕","手机仪表","Android Auto"),
-        "监控" to listOf("定位与行程记录"),
+        "监控" to listOf("定位与行程记录","通知与提醒"),
         "系统" to listOf("数据管理与备份","高级显示与演示","关于与更新"))
     if(page.isEmpty()){
         groups.forEach{(label,items)->
@@ -597,6 +601,10 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
             Rc4SurfaceSettings()
         }
         "数据管理与备份"->RideSettings(prefs,updatePrefs,pack,stopped,demo,"backup")
+        "通知与提醒"->{
+            NoticeSettingsPanel()
+            DetailDisclosure("电池提醒阈值 · 当前电池"){RideSettings(prefs,updatePrefs,pack,stopped,demo,"alerts")}
+        }
         "定位与行程记录"->{
             Rc4RideSettings()
             DetailDisclosure("仪表统计维护"){
@@ -863,7 +871,6 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     val selectedBattery=remember(engineStates,engineMode,b,cachedBattery,pack,rawAt){BatteryEngineStore.display(context,pack,b?:cachedBattery?.battery,rawAt,b!=null)}
     val m=Metrics(b,speed,d,consumption,prefs,trip=trip,speedEstimated=speedEstimated,batteryDisplay=selectedBattery)
     var full by rememberSaveable{mutableStateOf(false)}
-    if(full){RideFullscreen(m){full=false};return}
     val conf=LocalConfiguration.current
     val wide=conf.screenWidthDp>conf.screenHeightDp&&conf.screenWidthDp>=480
     val labels=listOf("首页","电池","统计","设备","设置")
@@ -886,18 +893,48 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     }
     var settingsPage by rememberSaveable{mutableStateOf("")}
     var settingsFromDevice by rememberSaveable{mutableStateOf(false)}
+    var settingsFromNotice by rememberSaveable{mutableStateOf(false)}
+    var noticeOpen by rememberSaveable{mutableStateOf(false)}
+    var noticeDetail by remember{mutableStateOf<NoticeEntry?>(null)}
+    val noticeState by NoticeCenter.state.collectAsState()
+    val noticeRequest by NoticeRouter.requested.collectAsState()
+    fun openNotice(n:NoticeEntry){NoticeCenter.read(context,n.id);noticeDetail=n}
+    LaunchedEffect(noticeRequest){
+        val id=noticeRequest
+        if(id!=null){
+            NoticeCenter.load(context);full=false;instrument=false;tab=0;noticeOpen=true
+            NoticeCenter.state.value.rows.firstOrNull{it.id==id}?.let{openNotice(it)}
+            NoticeRouter.requested.value=null
+        }
+    }
     fun closeSettings(){
         settingsPage=""
         if(settingsFromDevice){settingsFromDevice=false;tab=3}
+        else if(settingsFromNotice){settingsFromNotice=false;tab=0;noticeOpen=true}
     }
     BackHandler(tab==4&&settingsPage.isNotEmpty()){closeSettings()}
     val scroll=rememberScrollState()
     LaunchedEffect(tab,settingsPage,instrument){scroll.scrollTo(0)}
+    if(noticeOpen){
+        NoticeInbox(noticeState,pack.takeIf{b!=null},{noticeOpen=false;noticeDetail=null},{openNotice(it)},
+            {NoticeCenter.allRead(context)},{noticeOpen=false;noticeDetail=null;batteryTab=4;logTab=1;tab=1},
+            {noticeOpen=false;noticeDetail=null;settingsFromNotice=true;settingsPage="通知与提醒";tab=4})
+        noticeDetail?.let{n->
+            val focus=n.focus
+            if(focus!=null)EventInspectorDialog(n.pack,focus){noticeDetail=null}
+            else if(n.sessionId!=null)NoticeSessionDialog(n,combined,bills,links){noticeDetail=null}
+            else AlertDialog(onDismissRequest={noticeDetail=null},title={Text(n.title)},text={Text(n.detail+"\n"+homeTime(n.at))},
+                confirmButton={TextButton(onClick={noticeDetail=null}){Text("关闭")}},
+                dismissButton={if(n.kind.category==NoticeCategory.DEVICE)TextButton(onClick={noticeDetail=null;noticeOpen=false;tab=3}){Text("设备页")}})
+        }
+        return
+    }
+    if(full){RideFullscreen(m){full=false};return}
     Scaffold(containerColor=bg,bottomBar={if(!wide)NavigationBar(containerColor=panel){
-        labels.forEachIndexed{i,label->NavigationBarItem(selected=tab==i,onClick={if(i==0){instrument=false};if(i!=tab){settingsFromDevice=false;tab=i}},icon={NavGlyph(i,tab==i)},label={Text(label,fontSize=11.sp)})}
+        labels.forEachIndexed{i,label->NavigationBarItem(selected=tab==i,onClick={if(i==0){instrument=false};if(i!=tab){settingsFromDevice=false;settingsFromNotice=false;tab=i}},icon={NavGlyph(i,tab==i)},label={Text(label,fontSize=11.sp)})}
     }}){inset->
         Row(Modifier.fillMaxSize().padding(inset)){
-            if(wide)NavigationRail(containerColor=panel){labels.forEachIndexed{i,label->NavigationRailItem(selected=tab==i,onClick={if(i==0){instrument=false};if(i!=tab){settingsFromDevice=false;tab=i}},icon={NavGlyph(i,tab==i)},label={Text(label,fontSize=10.sp)})}}
+            if(wide)NavigationRail(containerColor=panel){labels.forEachIndexed{i,label->NavigationRailItem(selected=tab==i,onClick={if(i==0){instrument=false};if(i!=tab){settingsFromDevice=false;settingsFromNotice=false;tab=i}},icon={NavGlyph(i,tab==i)},label={Text(label,fontSize=10.sp)})}}
             if(tab==1){
                 Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal=10.dp,vertical=6.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
@@ -958,10 +995,10 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                         ChargingPanel(b,speed,session=liveCharge,onOpen={batteryTab=1;tab=1},selected=selectedBattery)
                     }else{
                         val all=remember(combined,trip){(listOfNotNull(trip)+combined).distinctBy{it.id}}
-                        HomeOverview(HomeData(d,vehicle,vehicleName,pack,b,cachedBattery,selectedBattery,m.range,speed,speedEstimated,prefs,trip,liveCharge,sessions,all,bills,links),
+                        HomeOverview(HomeData(d,vehicle,vehicleName,pack,b,cachedBattery,selectedBattery,m.range,speed,speedEstimated,prefs,trip,liveCharge,sessions,all,bills,links,noticeState.unread),
                             onDevices={tab=3},onBattery={batteryTab=0;tab=1},onEnergy={batteryTab=2;tab=1},
                             onCharge={batteryTab=1;tab=1},onRide={historyTab=true;tab=2},
-                            onAlarms={batteryTab=4;logTab=1;tab=1},onInstrument={instrument=true},onOverlay=onOverlay)
+                            onAlarms={batteryTab=4;logTab=1;tab=1},onInstrument={instrument=true},onOverlay=onOverlay,onNotices={noticeOpen=true})
                     }
                     2->{
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
@@ -1190,6 +1227,36 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         TextButton(onClick={page=currentPage+1},enabled=currentPage+1<pages){Text("下一页")}
     }
     if(chargeOnly)UiHelp("同电池断连后有连续计数证据才推定合并，最长6小时；支持手动合并和拆分。原始分段及曲线不删除。缺失时长、计数增量与实测独立；未确认来源不计为外部充电次数。","数据说明")
+}
+@Composable private fun NoticeSessionDialog(n:NoticeEntry,activeRows:List<SessionRecord>,bills:Map<String,ChargeBill>,links:Map<String,ChargeLink>,close:()->Unit){
+    val c=LocalContext.current
+    var fullRows by remember(n.id){mutableStateOf<List<SessionRecord>?>(null)}
+    var failed by remember(n.id){mutableStateOf(false)}
+    LaunchedEffect(n.id){
+        val result=withContext(Dispatchers.IO){runCatching{SessionStore.all(c)}}
+        fullRows=result.getOrNull();failed=result.isFailure
+    }
+    val raw=remember(fullRows,activeRows,n.pack){(activeRows+fullRows.orEmpty()).distinctBy{it.id}.filter{it.pack==n.pack}}
+    val record=remember(raw,bills,links,n.sessionId){ChargeContinuity.group(raw,links,bills.keys).firstOrNull{r->n.sessionId?.let{it in ChargeContinuity.rawIds(r)}==true}}
+    androidx.compose.ui.window.Dialog(onDismissRequest=close,properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false)){
+        Surface(Modifier.fillMaxSize(),color=bg){
+            Column(Modifier.fillMaxSize().safeDrawingPadding().padding(10.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    TextButton(onClick=close){Text("‹ 通知中心")}
+                    Text("对应会话详情",fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
+                }
+                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                    Text(n.title,fontSize=16.sp,fontWeight=FontWeight.Bold);Text(n.detail,fontSize=12.sp);Text("事件 "+formatBatteryTime(n.at),fontSize=11.sp,color=muted)
+                    if(record==null)Text(if(failed)"会话读取失败" else if(fullRows==null)"读取原始会话…" else "对应会话已不可用；不跳转到其他记录。",color=muted)
+                    else{
+                        Text(formatBatteryTime(record.start)+" → "+formatBatteryTime(record.end),fontSize=12.sp)
+                        if(record.kind==SessionKind.CHARGE)ChargeSessionEvidence(record,raw,record.id in bills,false)
+                        SessionDetail(record,raw)
+                    }
+                }
+            }
+        }
+    }
 }
 @Composable private fun SessionDetail(record:SessionRecord,raw:List<SessionRecord>){
     val context=LocalContext.current

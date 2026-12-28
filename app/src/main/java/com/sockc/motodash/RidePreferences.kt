@@ -35,20 +35,26 @@ class ReminderEngine{
     private var active=emptySet<Reminder>()
     private var lastAt:Long?=null
     private var previousPreferences:RidePreferences?=null
-    fun step(at:Long,b:Battery?,prefs:RidePreferences):ReminderResult{
-        val p=prefs.normalized()
-        if(previousPreferences!=p||lastAt?.let{at-it !in 0..2500}==true){since.clear();active=emptySet()}
-        previousPreferences=p;lastAt=at
-        if(b==null||!p.alerts){since.clear();active=emptySet();return ReminderResult(emptySet(),emptySet())}
-        val temp=(b.temperatures+listOf(b.mos,b.balanceTemp)).maxOrNull()
-        val conditions=buildSet{
-            if(b.delta>=p.deltaMv)add(Reminder.DELTA)
-            if(temp!=null&&temp>=p.temperatureC)add(Reminder.TEMP)
-            if(b.soc<=p.lowSoc)add(Reminder.SOC)
+    private var previousDurations:Map<Reminder,Long> = emptyMap()
+    companion object{
+        fun conditions(b:Battery,p:RidePreferences):Set<Reminder>{
+            val temp=(b.temperatures+listOf(b.mos,b.balanceTemp)).maxOrNull()
+            return buildSet{
+                if(b.delta>=p.deltaMv)add(Reminder.DELTA)
+                if(temp!=null&&temp>=p.temperatureC)add(Reminder.TEMP)
+                if(b.soc<=p.lowSoc)add(Reminder.SOC)
+            }
         }
+    }
+    fun step(at:Long,b:Battery?,prefs:RidePreferences,durations:Map<Reminder,Long> = emptyMap()):ReminderResult{
+        val p=prefs.normalized()
+        if(previousPreferences!=p||previousDurations!=durations||lastAt?.let{at-it !in 0..2500}==true){since.clear();active=emptySet()}
+        previousPreferences=p;previousDurations=durations;lastAt=at
+        if(b==null||!p.alerts){since.clear();active=emptySet();return ReminderResult(emptySet(),emptySet())}
+        val conditions=conditions(b,p)
         since.keys.retainAll(conditions)
         conditions.forEach{since.putIfAbsent(it,at)}
-        val ready=conditions.filter{at-(since[it]?:at)>=5000}.toSet()
+        val ready=conditions.filter{at-(since[it]?:at)>=(durations[it]?:5000L).coerceIn(1000L,120000L)}.toSet()
         val raised=(ready-active).filter{lastRaised[it]?.let{last->at-last>=60000}!=false}.toSet()
         raised.forEach{lastRaised[it]=at}
         active=ready
