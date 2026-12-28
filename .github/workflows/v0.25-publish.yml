@@ -1,0 +1,49 @@
+name: MotoDash V0.25 verified promotion
+on:
+  push:
+    branches: [release/v0.25]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    env:
+      VERIFIED_RUN: '52248103311'
+      VERIFIED_SHA: 'ff16f3f947b96bdd21e1e183bfccc74a6233e67d'
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Require exact successful candidate
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN" --jq .head_sha)" = "$VERIFIED_SHA"
+          gh run watch "$VERIFIED_RUN" --repo "$GH_REPO" --interval 10 --exit-status
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN" --jq .conclusion)" = success
+          gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN/jobs" --jq '.jobs[] | [.name,.conclusion] | @tsv'
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN/jobs" --jq '.jobs[] | select(.name=="build") | .conclusion')" = success
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN/jobs" --jq '.jobs[] | select(.name=="navigation") | .conclusion')" = success
+      - uses: actions/download-artifact@v4
+        with:
+          name: MotoDash-v0.25-fixed-signed
+          run-id: 52248103311
+          github-token: ${{ github.token }}
+          path: dist/
+      - uses: actions/download-artifact@v4
+        with:
+          name: v0.25-real-render
+          run-id: 52248103311
+          github-token: ${{ github.token }}
+          path: theme-render/
+      - name: Verify fixed signature and publish verified APK
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum --check SHA256SUMS)
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33' dist/signature.txt
+          if gh release view v0.25 --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "Release already exists; will not overwrite."
+            exit 0
+          fi
+          test "$(find theme-render -name '*.png' | wc -l)" -eq 44
+          (cd theme-render && zip -q ../MotoDash-v0.25-render-previews.zip *.png)
+          gh release create v0.25 dist/MotoDash-v0.25.apk dist/SHA256SUMS dist/signature.txt MotoDash-v0.25-render-previews.zip theme-render/detail-RANGE-night.png theme-render/detail-TRIP-night.png theme-render/detail-BATTERY-night.png --repo "$GH_REPO" --target "$VERIFIED_SHA" --latest --title "MotoDash V0.25" --notes "V0.25 Build63：统一车机有效区域，修复续航、行程、电池全部详情视图二次安全区裁切造成的顶部56px空白；已校准640×410使用618×293，兼容其他分辨率并按宿主报告保守布局；手机共享渲染引擎，最近实车及800×480、1024×600、1280×720模拟预览；增加详情展开区实际像素断言、44张渲染预览和跨分辨率检查。保留现有主题、自定义字段、壁纸及分屏交互；数据库、统计、签名不变。实车显示及Spotify分屏回归仍需现场确认。"
