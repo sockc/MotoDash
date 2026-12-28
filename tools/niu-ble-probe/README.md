@@ -1,3 +1,13 @@
+# Smart BLE V0.7.0 (独立实验版)
+
+- 默认稳定模式：官方正常启动后等待至多300秒，至少3帧有效原车速度（含0），然后在既有本次授权范围内停止官方 App。
+- 智能省电为每次会话主动选择的实验模式：保留稳定策略，也可在启动后5秒起、5帧符合既有候选字段长度/帧头/校验和/帧尾规则且跨至少2秒时，尝试提前停止。超过15秒间隔重新计数。未知报文不计入。字段含义仍未确认；不能作为独立授权或电机功率证据。
+- 记录 stopMode、stopReason、postStopState、qualifiedOtherSinceStop 等。官方进程停止核验只是时点证据；同一连接后续至少3帧已校验遥测才显示 TELEMETRY_CONFIRMED，车速另计 validSinceVerifiedStop。停车静默保持 WAITING_SILENT，不自动启动或断开。真实断开时保留同链路计数并显示 LINK_ENDED，按原退避恢复。
+- 保留锁屏条件、主用户、Root 授权、次数预算、取消操作、限时 CPU 保活、标准 CCCD、原车只读范围。不重放授权，不解锁，不发送车辆控制指令。不合并正式版，不启用 GPS/BMS/AA。官方后台通知可能受停止影响。
+- 实车验收：停车先选稳定模式，记录锁屏启动、5分钟内有效速度和用户授权停止结果；停车后查看报告。再在停车且明确选择实验模式下验证早停，正常使用后停车核验同链路已验证速度帧持续增加。静默不能视为故障；不要求为试验刻意骑行。若未确认停止/遥测，不宣称通过。
+
+以下为历史实验说明：
+
 # MotoDash Smart BLE V0.1.0
 Independent debug test app (com.sockc.motodash.smartble). Does not replace MotoDash or V0.7 probe.
 No GPS, no Wi-Fi/network permission, no wake lock, no proprietary vehicle writes. Standard CCCD only.

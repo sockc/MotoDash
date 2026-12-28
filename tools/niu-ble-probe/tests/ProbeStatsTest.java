@@ -21,7 +21,9 @@ public final class ProbeStatsTest {
         q.receive(checked(0x5a,0xa5,0,7,2,0x43,0x33,0x3a,0x51,0,0x96),2);
         q.receive(checked(0x5a,0xa5,0,10,2,0x43,0x33,0x68,0x33,0x36,0x33,0x39,0,0x96),3);
         byte[] fail=checked(0x5a,0xa5,0,7,2,0x43,0x33,0x3a,0x52,0,0x96);fail[9]^=1;q.receive(fail,4);
-        check(q.valid==0&&q.other==4);
+        check(q.valid==0&&q.other==4&&q.qualifiedOther==3);
+        q.receive(checked(0x5a,0xa5,0,7,2,0x43,0x33,0x77,0x51,0,0x96),5);
+        check(q.qualifiedOther==3);
         check(q.fieldReport().equals("38:n=1,min=85,max=85 3a:n=1,min=81,max=81 68:n=1,min=54,max=54"));
         for(int i=1;i<=4;i++){
             SessionPlan pair=SessionPlan.at(i), control=SessionPlan.at(i+4);

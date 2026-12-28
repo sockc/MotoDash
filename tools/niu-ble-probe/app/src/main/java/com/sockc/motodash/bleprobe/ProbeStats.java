@@ -2,7 +2,7 @@ package com.sockc.motodash.bleprobe;
 
 /** Same speed field and checksum as MotoDash v0.15.6. No raw bytes retained. */
 final class ProbeStats {
-    long rx, valid, other, invalid, zero, first=-1, last=-1, firstSpeed=-1, lastSpeed=-1, largestGap;
+    long rx, valid, other, invalid, zero, qualifiedOther, first=-1, last=-1, firstSpeed=-1, lastSpeed=-1, largestGap;
     int max=-1;
     private final int[] fields={0x38,0x3a,0x68};
     private final long[] counts=new long[3];
@@ -19,7 +19,7 @@ final class ProbeStats {
             else if(i==1&&n==11)value=u(b,8);
             else if(i==2&&n==14&&u(b,8)==0x33&&u(b,10)==0x33&&u(b,11)==0x39)value=u(b,9);
             else continue;
-            counts[i]++;min[i]=Math.min(min[i],value);high[i]=Math.max(high[i],value);
+            qualifiedOther++;counts[i]++;min[i]=Math.min(min[i],value);high[i]=Math.max(high[i],value);
         }
     }
     String fieldReport(){
@@ -45,6 +45,6 @@ final class ProbeStats {
     }
     private static int u(byte[] b,int i){return b[i]&255;}
     String report(){return "rx="+rx+" valid="+valid+" other="+other+" invalid="+invalid+" zero="+zero
-        +" maxCandidate="+(max<0?"—":max)+" firstRxMs="+first+" lastRxMs="+last+" firstSpeedMs="+firstSpeed
+        +" qualifiedOther="+qualifiedOther+" maxCandidate="+(max<0?"—":max)+" firstRxMs="+first+" lastRxMs="+last+" firstSpeedMs="+firstSpeed
         +" lastSpeedMs="+lastSpeed+" largestSpeedGapMs="+largestGap;}
 }
