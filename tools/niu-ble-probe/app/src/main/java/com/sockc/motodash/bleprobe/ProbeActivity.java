@@ -44,7 +44,7 @@ public final class ProbeActivity extends Activity {
         resumeBt.setOnCheckedChangeListener((b1,checked)->prefs.edit().putBoolean("autoResume",checked).apply());
         launch=button(root,"停车：启动官方 App 初始化",v->launchOfficial());
         LinearLayout row3=new LinearLayout(this);root.addView(row3);
-        small(row3,"取消自动停止",v->{if(SmartService.active)send(SmartService.CANCEL);auto.setChecked(false);});
+        small(row3,"取消自动停止",v->{parkedUntil=-1;if(SmartService.active)send(SmartService.CANCEL);auto.setChecked(false);});
         stop=small(row3,"停止监听",v->{parkedUntil=-1;send(SmartService.STOP);});
         LinearLayout row4=new LinearLayout(this);root.addView(row4);
         small(row4,"复制报告",v->{getSystemService(android.content.ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Smart BLE",SmartService.snapshot()));});
@@ -119,7 +119,7 @@ public final class ProbeActivity extends Activity {
     private void draw(){
         boolean running=SmartService.active;
         start.setText(running&&SmartService.waiting?"恢复连接":"开始监听");
-        if(running&&SmartService.waiting){start.setEnabled(true);start.setOnClickListener(v->send(SmartService.RETRY));}
+        if(running&&SmartService.waiting){start.setEnabled(SmartService.canRetry());start.setOnClickListener(v->send(SmartService.RETRY));}
         else {start.setEnabled(!running&&!devices.isEmpty());start.setOnClickListener(v->begin(false));}
         parkedStart.setEnabled(!running&&!devices.isEmpty()&&!checking&&!SmartService.rootBusy);
         refresh.setEnabled(!running);picker.setEnabled(!running);stop.setEnabled(running);resumeBt.setEnabled(!running);
@@ -133,9 +133,9 @@ public final class ProbeActivity extends Activity {
         speed.setText(fresh?"原车候选 "+SmartService.latest+" km/h"+(SmartService.latest>25?" · 高速未验证":""):"原车速度 —（等待新帧）");
         String report=SmartService.snapshot();if(!report.contentEquals(log.getText()))log.setText(report);
         if(parkedUntil>=0){
-            if(SystemClock.elapsedRealtime()>parkedUntil||SmartService.linkHasSpeed||SmartService.waiting){parkedUntil=-1;}
+            if(SystemClock.elapsedRealtime()>parkedUntil||SmartService.sessionHadSpeed||SmartService.waiting){parkedUntil=-1;}
             else if(running&&SmartService.initSuggested&&hasWindowFocus()&&!checking&&!SmartService.rootBusy){
-                parkedUntil=-1;openOfficial(parkedAutoStop);
+                parkedUntil=-1;openOfficial(parkedAutoStop&&auto.isChecked());
             }
         }
     }
