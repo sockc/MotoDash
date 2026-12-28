@@ -18,7 +18,7 @@ header{display:flex;align-items:center;justify-content:space-between;gap:8px;fon
 <header><span class="brand">MotoDash</span><span id="status">等待实时数据</span></header>
 <section class="gauges"><div class="dial"><canvas id="speedArc" aria-hidden="true"></canvas><div class="dialText"><div class="num" id="speed">—</div><div class="unit">km/h</div><div class="sub">GPS 时速</div></div></div>
 <div class="dial power" id="powerDial"><canvas id="powerArc" aria-hidden="true"></canvas><div class="dialText"><div class="num" id="power">—</div><div class="unit">kW</div><div class="sub" id="powerMode">电池功率</div></div></div></section>
-<section class="metrics"><div class="tile battery"><div class="label">剩余电量</div><div class="value"><span id="soc">—</span><small> %</small></div><div class="bar"><i id="socbar"></i></div></div><div class="tile"><div class="label">估算续航</div><div class="value"><span id="range">—</span><small> km</small></div></div><div class="tile"><div class="label">电芯压差</div><div class="value"><span id="delta">—</span><small> mV</small></div></div></section>
+<section class="metrics"><div class="tile battery"><div class="label">剩余电量</div><div class="value"><span id="soc">—</span><small> %</small></div><div class="bar"><i id="socbar"></i></div></div><div class="tile"><div class="label">综合续航</div><div class="value"><span id="range">—</span><small> km</small></div><small>动态 <span id="dynamicRange">—</span> km</small></div><div class="tile"><div class="label">电芯压差</div><div class="value"><span id="delta">—</span><small> mV</small></div></div></section>
 <section class="details">
 <div class="tile"><div class="label">总电压</div><div class="value"><span id="voltage">—</span><small> V</small></div></div>
 <div class="tile"><div class="label">电流</div><div class="value"><span id="current">—</span><small> A</small></div></div>
@@ -62,7 +62,8 @@ function render(t){
  const cap=batt||(connected&&finite(s.capacitySnapshotAt));
  const mode=!connected?'本机连接中断':!batt?(cap?'离线快照 · '+new Date(s.capacitySnapshotAt).toLocaleString():s.state==='stopped'?'监控已停止':'等待 BMS 数据'):s.state==='protection'?'BMS 保护 · 停车核对':s.state==='warning'?'电池提醒 · 停车核对':(s.batterySource||'BMS 已连接');
  set('status',mode);$('status').className=batt?(s.state==='online'?'ok':'alert'):'';
- for(const [id,digits] of [['soc',0],['range',0],['delta',0],['voltage',2],['current',1],['remaining',1],['capacity',1],['temp',0],['mos',0],['consumption',0]]){const capacityField=['soc','range','remaining','capacity'].includes(id);const shown=(capacityField?cap:batt)?s[id]:null;set(id,capacityField&&s.capacityEstimated&&finite(shown)?'≈'+fmt(shown,digits):fmt(shown,digits));}
+ for(const [id,digits] of [['soc',0],['range',0],['delta',0],['voltage',2],['current',1],['remaining',1],['capacity',1],['temp',0],['mos',0],['consumption',0]]){const capacityField=['soc','range','remaining','capacity'].includes(id);const shown=(capacityField?cap:batt)?s[id]:null;set(id,capacityField&&(s.capacityEstimated||id==='range'&&s.rangeReference)&&finite(shown)?'≈'+fmt(shown,digits):fmt(shown,digits));}
+ set('dynamicRange',cap&&finite(s.dynamicRange)?(s.recentRangeReference||s.capacityEstimated?'≈':'')+fmt(s.dynamicRange):'—');
  set('distance',fmt(connected?s.distance:null,2));
  $('socbar').style.width=cap&&finite(s.soc)?Math.max(0,Math.min(100,s.soc))+'%':'0%';
  const cells=batt&&gps&&speed<=1&&Array.isArray(s.cells)?s.cells.filter(finite):[], key=cells.join(',');

@@ -709,7 +709,7 @@ class SurfaceDashboardRenderer{
                 val t=tTrip
                 grid(listOf(item("行程里程",unit(t?.km,2," km")),item("净耗容量",unit(t?.netAh,2," Ah")),item("平均电效",unit(t?.kmPerAh,2," km/Ah")),
                     item("放电容量",unit(t?.outAh,2," Ah")),item("骑行充入",unit(t?.returnedAh,2," Ah"),p.green),item("净耗电量",unit(t?.kwh,3," kWh")),
-                    item("平均电耗",unit(t?.whPerKm,1," Wh/km"),tone(MetricColorEngine.consumption(t?.whPerKm,v.consumption,o.dynamicColors),p)),item("平均时速",unit(t?.averageKmh,1," km/h")),item("最高时速",unit(t?.maxSpeed,0," km/h")),item("行程时长",unit(t?.elapsedSeconds?.div(60),1," min")),item("移动时长",unit(t?.movingSeconds?.div(60),1," min")),item("采样回收",unit(t?.regenWh?.div(1000),3," kWh"),p.green),item("采样回收率",unit(t?.regenRate,1,"%"),p.green)),5)
+                    item("平均电耗",unit(t?.whPerKm,1," Wh/km"),tone(MetricColorEngine.consumption(t?.whPerKm,v.consumption,o.dynamicColors),p)),item("平均时速",unit(t?.averageKmh,1," km/h")),item("最高时速",unit(t?.maxSpeed,0," km/h")),item("行程时长",unit(t?.elapsedSeconds?.div(60),1," min")),item("移动时长",unit(t?.movingSeconds?.div(60),1," min")),item("移动充入",unit(t?.regenWh?.div(1000),3," kWh"),p.green),item("移动充入比",unit(t?.regenRate,1,"%"),p.green)),5)
                 (if(t==null)"等待行程" else if(t.live)"记录中" else "最近一次已记录骑行")+(t?.samplingLabel?.let{" · "+it}?:"")
             }
             SurfaceView.TRIP_CYCLE->{val t=v.historyViews?.cycle

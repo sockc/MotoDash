@@ -20,8 +20,8 @@ object SurfacePageLayout {
 data class SurfaceTripSummary(val live:Boolean,val km:Double,val seconds:Double,val outAh:Double?,val netAh:Double?,val kmPerAh:Double?,val kwh:Double,val returnedAh:Double,val whPerKm:Double?,val averageKmh:Double?,val maxSpeed:Double,val estimated:Boolean=false,val samplingLabel:String?=null,val elapsedSeconds:Double?=null,val movingSeconds:Double?=null,val regenWh:Double?=null,val regenRate:Double?=null){
     companion object{
         fun from(r:SessionRecord,live:Boolean):SurfaceTripSummary {
-            val bins=r.evidence?.bins?.values?.filter{it.count>0&&it.inWh.isFinite()&&it.inWh>=0&&it.outWh.isFinite()&&it.outWh>=0}.orEmpty()
-            val recovered=bins.takeIf{it.isNotEmpty()}?.sumOf{it.inWh}
+            val bins=r.evidence?.bins?.filterKeys{it>=10}?.values?.filter{it.count>0&&it.inWh.isFinite()&&it.inWh>=0&&it.outWh.isFinite()&&it.outWh>=0}.orEmpty()
+            val recovered=SharedEvidence.movingReturnWh(r)
             val discharged=bins.sumOf{it.outWh}
             return SurfaceTripSummary(live,r.km,r.seconds,r.dischargeAh,r.netAh,r.kmPerAh,r.netWh/1000,r.chargeAh,r.consumption,r.averageKmh,r.maxSpeed,r.estimatedMetrics,r.samplingLabel,
                 (r.end-r.start).takeIf{it>=0}?.div(1000.0),r.movingSeconds,recovered,recovered?.takeIf{discharged>0}?.times(100)?.div(discharged))

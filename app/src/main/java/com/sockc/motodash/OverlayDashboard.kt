@@ -27,6 +27,10 @@ class OverlayDashboard(private val context:Context,private val changed:(Boolean,
     private var lp:WindowManager.LayoutParams?=null
     private var speed:TextView?=null;private var power:TextView?=null;private var soc:TextView?=null
     private var status:TextView?=null
+    private var snapshotPack:String?=null
+    private var snapshot:OfflineBattery?=null
+    private var snapshotChecked=Long.MIN_VALUE
+    private var wasLive=false
     private fun dp(n:Int)=(n*context.resources.displayMetrics.density).roundToInt()
     private fun label(s:String,size:Float,color:Int=Color.WHITE)=TextView(windowContext).apply{
         text=s;textSize=size;setTextColor(color);gravity=Gravity.CENTER;includeFontPadding=false
@@ -93,14 +97,20 @@ class OverlayDashboard(private val context:Context,private val changed:(Boolean,
         val m=RideDisplay.sample(d,now)
         speed?.text=m.speed?.let{String.format(Locale.US,"%.0f",it)}?:"—"
         power?.text=m.powerKw?.let{String.format(Locale.US,"%.1f",it)}?:"—"
-        val b=d.battery?.takeIf{d.active&&LiveHistory.fresh(now,d.batteryAt)}
-        val selected=BatteryEngineStore.display(context,d.pack,b,b?.let{System.currentTimeMillis()-(now-d.batteryAt).coerceAtLeast(0)},b!=null)
-        soc?.text=selected.roundedSoc?.takeIf{b!=null}?.let{(if(selected.estimated)"≈"else "")+"$it%"}?:"—"
+        val pack=UnifiedEnergy.pack(d)
+        val b=UnifiedEnergy.live(d,pack,now)
+        val live=b!=null
+        if(snapshotPack!=pack||wasLive!=live||snapshotChecked==Long.MIN_VALUE||!live&&now-snapshotChecked>=3000){
+            snapshotPack=pack;wasLive=live;snapshotChecked=now
+            snapshot=if(live)null else BatterySnapshotStore.read(context,pack)
+        }
+        val selected=BatteryEngineStore.display(context,pack,b?:snapshot?.battery,b?.let{System.currentTimeMillis()-(now-d.batteryAt).coerceAtLeast(0)}?:snapshot?.capturedAt,live)
+        soc?.text=selected.roundedSoc?.takeIf{live||selected.at!=null}?.let{(if(selected.estimated)"≈"else "")+"$it%"}?:"—"
         val enabled=context.getSharedPreferences("motodash",Context.MODE_PRIVATE).getBoolean("aa_dynamic_colors",true)
         speed?.setTextColor(MetricColorEngine.speedArgb(m.speed,false,enabled,false))
         power?.setTextColor(MetricColorEngine.argb(MetricColorEngine.power(m.powerKw,10.0,enabled)))
         soc?.setTextColor(MetricColorEngine.argb(MetricColorEngine.soc(selected.soc,b?.soc?.toDouble(),b==null,b?.protection?.let{it!=0L}==true,enabled)))
-        status?.text=if(b==null)"BMS 无实时数据" else if(b.protection!=0L||b.soc<=10)"BMS "+b.soc+"% · 停车核对"else selected.source
+        status?.text=if(b==null)selected.at?.let{"离线 · "+java.text.SimpleDateFormat("MM-dd HH:mm",Locale.ROOT).format(java.util.Date(it))}?:"BMS 无实时数据" else if(b.protection!=0L||b.soc<=10)"BMS "+b.soc+"% · 停车核对"else selected.source
     }
     fun hide(message:String="悬浮窗已关闭"){
         val v=root;root=null;lp=null;speed=null;power=null;soc=null;status=null

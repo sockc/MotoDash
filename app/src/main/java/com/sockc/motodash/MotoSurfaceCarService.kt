@@ -133,6 +133,7 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
     private var options=SurfaceOptions()
     private var snapshotPack:String?=null
     private var snapshotChecked=0L
+    private var snapshotWasLive=false
     private var offlineSnapshot:OfflineBattery?=null
     private var historyPack:String?=null
     private var historyChecked=Long.MIN_VALUE
@@ -295,9 +296,9 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
                 if(telemetry.needsSample(now)){
                     val d=MonitorService.data.value
                     val pack=d.pack?:d.chosen?.let(SessionStore::pack)
-                    val live=d.active&&LiveHistory.fresh(now,d.batteryAt)&&d.battery!=null
-                    if(snapshotPack!=pack||!live&&now-snapshotChecked>=3000){
-                        snapshotPack=pack;snapshotChecked=now
+                    val live=UnifiedEnergy.live(d,pack,now)!=null
+                    if(snapshotPack!=pack||snapshotWasLive!=live||!live&&now-snapshotChecked>=3000){
+                        snapshotPack=pack;snapshotChecked=now;snapshotWasLive=live
                         offlineSnapshot=if(live)null else BatterySnapshotStore.read(carContext,pack)
                     }
                     val model=RangeLearningStore.prediction(carContext,pack,System.currentTimeMillis())

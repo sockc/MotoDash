@@ -169,7 +169,7 @@ class MonitorService:Service(){
             if(b!=null&&k!=null&&warning.raised.isNotEmpty())AlarmHistory.append(this@MonitorService,warning.raised.map{AlarmEvent.from(k,System.currentTimeMillis(),it,b,alertPrefs)})
             warning.raised.forEach{notifyReminder(it)}
             val extended=LiveDetailPoint(t,wall,speed?.kmh,b?.power?.toDouble()?.div(1000),b?.voltage,b?.current,b?.soc?.toDouble(),b?.remaining,b?.delta?.toDouble(),b?.let{(it.temperatures+listOf(it.mos,it.balanceTemp)).maxOrNull()?.toDouble()},b?.mos?.toDouble())
-            data.update{v->v.copy(extendedHistory=LiveDetail.append(if(v.pack==k)v.extendedHistory else emptyList(),extended),history=LiveHistory.append(v.history,LiveHistory.sample(v,t)),session=charges?.active?:tracker.active,tripLive=tracker.liveRide,pack=k,reminders=warning.active)}
+            data.update{v->v.copy(extendedHistory=LiveDetail.append(if(v.pack==k)v.extendedHistory else emptyList(),extended),history=LiveHistory.append(v.history,LiveHistory.sample(v,t)),session=charges?.present?:tracker.active,tripLive=tracker.liveRide,pack=k,reminders=warning.active)}
             if(data.value.overlay)overlay.render(data.value,t)
             handler.postDelayed(this,1000L)
         }

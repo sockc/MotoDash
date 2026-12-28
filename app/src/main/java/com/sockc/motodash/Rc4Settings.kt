@@ -294,7 +294,7 @@ import java.util.Locale
     val model by RangeLearningStore.state.collectAsState()
     val history by SessionStore.state.collectAsState()
     val now=android.os.SystemClock.elapsedRealtime()
-    val live=d.battery?.takeIf{d.active&&LiveHistory.fresh(now,d.batteryAt)&&d.pack==pack}
+    val live=UnifiedEnergy.live(d,pack,now)
     val b=live?:offline?.battery
     val engine by BatteryEngineStore.state.collectAsState()
     val modeRevision by BatteryEngineStore.modeRevision.collectAsState()
@@ -304,7 +304,8 @@ import java.util.Locale
     fun fmt(n:Double?,digits:Int=0)=n?.let{String.format(Locale.ROOT,"%."+digits+"f",it)}?:"—"
     fun range(consumption:Double?)=display.range(consumption,prefs)
     val historical=SessionStats.recentConsumption(SessionStats.combined(history.rows,d.session),pack)
-    val overall=DynamicRange.overall(profile,historical)
+    val prediction=UnifiedEnergy.predict(display,prefs,profile,historical,System.currentTimeMillis())
+    val overall=prediction.overall
     Text("动态续航预测",fontWeight=FontWeight.Bold)
     Text(display.source+" · "+display.confidence.label,fontSize=11.sp)
     if(live==null)Text(display.at?.let{"离线估算 · 快照 "+java.text.SimpleDateFormat("MM-dd HH:mm",Locale.ROOT).format(java.util.Date(it))}?: "等待电池数据",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -318,10 +319,11 @@ import java.util.Locale
             }}
         }
     }
+    Text("近10km动态续航 "+fmt(prediction.recentKm)+" km · "+fmt(prediction.recent.consumption,1)+" Wh/km"+if(prediction.recent.reference)" · 参考" else "",fontSize=13.sp)
     Text("速度区间 · 实际净电耗",fontWeight=FontWeight.SemiBold)
     Row(Modifier.fillMaxWidth()){Text("时速区间",Modifier.weight(1.15f),fontSize=11.sp);Text("净电耗 / 样本",Modifier.weight(1.5f),fontSize=11.sp);Text("预测",Modifier.weight(1f),fontSize=11.sp)}
     for(n in 20..80 step 10){
-        val bin=profile?.bins?.get(n)
+        val bin=prediction.bands[n]
         val consumption=bin?.referenceConsumption
         Row(Modifier.fillMaxWidth().padding(vertical=4.dp),horizontalArrangement=Arrangement.SpaceBetween){
             Text("${n-5}–${n+5} km/h",modifier=Modifier.weight(1.15f),fontSize=12.sp)
