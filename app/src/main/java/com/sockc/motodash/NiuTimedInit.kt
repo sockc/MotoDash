@@ -8,7 +8,7 @@ import android.os.SystemClock
 import kotlin.math.max
 
 /**
- * Explicit 4-hour experiment only. A single serialized worker owns launch/restore/stop;
+ * Persistent, vehicle-local authorization. A single serialized worker owns launch/restore/stop;
  * its cleanup may finish on AA/link loss, but never on explicit authorization revocation.
  * The vehicle GATT remains wholly owned by VehicleProbeService.
  */
@@ -44,7 +44,7 @@ internal class NiuTimedInit(
     private var wake:PowerManager.WakeLock?=null
     private val tick=Runnable{review()}
     private fun log(s:String){event("Smart BLE · "+s);NiuAutoSession.update(s)}
-    private fun currentGrant()=NiuAutoSession.grant?.takeIf{it.policy.experimental()&&NiuAutoSession.valid(it)}
+    private fun currentGrant()=NiuAutoSession.grant?.takeIf{it.timedEnabled&&NiuAutoSession.valid(it)}
     fun attach(){
         detach()
         attached=true;manualEnded=false;lastDemand=false;lastData=-1;postAt=-1;postSpeed=0;postOther=0
@@ -74,7 +74,8 @@ internal class NiuTimedInit(
     }
     private fun review(){
         val g=currentGrant()?:return
-        if(!attached||!eligible())return
+        if(!attached)return
+        if(!eligible()){h.postDelayed(tick,1000);return}
         val t=now()
         val wanted=demand()
         if(wanted&&!lastDemand)manualEnded=false
@@ -87,7 +88,7 @@ internal class NiuTimedInit(
             // A recent valid notification suppresses a launch unless speed is missing during evidence of motion.
             if(t-lastData>=TimedInitPolicy.LOSS_MS||moving(t)){
                 val seconds=NiuAutoSettings.stopSeconds(c)
-                if(g.started+SmartPolicy.SESSION_MS-t>=seconds*1000L+40000&&
+                if(NiuAutoSession.deadline(g)-t>=seconds*1000L+40000&&
                     NiuAutoSession.rootBusy.compareAndSet(false,true)){
                     if(NiuAutoSettings.reserveTimed(c)){
                         policy.launch(t);runAttempt(g,seconds)
@@ -97,14 +98,22 @@ internal class NiuTimedInit(
         }
         if(attached&&currentGrant()!=null)h.postDelayed(tick,1000)
     }
-    private fun runAttempt(g:NiuAutoSession.Grant,seconds:Int){
+    fun requestNow(){
+        val g=currentGrant()
+        if(g==null||!attached||!eligible()||running){log("等待已授权车辆连接或当前任务完成");return}
+        if(lastData>=0&&now()-lastData<TimedInitPolicy.LOSS_MS){log("已有有效原车数据 · 无需启动");return}
+        if(!NiuAutoSession.rootBusy.compareAndSet(false,true)){log("已有 Root 操作");return}
+        if(!NiuAutoSettings.reserveTimed(c)){NiuAutoSession.rootBusy.set(false);log("启动频率保护 · 稍后重试");return}
+        manualEnded=false;policy.launch(now());runAttempt(g,NiuAutoSettings.stopSeconds(c),true)
+    }
+    private fun runAttempt(g:NiuAutoSession.Grant,seconds:Int,manualRequest:Boolean=false){
         running=true
         val gen=generation
         val started=now()
         postAt=-1
         NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(attempts=NiuAutoSession.ui.value.attempts+1,
             verified=false,postSpeed=0,postOther=0,reason="TIMED",postState="NOT_VERIFIED")
-        NiuAutoSession.holdUntil(minOf(g.started+SmartPolicy.SESSION_MS,started+seconds*1000L+45000))
+        NiuAutoSession.holdUntil(minOf(NiuAutoSession.deadline(g),started+seconds*1000L+45000))
         try{
             wake=c.getSystemService(PowerManager::class.java)?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"MotoDash:NiuTimed")?.apply{
                 setReferenceCounted(false);acquire(seconds*1000L+45000)
@@ -139,7 +148,7 @@ internal class NiuTimedInit(
                     val lockedDark=locked()&&dark()
                     if(previous?.niu()==true){manual=true;message="官方已在前台 · 不接管";return@run}
                     if(previous==null&&!lockedDark){message="前台任务无法核验 · 不启动";return@run}
-                    if((previous==null&&!(locked()&&dark()))||!NiuAutoSession.valid(g)||generation!=gen||!attached||!eligible()||!demand()||
+                    if((previous==null&&!(locked()&&dark()))||!NiuAutoSession.valid(g)||generation!=gen||!attached||!eligible()||(!manualRequest&&!demand())||
                         (lastData>=0&&now()-lastData<TimedInitPolicy.LOSS_MS&&!moving(now()))){
                         message="启动前条件变化 · 已取消";return@run
                     }

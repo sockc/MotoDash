@@ -44,6 +44,7 @@ final class SmartPolicy {
     int automaticLaunches(){return automaticLaunches;}
     boolean autoAvailable(){return automaticLaunches<MAX_AUTO_LAUNCHES;}
     boolean reserveAutoLaunch(long now){if(!autoAvailable()||!reserveLaunch(now))return false;automaticLaunches++;return true;}
+    static boolean legacyRoute(boolean persistent,boolean aaLinked,boolean aaActive){return persistent&&aaLinked&&!aaActive;}
     static boolean sessionEligible(long elapsed){return elapsed>=0&&elapsed<SESSION_MS;}
     private long initStart=-1;
     private int freshFrames, earlyFrames, earlyMask;
@@ -53,6 +54,7 @@ final class SmartPolicy {
     // A CCCD success alone does not reset the retry budget.
     void goodFrame(){retries=0;}
     void resetRetry(){retries=0;}
+    void resetConnection(){cancel();retries=slowRetries=automaticLaunches=0;lastLaunch=-1;}
     long launchRemaining(long now){return lastLaunch<0?0:Math.max(0,LAUNCH_COOLDOWN_MS-(now-lastLaunch));}
     boolean reserveLaunch(long now){if(armed||launchRemaining(now)>0)return false;lastLaunch=now;return true;}
     void clearEvidence(){freshFrames=earlyFrames=earlyMask=0;firstEarly=lastEarly=lastSpeed=-1;}

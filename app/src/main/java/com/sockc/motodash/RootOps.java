@@ -163,19 +163,26 @@ final class RootOps {
         String cmd=restoreTimedCommand(before,owned);
         return cmd==null?new Result("none",-8,"","task unavailable"):run(cmd,3);
     }
-    // PID discovery can differ across OEM toybox implementations. Prefer pidof, then
-    // exact ps ARGS/NAME. Never accept a candidate without exact proc cmdline and UID.
+    // pidof can return auxiliary/duplicate PIDs on some builds. The exact
+    // /proc first argv and application UID decide whether a PID is the main or child.
     static String timedIdentityCommand(int uid){
         if(uid<10000||uid>=100000)return null;
-        return "p=$(pidof "+PKG+" 2>/dev/null) || p=''; source=pidof; "+
-            "if [ -z \"$p\" ]; then source=ps_args; p=$(ps -A -o PID,ARGS 2>/dev/null | awk '$2==\""+PKG+"\" {print $1}'); fi; "+
-            "if [ -z \"$p\" ]; then source=ps_name; p=$(ps -A -o PID,NAME 2>/dev/null | awk '$2==\""+PKG+"\" {print $1}'); fi; "+
-            "set -- $p; [ $# -gt 0 ] || exit 72; [ $# -eq 1 ] || exit 73; pid=$1; "+
-            "case \"$pid\" in ''|*[!0-9]*) exit 74;; esac; "+
-            "name=$(cat /proc/$pid/cmdline | tr '\\000' '\\n' | head -n 1); "+
-            "[ -n \"$name\" ] || exit 75; [ \"$name\" = '"+PKG+"' ] || exit 76; "+
-            "u=$(cat /proc/$pid/status | awk '$1==\"Uid:\" {print $2 \":\" $3; exit}'); "+
+        return "p=$(pidof "+PKG+" 2>/dev/null) || p=''; "+
+            "a=$(ps -A -o PID,ARGS 2>/dev/null | awk '$2==\""+PKG+"\" || index($2,\""+PKG+":\")==1 {print $1}'); "+
+            "n=$(ps -A -o PID,NAME 2>/dev/null | awk '$2==\""+PKG+"\" || index($2,\""+PKG+":\")==1 {print $1}'); "+
+            "source=pidof; if [ -z \"$p\" ]; then source=ps_args; [ -n \"$a\" ] || source=ps_name; fi; "+
+            "p=$(printf '%s\\n' \"$p\" \"$a\" \"$n\" | awk '{for(i=1;i<=NF;i++) if(!seen[$i]++) print $i}'); "+
+            "set -- $p; [ $# -gt 0 ] || exit 72; [ $# -le 64 ] || exit 73; main=''; children=0; unrelated=0; missing=0; "+
+            "for candidate in \"$@\"; do case \"$candidate\" in ''|*[!0-9]*) exit 74;; esac; "+
+            "name=$(cat /proc/$candidate/cmdline | tr '\\000' '\\n' | head -n 1); "+
+            "if [ -z \"$name\" ]; then missing=1; continue; fi; "+
+            "case \"$name\" in '"+PKG+"') kind=main;; '"+PKG+":'*) kind=child;; *) unrelated=$((unrelated+1)); continue;; esac; "+
+            "u=$(cat /proc/$candidate/status | awk '$1==\"Uid:\" {print $2 \":\" $3; exit}'); "+
             "[ -n \"$u\" ] || exit 75; [ \"$u\" = '"+uid+":"+uid+"' ] || exit 77; "+
+            "if [ \"$kind\" = child ]; then children=$((children+1)); continue; fi; "+
+            "[ -z \"$main\" ] || exit 73; main=$candidate; done; "+
+            "[ \"$missing\" = 0 ] || exit 75; "+
+            "if [ -z \"$main\" ]; then [ \"$unrelated\" = 0 ] || exit 76; exit 72; fi; pid=$main; "+
             "st=$(cat /proc/$pid/stat) || exit 75; case \"$st\" in \"$pid (\"*) ;; *) exit 78;; esac; "+
             "rest=${st##*) }; set -- $rest; [ $# -ge 20 ] || exit 78; shift 19; ticks=$1; "+
             "case \"$ticks\" in ''|*[!0-9]*) exit 78;; esac; identity=$pid:$ticks; ";
@@ -189,7 +196,9 @@ final class RootOps {
         String t=parseIdentity(r);
         if(t!=null){
             Matcher source=Pattern.compile("(?m)^source=(pidof|ps_args|ps_name)$").matcher(r.output);
-            return new IdentityCheck(t,source.find()?source.group(1):"proc",false);
+            Matcher counts=Pattern.compile("(?m)^children=([0-9]{1,2}) unrelated=([0-9]{1,2})$").matcher(r.output);
+            String via=source.find()?source.group(1):"proc";
+            return new IdentityCheck(t,via+(counts.find()?" main=1 children="+counts.group(1)+" excluded="+counts.group(2):""),false);
         }
         String reason;
         switch(r.code){
@@ -207,7 +216,7 @@ final class RootOps {
     IdentityCheck captureTimedIdentity(int uid){
         String cmd=timedIdentityCommand(uid);
         if(cmd==null)return new IdentityCheck(null,"INVALID_UID",false);
-        return parseTimedIdentity(run(cmd+"printf 'identity=%s\\nsource=%s\\n' \"$identity\" \"$source\"",2));
+        return parseTimedIdentity(run(cmd+"printf 'identity=%s\\nsource=%s\\nchildren=%s unrelated=%s\\n' \"$identity\" \"$source\" \"$children\" \"$unrelated\"",2));
     }
     // Android elapsedRealtime and proc starttime are boot-relative; sysconf provides
     // USER_HZ rather than assuming a kernel tick frequency. Allow two quantization ticks.

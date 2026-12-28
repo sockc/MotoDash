@@ -46,6 +46,10 @@ internal object NiuAutoSettings {
         val times=NiuInitBudget.parse(prefs(c).getString(TIMED_LAUNCHES,null))?:return false
         if(now<=0||times.any{it>now})return false
         val recent=times.filter{now-it<TimedInitPolicy.WINDOW_MS}
+        val legacy=attempts(c,LAUNCHES)?:return false
+        if(legacy.any{it>now})return false
+        val combined=(recent+legacy.filter{now-it<TimedInitPolicy.WINDOW_MS}).sorted()
+        if(combined.size>=TimedInitPolicy.MAX_ATTEMPTS||combined.lastOrNull()?.let{now-it<TimedInitPolicy.COOLDOWN_MS}==true)return false
         if(recent.size>=TimedInitPolicy.MAX_ATTEMPTS||recent.lastOrNull()?.let{now-it<TimedInitPolicy.COOLDOWN_MS}==true)return false
         return prefs(c).edit().putString(TIMED_LAUNCHES,(recent+now).joinToString(",")).commit()
     }
@@ -54,6 +58,7 @@ internal object NiuAutoSettings {
     private fun prefs(c:Context)=c.applicationContext.getSharedPreferences(FILE,Context.MODE_PRIVATE)
     fun address(c:Context):String?=if(suspendedForProcess)null else prefs(c).getString(KEY,null)
     fun paused(c:Context)=prefs(c).getBoolean(PAUSED,false)
+    fun authorizedSelection(c:Context)=matches(c,c.getSharedPreferences("motodash",Context.MODE_PRIVATE).getString(VehicleProbeService.SAVED_ADDRESS,null),true)
     fun matches(c:Context,addr:String?,paired:Boolean)=paired&&addr!=null&&address(c)==addr&&!paused(c)
     fun pause(c:Context){if(address(c)!=null&&!prefs(c).edit().putBoolean(PAUSED,true).commit())suspendedForProcess=true}
     fun resume(c:Context,addr:String,paired:Boolean){if(paired&&address(c)==addr) prefs(c).edit().remove(PAUSED).commit()}
@@ -74,7 +79,15 @@ internal object NiuAutoSettings {
         val next=NiuInitBudget.reserve(attempts(c,key),now,cooldown)?:return false
         return prefs(c).edit().putString(key,next.joinToString(",")).commit()
     }
-    fun reserveLaunch(c:Context)=reserve(c,LAUNCHES,System.currentTimeMillis(),NiuInitBudget.COOLDOWN_MS)
+    @Synchronized fun reserveLaunch(c:Context):Boolean{
+        val now=System.currentTimeMillis()
+        val timed=attempts(c,TIMED_LAUNCHES)?:return false
+        val legacy=attempts(c,LAUNCHES)?:return false
+        if(timed.any{it>now}||legacy.any{it>now})return false
+        val recent=(timed+legacy).filter{now-it<TimedInitPolicy.WINDOW_MS}.sorted()
+        if(recent.size>=TimedInitPolicy.MAX_ATTEMPTS||recent.lastOrNull()?.let{now-it<TimedInitPolicy.COOLDOWN_MS}==true)return false
+        return reserve(c,LAUNCHES,now,NiuInitBudget.COOLDOWN_MS)
+    }
     fun reserveWake(c:Context)=reserve(c,WAKES,System.currentTimeMillis(),0L)
 }
 

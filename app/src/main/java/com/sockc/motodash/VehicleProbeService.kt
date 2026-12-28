@@ -42,6 +42,7 @@ class VehicleProbeService:Service(){
         const val AUTHORIZE_STABLE="vehicle.authorize_stable"
         const val AUTHORIZE_SMART="vehicle.authorize_smart"
         const val REVOKE_INIT="vehicle.revoke_init"
+        const val INIT_NOW="vehicle.init_now"
         private val CCCD=UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
     }
     private val handler=Handler(Looper.getMainLooper())
@@ -129,6 +130,7 @@ class VehicleProbeService:Service(){
                 val paired=addr?.let{runCatching{adapter.getRemoteDevice(it).bondState==BluetoothDevice.BOND_BONDED}.getOrDefault(false)}==true
                 smartInit.authorize(addr,paired,action==AUTHORIZE_SMART)
             }
+            INIT_NOW -> smartInit.initializeNow()
             REVOKE_INIT -> smartInit.cancel("用户关闭自动初始化",forget=true)
             SUBSCRIBE -> command.getStringExtra("characteristic")?.let{select(it,true)}
             UNSUBSCRIBE -> {autoSubscribe=false;command.getStringExtra("characteristic")?.let{select(it,false)}}

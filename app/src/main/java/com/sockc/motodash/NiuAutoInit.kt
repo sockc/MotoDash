@@ -14,11 +14,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
  * A separately confirmed local long-term opt-in is bound to the selected bonded vehicle.
- * Runtime grants remain short and are recreated only on the same live subscription.
+ * Persistent authorization has no 4-hour expiry; each launch remains bounded and vehicle-local.
  * The existing VehicleProbeService remains the only GATT owner.
  */
 internal object NiuAutoSession {
-    internal class Grant(val address:String,val started:Long,val policy:SmartPolicy,val persistent:Boolean){var wakeWindows=0}
+    internal class Grant(val address:String,val started:Long,val policy:SmartPolicy,val persistent:Boolean){var wakeWindows=0;val timedEnabled get()=persistent||policy.experimental()}
     @Volatile internal var grant:Grant?=null
         private set
     @Volatile private var holdUntil=0L
@@ -26,11 +26,12 @@ internal object NiuAutoSession {
     data class Ui(val authorized:Boolean=false,val mode:String="STABLE",val status:String="未授权 · 被动监听",val longEnabled:Boolean=false,val manualPause:Boolean=false,
         val launches:Int=0,val verified:Boolean=false,val postSpeed:Long=0,val postOther:Long=0,
         val reason:String="—",val postState:String="NOT_VERIFIED",val attempts:Int=0) {
-        fun report()="Smart BLE V0.32 · mode=$mode authorized=$authorized longEnabled=$longEnabled manualPause=$manualPause attempts=$attempts launches=$launches stopReason=$reason stopVerified=$verified postStopState=$postState validSinceVerifiedStop=$postSpeed qualifiedOtherSinceStop=$postOther · $status"
+        fun report()="Smart BLE V0.33 · mode=$mode authorized=$authorized longEnabled=$longEnabled manualPause=$manualPause attempts=$attempts launches=$launches stopReason=$reason stopVerified=$verified postStopState=$postState validSinceVerifiedStop=$postSpeed qualifiedOtherSinceStop=$postOther · $status"
     }
     val ui=MutableStateFlow(Ui())
     fun valid(g:Grant?,now:Long=SystemClock.elapsedRealtime())=
-        g!=null&&grant===g&&SmartPolicy.sessionEligible(now-g.started)
+        g!=null&&grant===g&&now>=g.started&&(g.persistent||SmartPolicy.sessionEligible(now-g.started))
+    fun deadline(g:Grant)=if(g.persistent)Long.MAX_VALUE else g.started+SmartPolicy.SESSION_MS
     fun hold(now:Long)=valid(grant,now)&&now<holdUntil
     internal fun holdUntil(until:Long){holdUntil=until}
     internal fun update(message:String){ui.value=ui.value.copy(status=message,authorized=valid(grant))}
@@ -46,10 +47,10 @@ internal object NiuAutoSession {
             status=if(paused)"长期授权已暂停 · 手动连接或恢复后生效" else if(enabled&&!current.longEnabled&&!valid(grant))"长期授权已保存 · 等待同车连接" else current.status)
     }
     internal fun install(c:Context,address:String,smart:Boolean,persistent:Boolean){
-        val g=Grant(address,SystemClock.elapsedRealtime(),SmartPolicy(smart),persistent)
+        val g=Grant(address,SystemClock.elapsedRealtime(),SmartPolicy(smart&&!persistent),persistent)
         grant=g;holdUntil=0
-        ui.value=Ui(authorized=true,mode=g.policy.mode(),status=if(smart)"Root 已授权 · 等待 Android Auto 和原车数据" else "Root 已授权 · 等待锁屏和原车数据",longEnabled=NiuAutoSettings.address(c)==address)
-        Handler(Looper.getMainLooper()).postDelayed({
+        ui.value=Ui(authorized=true,mode=if(persistent)"AUTO" else g.policy.mode(),status=if(persistent)"自动初始化已开启 · 等待原车数据" else "Root 已授权 · 等待 Android Auto 和原车数据",longEnabled=NiuAutoSettings.address(c)==address)
+        if(!persistent)Handler(Looper.getMainLooper()).postDelayed({
             if(grant===g)revokeRuntime(if(ui.value.longEnabled)"当前运行授权到期 · 下次同车连接自动恢复" else "4 小时实验授权到期 · 保留被动监听")
         },SmartPolicy.SESSION_MS)
     }
@@ -57,11 +58,14 @@ internal object NiuAutoSession {
         refresh(c)
         if(!paired){if(NiuAutoSettings.address(c)==address)disable(c,"车辆已解除配对 · 长期授权已关闭")else if(grant?.address==address)revokeRuntime("车辆未配对 · 暂停自动初始化");return}
         val g=grant
-        if(g!=null&&valid(g)&&g.address==address&&SystemClock.elapsedRealtime()-g.started<SmartPolicy.SESSION_MS-SmartPolicy.INIT_WAIT_MS)return
+        if(g!=null&&valid(g)&&g.address==address&&(g.persistent||SystemClock.elapsedRealtime()-g.started<SmartPolicy.SESSION_MS-SmartPolicy.INIT_WAIT_MS)){
+            if(g.persistent&&!rootBusy.get()){g.policy.resetConnection();g.wakeWindows=0}
+            return
+        }
         if(g!=null)revokeRuntime("本次运行授权结束")
         if(NiuAutoSettings.matches(c,address,paired)){
             install(c,address,false,true)
-            update("已恢复长期稳定授权 · 等待锁屏和原车数据")
+            update("已恢复长期自动初始化 · 等待原车数据")
         }
     }
     internal fun revokeRuntime(message:String){
@@ -117,8 +121,32 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
     private var wake:PowerManager.WakeLock?=null
     private val timed by lazy { NiuTimedInit(c,Handler(Looper.getMainLooper()),event) {
         val g=NiuAutoSession.grant
-        g?.policy?.experimental()==true&&eligible(g,link,epoch)
+        g?.timedEnabled==true&&eligible(g,link,epoch)&&!legacyBusy()
     } }
+    private fun aaActive()=MonitorService.data.value.let{it.active&&(it.aaConnected||AutoWake.carVisible.value)}
+    private fun legacyAllowed(g:NiuAutoSession.Grant?)=SmartPolicy.legacyRoute(g?.persistent==true,NiuAutoSettings.aaLinked(c),aaActive())
+    private fun legacyBusy()=armGrant!=null||launchPending||stopPending
+    private var legacyWanted=false
+    private val routeReview=object:Runnable{
+        override fun run(){
+            val g=NiuAutoSession.grant
+            if(!eligible(g,link,epoch))return
+            val wanted=legacyAllowed(g)
+            if(wanted!=legacyWanted&&(!wanted||!NiuAutoSession.rootBusy.get())){
+                legacyWanted=wanted
+                if(wanted&&!legacyBusy()&&!attempted&&!hasSpeed){reviews=0;coldWake();schedule(0)}
+                else if(!wanted&&!legacyBusy()){h.removeCallbacks(review);releaseWake();if(!NiuAutoSession.rootBusy.get())NiuAutoSession.holdUntil(0)}
+            }
+            h.postDelayed(this,2000)
+        }
+    }
+    private fun startRoutes(){
+        val g=NiuAutoSession.grant?:return
+        if(g.timedEnabled)timed.attach()
+        legacyWanted=legacyAllowed(g)
+        if(legacyWanted&&!hasSpeed){coldWake();schedule(20000)}
+        h.removeCallbacks(routeReview);h.post(routeReview)
+    }
     private val resultHandler=Handler(Looper.getMainLooper())
     private val review=Runnable{tryInit()}
     private val expiry=Runnable{expire()}
@@ -199,17 +227,24 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
                 if(closed||epoch!=e)return@post
                 if(!r.root()){log("Root 未获授权 · 保留手动激活");return@post}
                 if(screen().action()!=SmartPolicy.ScreenStop.CANCEL||address!=target||!bonded){log("授权期间车辆或屏幕状态变化，请重新确认");return@post}
-                if(!smart&&!NiuAutoSettings.enable(c,target)){log("无法保存长期授权 · 未启用");return@post}
-                NiuAutoSession.install(c,target,smart,!smart)
+                if(!NiuAutoSettings.enable(c,target)){log("无法保存长期授权 · 未启用");return@post}
+                NiuAutoSession.install(c,target,false,true)
                 attempted=false;reviews=0
-                if(smart){if(link!=null){timed.attach();MonitorService.verifiedVehicleSpeed.value?.takeIf{it.fresh(now())}?.let{timed.frame(it.at,true,false)}};return@post}
-                if(link!=null&&address==target&&!hasSpeed){coldWake();schedule(0)}
-                else if(hasSpeed)log("原车已有有效车速 · 无需启动官方，下次自动恢复")
+                if(link!=null&&address==target){
+                    startRoutes()
+                    MonitorService.verifiedVehicleSpeed.value?.takeIf{it.fresh(now())}?.let{timed.frame(it.at,true,false)}
+                }
+                if(hasSpeed)log("原车已有有效车速 · 无需启动官方，下次自动恢复")
             }
         },"niu-root-consent").start()
     }
+    fun initializeNow(){
+        val g=NiuAutoSession.grant
+        if(legacyBusy()||!eligible(g,link,epoch)){log("请连接已配对车辆并开启自动初始化，等待当前任务完成");return}
+        timed.requestNow()
+    }
     fun cancel(message:String="用户撤销自动初始化",forget:Boolean=false){
-        timed.detach()
+        timed.detach();h.removeCallbacks(routeReview);legacyWanted=false
         epoch++;screenEpoch++;launchAllowed=false;launchPending=false;stopPending=false
         h.removeCallbacks(review);h.removeCallbacks(postReview);verifiedLink=null;clearArm()
         if(forget)NiuAutoSession.disable(c,message)else NiuAutoSession.revokeRuntime(message)
@@ -222,21 +257,21 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
         NiuAutoSession.prepare(c,addr,isBonded)
         NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(verified=false,postSpeed=0,postOther=0,reason="—",postState="NOT_VERIFIED")
         if(NiuAutoSession.valid(NiuAutoSession.grant)&&NiuAutoSession.grant?.address==addr&&isBonded){
-            if(NiuAutoSession.grant?.policy?.experimental()==true)timed.attach() else {coldWake();schedule(20000)}
+            startRoutes()
         }
     }
     private fun schedule(delay:Long){
         val g=NiuAutoSession.grant
-        if(g?.policy?.experimental()==true||!eligible(g,link,epoch)||attempted||hasSpeed||reviews>=SmartPolicy.MAX_REVIEWS)return
+        if(!legacyAllowed(g)||!eligible(g,link,epoch)||attempted||hasSpeed||reviews>=SmartPolicy.MAX_REVIEWS)return
         h.removeCallbacks(review)
         // Do not allow the existing idle policy to end an authorized initialization window.
-        NiuAutoSession.holdUntil(minOf(g!!.started+SmartPolicy.SESSION_MS,
+        if(!NiuAutoSession.rootBusy.get())NiuAutoSession.holdUntil(minOf(NiuAutoSession.deadline(g!!),
             subscribedAt+20000+g.policy.stopWindowMs()+60000))
         h.postDelayed(review,maxOf(delay,20000-(now()-subscribedAt),0L))
     }
     private fun tryInit(){
         val g=NiuAutoSession.grant;val l=link;val e=epoch
-        if(g?.policy?.experimental()==true||!eligible(g,l,e)||g==null||hasSpeed||attempted){NiuAutoSession.holdUntil(0);releaseWake();return}
+        if(!legacyAllowed(g)||!eligible(g,l,e)||g==null||hasSpeed||attempted){if(!NiuAutoSession.rootBusy.get())NiuAutoSession.holdUntil(0);releaseWake();return}
         if(reviews>=SmartPolicy.MAX_REVIEWS){NiuAutoSession.holdUntil(0);releaseWake();return}
         reviews++
         val remain=maxOf(g.policy.launchRemaining(now()),NiuAutoSettings.launchRemaining(c))
@@ -250,7 +285,7 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
             if(delay>=0)schedule(maxOf(delay,remain))else{NiuAutoSession.holdUntil(0);releaseWake();log("锁屏复核结束 · 等待真实断链或手动激活")}
             return
         }
-        if(g.started+SmartPolicy.SESSION_MS-now()<g.policy.stopWindowMs()+30000){
+        if(NiuAutoSession.deadline(g)-now()<g.policy.stopWindowMs()+30000){
             NiuAutoSession.holdUntil(0);releaseWake();log("授权剩余时间不足 · 等待下次连接");return
         }
         if(!g.policy.autoAvailable()){NiuAutoSession.holdUntil(0);releaseWake();log("本次授权的初始化次数已用完");return}
@@ -265,7 +300,7 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
             val before=if(entry.valid())root.verify()else null
             val se=screenEpoch
             val currentlyMoving=MonitorService.gpsReference.value?.let{it.fresh(now())&&it.kmh>=2}==true
-            val result=if(before?.verified==true&&eligible(g,l,e)&&launchAllowed&&!hasSpeed&&!currentlyMoving&&screen().action()==SmartPolicy.ScreenStop.ALLOW&&screenEpoch==se)
+            val result=if(before?.verified==true&&legacyAllowed(g)&&eligible(g,l,e)&&launchAllowed&&!hasSpeed&&!currentlyMoving&&screen().action()==SmartPolicy.ScreenStop.ALLOW&&screenEpoch==se)
                 root.startOfficial(entry.component,entry.category) else null
             val identity=if(result?.coldLaunched()==true&&eligible(g,l,e)&&screen().retainsOwnership())
                 root.captureIdentity() else null
@@ -280,14 +315,13 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
                 if(!screen().retainsOwnership()){NiuAutoSession.holdUntil(0);releaseWake();log("启动核验期间锁定状态无法确认 · 不执行停止");return@post}
                 launchIdentity=identity;armGrant=g;armedAt=now();g.policy.arm(armedAt)
                 keepCleanupAwake(g)
-                NiuAutoSession.holdUntil(minOf(g.started+SmartPolicy.SESSION_MS,armedAt+g.policy.stopWindowMs()))
+                NiuAutoSession.holdUntil(minOf(NiuAutoSession.deadline(g),armedAt+g.policy.stopWindowMs()))
                 h.removeCallbacks(expiry);h.postDelayed(expiry,SmartPolicy.INIT_WAIT_MS)
                 log("官方冷启动归属已确认 · "+g.policy.mode()+" · 最多等待5分钟")
             }
         },"niu-locked-launch").start()
     }
     fun screenChanged(){
-        if(NiuAutoSession.grant?.policy?.experimental()==true)return
         screenEpoch++
         when(screen().action()){
             SmartPolicy.ScreenStop.CANCEL->{
@@ -314,7 +348,7 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
         val g=NiuAutoSession.grant
         val oldOther=frameStats.qualifiedOther;frameStats.receive(value,at-subscribedAt)
         val other=frameStats.qualifiedOther>oldOther
-        if(g?.policy?.experimental()==true){timed.frame(at,speed,other);return}
+        if(g?.timedEnabled==true&&!legacyBusy())timed.frame(at,speed,other)
         if(verifiedLink===l&&screen().action()==SmartPolicy.ScreenStop.CANCEL){
             h.removeCallbacks(postReview);verifiedLink=null
             NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(postSpeed=postSpeed,postOther=postOther,postState=if(postSpeed>=3)"SPEED_CONFIRMED" else if(postOther>=3)"TELEMETRY_CONFIRMED" else "USER_RESUMED")
@@ -334,7 +368,7 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
             }
         }
         if(speed){
-            if(!hasSpeed){hasSpeed=true;h.removeCallbacks(review);releaseWake();if(armGrant==null&&!attempted)NiuAutoSession.holdUntil(0)}
+            if(!hasSpeed){hasSpeed=true;h.removeCallbacks(review);releaseWake();if(armGrant==null&&!attempted&&!NiuAutoSession.rootBusy.get())NiuAutoSession.holdUntil(0)}
             g?.policy?.goodFrame()
         }
         val a=armGrant?:return
@@ -389,7 +423,7 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
         },"niu-locked-stop").start()
     }
     fun detached(){
-        timed.detach()
+        timed.detach();h.removeCallbacks(routeReview);legacyWanted=false
         epoch++;screenEpoch++;launchAllowed=false;launchPending=false;stopPending=false;h.removeCallbacks(review);h.removeCallbacks(postReview);clearArm()
         if(verifiedLink!=null)NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(postSpeed=postSpeed,postOther=postOther,postState="LINK_ENDED")
         verifiedLink=null;link=null;address=null;bonded=false;hasSpeed=false

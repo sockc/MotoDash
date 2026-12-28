@@ -42,9 +42,9 @@ public class NiuTask031ShellTest {
                 "if [ \"${OLD:-YES}\" = YES ]; then echo ' Hist #0: ActivityRecord{efg u0 com.termux/.app.TermuxActivity t21409}'; fi\n"+
                 "echo 'Display #103 (activities from top to bottom):'\n"+
                 "echo '  topResumedActivity=ActivityRecord{xyz u0 com.google.android.projection.gearhead/.CarVirtualDeviceActivity t21405}'");
-            script(dir,"pidof","case \"${PIDOF:-YES}\" in NO) exit 1;; MULTI) echo '123 124';; *) echo 123;; esac");
-            script(dir,"ps","case \"${PS_KIND:-ALL}:$*\" in NONE:*) exit 0;; NAME:*ARGS*) exit 1;; esac; printf 'PID NAME\\n123 com.niu.cloud\\n'");
-            script(dir,"cat","case \"$1\" in */cmdline) [ \"${PROC_NAME:-com.niu.cloud}\" = MISSING ] && exit 1; printf '%s\\000' \"${PROC_NAME:-com.niu.cloud}\";; "+
+            script(dir,"pidof","case \"${PIDOF:-YES}\" in NO) exit 1;; MULTI) echo '123 124';; DUP) echo '123 123';; SHELL) echo '123 20442';; CHILD) echo '123 124';; *) echo 123;; esac");
+            script(dir,"ps","case \"${PS_KIND:-ALL}:$*\" in NONE:*) exit 0;; NAME:*ARGS*) exit 1;; esac; printf 'PID NAME\\n123 com.niu.cloud\\n'; if [ \"${PS_KIND:-ALL}\" = CHILD ]; then printf '124 com.niu.cloud:pushcore\\n20442 sh -c pidof com.niu.cloud\\n'; fi");
+            script(dir,"cat","case \"$1\" in */cmdline) [ \"${PROC_NAME:-com.niu.cloud}\" = MISSING ] && exit 1; if [ \"$1\" = /proc/124/cmdline ] && [ \"${PIDOF:-YES}\" = CHILD ]; then printf 'com.niu.cloud:pushcore\\000'; elif [ \"$1\" = /proc/20442/cmdline ]; then printf 'sh\\000'; else printf '%s\\000' \"${PROC_NAME:-com.niu.cloud}\"; fi;; "+
                 "*/status) printf 'Uid:\\t%s\\t%s\\t%s\\t%s\\n' \"${PROC_UID:-10123}\" \"${PROC_UID:-10123}\" \"${PROC_UID:-10123}\" \"${PROC_UID:-10123}\";; "+
                 "*) printf '123 (com.niu.cloud) S'; i=0; while [ \"$i\" -lt 18 ]; do printf ' 0'; i=$((i+1)); done; printf ' %s 0\\n' \"${TICKS:-456}\";; esac");
             script(dir,"am","printf '%s\\n' \"$*\" >> \"$MOCK_LOG\"; printf 'Status: ok\\nLaunchState: HOT\\n'");
@@ -84,11 +84,17 @@ public class NiuTask031ShellTest {
             assertEquals(72,run(dir,capture,Map.of("PIDOF","NO","PS_KIND","NONE"),""));
             assertEquals(73,run(dir,capture,Map.of("PIDOF","MULTI"),""));
             assertEquals(75,run(dir,capture,Map.of("PROC_NAME","MISSING"),""));
-            assertEquals(76,run(dir,capture,Map.of("PROC_NAME","com.niu.cloud:push"),""));
+            assertEquals(72,run(dir,capture,Map.of("PROC_NAME","com.niu.cloud:push"),""));
+            assertEquals(76,run(dir,capture,Map.of("PROC_NAME","sh"),""));
+            assertEquals(0,run(dir,capture+"[ \"$children\" = 1 ]",Map.of("PIDOF","CHILD","PS_KIND","CHILD"),""));
+            assertEquals(0,run(dir,capture+"[ \"$children\" = 0 ]",Map.of("PIDOF","DUP"),""));
+            assertEquals(0,run(dir,capture+"[ \"$unrelated\" = 1 ]",Map.of("PIDOF","SHELL"),""));
             assertEquals(77,run(dir,capture,Map.of("PROC_UID","10124"),""));
             assertEquals(78,run(dir,capture,Map.of("TICKS","not_numeric"),""));
             String stop32=RootOps.stopTimedCommand(ID,10123,false,null);
             assertEquals(0,run(dir,stop32,Map.of("FRONT","TERMUX"),stopAm));
+            assertEquals(0,run(dir,stop32,Map.of("FRONT","TERMUX","PIDOF","CHILD","PS_KIND","CHILD"),stopAm));
+            assertEquals(73,run(dir,stop32,Map.of("FRONT","TERMUX","PIDOF","MULTI"),""));
             assertEquals(0,run(dir,stop32,Map.of("FRONT","TERMUX","PIDOF","NO","PS_KIND","NAME"),stopAm));
             assertEquals(57,run(dir,stop32,Map.of("FRONT","TERMUX","TICKS","999"),""));
             assertEquals(77,run(dir,stop32,Map.of("FRONT","TERMUX","PROC_UID","10124"),""));
@@ -101,6 +107,11 @@ public class NiuTask031ShellTest {
         }
     }
     @Test public void proofWindowAndDiagnostics(){
+        assertTrue(SmartPolicy.legacyRoute(true,true,false));
+        assertFalse(SmartPolicy.legacyRoute(true,true,true));
+        assertFalse(SmartPolicy.legacyRoute(true,false,false));
+        assertFalse(SmartPolicy.legacyRoute(false,true,false));
+        SmartPolicy old=new SmartPolicy(false);old.arm(0);assertTrue(old.armed);old.resetConnection();assertFalse(old.armed);
         assertTrue(RootOps.bornDuring("123:456",4550,4600,100));
         assertFalse(RootOps.bornDuring("123:456",5000,6000,100));
         assertFalse(RootOps.bornDuring("123:456",4000,4500,100));
