@@ -132,6 +132,16 @@ import androidx.compose.ui.unit.sp
         }
     }
     Text("自定义提醒",fontWeight=FontWeight.Bold,fontSize=15.sp)
+    val correctionAh=remember(revision){NoticePrefs.correctionAh(c)}
+    var ahText by rememberSaveable(correctionAh){mutableStateOf(homeNum(correctionAh,2))}
+    val ah=ahText.toDoubleOrNull()?.takeIf{it.isFinite()&&it in .05..50.0}
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
+        Column(Modifier.weight(1f)){Text("容量修正通知阈值",fontSize=13.sp);Text("0.05–50 Ah",fontSize=10.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)}
+        OutlinedTextField(ahText,{if(it.length<=6&&it.all{v->v.isDigit()||v=='.'})ahText=it},modifier=Modifier.width(100.dp),singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
+        TextButton(onClick={ah?.let{number(NoticePrefs.CORRECTION_MAH,(it*1000).toInt())}},enabled=ah!=null&&ah!=correctionAh){Text("保存",fontSize=12.sp)}
+    }
+    NoticeNumber("SOC 变化幅度",remember(revision){NoticePrefs.correctionSoc(c)},1,100,"百分点"){number(NoticePrefs.CORRECTION_SOC,it)}
+    Text("合并后的疑似容量修正，绝对修正 Ah 或 SOC 变化任一达到阈值才弹通知；小修正仍保存，原始事件不合并删除。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
     DeviceSwitch("充入达到目标电量",remember(revision){NoticePrefs.targetEnabled(c)},{bool(NoticePrefs.TARGET_ENABLED,it)},"按 BMS 报告电量和已有充入会话判断")
     NoticeNumber("目标电量",remember(revision){NoticePrefs.target(c)},1,100,"%"){number(NoticePrefs.TARGET,it)}
     DeviceSwitch("低续航估算提醒",remember(revision){NoticePrefs.rangeEnabled(c)},{bool(NoticePrefs.RANGE_ENABLED,it)},"沿用首页续航估算，缺少数据不提醒")

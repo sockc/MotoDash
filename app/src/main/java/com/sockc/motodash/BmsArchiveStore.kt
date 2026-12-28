@@ -102,8 +102,12 @@ object BmsArchiveStore{
         visitTelemetry(context,pack,HistoryWindow(window.start,window.end)){builder.accept(it)}
         return builder.result()
     }
-    internal fun anomalies(context:Context,pack:String,window:HistoryWindow):List<BatteryAnomaly>{
-        val builder=BatteryAnomalyBuilder(window)
+    internal fun anomalies(context:Context,pack:String,window:HistoryWindow,sessionRows:List<SessionRecord>?=null):List<BatteryAnomaly>{
+        val sessions=sessionRows?:runCatching{SessionStore.all(context)}.getOrDefault(SessionStore.state.value.rows)
+        val current=MonitorService.data.value
+        val relations=(listOfNotNull(current.tripLive,current.session)+sessions).filter{it.pack==pack}
+        val index=CorrectionContextIndex(relations)
+        val builder=BatteryAnomalyBuilder(window,index::context)
         visitTelemetry(context,pack,HistoryWindow((window.from-2500L).coerceAtLeast(0L),window.to)){builder.accept(it)}
         return builder.result()
     }

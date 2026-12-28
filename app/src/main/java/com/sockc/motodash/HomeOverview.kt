@@ -42,8 +42,9 @@ internal object HomePresentation {
                 HomeNotice(r.label,"当前 $value · 自定义提醒",MetricTone.ORANGE)
             }
     }
-    fun recent(pack:String,raw:List<BatteryLogPoint>,custom:List<AlarmEvent>,window:HistoryWindow):List<HomeNotice>{
-        val relevant=raw.filter{it.at in window.from..window.to&&BatteryHistoryEvents.type(it.event) in setOf("保护","BMS告警","SOC/Ah","离线计数")}
+    fun recent(pack:String,raw:List<BatteryLogPoint>,custom:List<AlarmEvent>,window:HistoryWindow,corrections:List<BatteryAnomaly> = emptyList()):List<HomeNotice>{
+        val projectedAt=corrections.flatMap{a->a.jumps.map{it.after.at}}.toSet()
+        val relevant=raw.filter{it.at in window.from..window.to&&BatteryHistoryEvents.type(it.event) in setOf("保护","BMS告警","SOC/Ah","离线计数")&&!(CapacityCorrection.jumpLabel(it)&&it.at in projectedAt)}
         val old=BatteryHistoryEvents.groups(relevant).map{group->
             val r=group.first()
             val change=r.ahChange?.takeIf{it.isFinite()}?.let{" · 剩余变化 "+homeNum(it,3)+" Ah"}.orEmpty()
@@ -56,7 +57,13 @@ internal object HomePresentation {
         val added=custom.filter{it.pack==pack&&it.at in window.from..window.to}.map{r->
             HomeNotice(r.kind.label,"${r.measured} ${r.unit} · 阈值 ${r.threshold} ${r.unit}",MetricTone.MUTED,EventFocus.of(pack,r.at,r.kind.name,r.kind.label))
         }
-        return (old+added).distinctBy{it.focus?.id}.sortedByDescending{it.focus?.at?:0L}.take(2)
+        val grouped=corrections.mapNotNull{a->
+            val p=a.jumps.lastOrNull()?.after?:return@mapNotNull null
+            if(p.at !in window.from..window.to)return@mapNotNull null
+            val detail=(a.context?.state?.label?:"状态未知")+" · "+if(a.correctionAh!=null)"疑似修正 "+homeNum(a.correctionAh,3)+" Ah" else "观测变化 "+homeNum(a.changeAh,3)+" Ah"
+            HomeNotice(a.title,detail,MetricTone.MUTED,EventFocus.of(pack,p.at,p.event,a.title))
+        }
+        return (old+added+grouped).distinctBy{it.focus?.id}.sortedByDescending{it.focus?.at?:0L}.take(2)
     }
     fun rideTotals(rows:List<SessionRecord>,pack:String?,now:Long):Pair<List<SessionRecord>,SessionTotals>{
         val today=if(pack==null)emptyList()else SessionStats.day(rows.filter{it.pack==pack&&it.kind==SessionKind.RIDE&&it.qualified},now,false)
@@ -99,9 +106,19 @@ internal data class HomeData(
             delay(15000)
         }while(true)
     }
-    val historical=remember(data.pack,raw,custom.events,loadedWindow){
+    var homeCorrections by remember(data.pack){mutableStateOf<List<BatteryAnomaly>>(emptyList())}
+    val newestJumps=remember(raw){raw.orEmpty().filter{CapacityCorrection.jumpLabel(it)}.take(2)}
+    LaunchedEffect(data.pack,newestJumps.map{it.at to it.event}){
+        val pack=data.pack
+        homeCorrections=if(pack==null||newestJumps.isEmpty())emptyList()else withContext(Dispatchers.IO){
+            newestJumps.flatMap{p->runCatching{
+                BmsArchiveStore.anomalies(c,pack,HistoryWindow((p.at-CapacityCorrection.GROUP_SPAN-2500L).coerceAtLeast(0),p.at+CapacityCorrection.GROUP_SPAN),SessionStore.state.value.rows).filter{a->a.jumps.any{it.after.at==p.at}}
+            }.getOrDefault(emptyList())}.distinctBy{it.jumps.firstOrNull()?.after?.at}
+        }
+    }
+    val historical=remember(data.pack,raw,custom.events,loadedWindow,homeCorrections){
         val p=data.pack;val w=loadedWindow
-        if(p==null||w==null)emptyList()else HomePresentation.recent(p,raw.orEmpty(),custom.events,w)
+        if(p==null||w==null)emptyList()else HomePresentation.recent(p,raw.orEmpty(),custom.events,w,homeCorrections)
     }
     var selected by remember(data.pack){mutableStateOf<EventFocus?>(null)}
     val pack=data.pack

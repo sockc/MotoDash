@@ -557,7 +557,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         Surface(Modifier.fillMaxSize()){Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){content()}}
     }else content()
 }
-@Composable private fun SettingsPanel(s:DashboardSettings,update:(DashboardSettings)->Unit,prefs:RidePreferences,updatePrefs:(RidePreferences)->Unit,pack:String?,stopped:Boolean,demo:()->Unit,openRelease:()->Unit,page:String,navigate:(String)->Unit,phoneTheme:String,updateTheme:(String)->Unit,canReset:Boolean,onReset:()->Unit){
+@Composable private fun SettingsPanel(s:DashboardSettings,update:(DashboardSettings)->Unit,prefs:RidePreferences,updatePrefs:(RidePreferences)->Unit,pack:String?,stopped:Boolean,demo:()->Unit,openRelease:()->Unit,page:String,navigate:(String)->Unit,phoneTheme:String,updateTheme:(String)->Unit,canReset:Boolean,onReset:()->Unit,rawBattery:Battery?,batteryDisplay:BatteryDisplay,liveBattery:Boolean){
     val groups=listOf("常规" to listOf("外观与屏幕","手机仪表","Android Auto"),
         "监控" to listOf("定位与行程记录","通知与提醒"),
         "系统" to listOf("数据管理与备份","高级显示与演示","关于与更新"))
@@ -596,6 +596,13 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
             Card(colors=CardDefaults.cardColors(containerColor=panel)){
                 Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
                     DeviceDisclosure("车机连接与显示",AaMode.summary(LocalContext.current),"aa-display-options"){SurfaceProbePanel()}
+                }
+            }
+            Card(colors=CardDefaults.cardColors(containerColor=panel)){
+                Column(Modifier.fillMaxWidth().padding(10.dp)){
+                    DeviceDisclosure("独立电池计算",batteryDisplay.source,"aa-battery-engine"){
+                        BatteryEnginePanel(pack,rawBattery,batteryDisplay,liveBattery,prefs)
+                    }
                 }
             }
             Rc4SurfaceSettings()
@@ -959,7 +966,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                             2->{BatteryEnergyPanel(pack,b,combined,d.tripLive,d.session,sessions.loaded,bills,links)
                                 Rc4RangePanel(d,prefs,pack,cachedBattery);CapacityPanel(b,pack,sessions,d.session,prefs,selectedBattery)
                             }
-                            3->{BatteryReportPanel(pack,b?:cachedBattery?.battery,b!=null,cachedBattery?.capturedAt,prefs)
+                            3->{CorrectionStatsPanel(pack);BatteryReportPanel(pack,b?:cachedBattery?.battery,b!=null,cachedBattery?.capturedAt,prefs)
                                 if(pack!=null)IndependentCapacityPanel(b,pack,prefs.ratedAh);BatteryHealthPanel(b,pack)
                             }
                             4->{BatterySectionTabs(listOf("BMS日志","报警历史","采样/事件"),logTab,"battery-log",bg,{logTab=it})
@@ -1010,7 +1017,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                     3->DeviceOverview(d,vehicle,b!=null,settings,update,onScan,onConnect,onStop,onVehicle,displayNow){
                         settingsFromDevice=true;settingsPage="Android Auto";tab=4
                     }
-                    4->SettingsPanel(settings,update,prefs,updatePrefs,pack,!d.active&&!vehicle.active,onDemo,openRelease,settingsPage,{if(it.isEmpty())closeSettings() else settingsPage=it},phoneTheme,updateTheme,d.active,onReset)
+                    4->SettingsPanel(settings,update,prefs,updatePrefs,pack,!d.active&&!vehicle.active,onDemo,openRelease,settingsPage,{if(it.isEmpty())closeSettings() else settingsPage=it},phoneTheme,updateTheme,d.active,onReset,b?:cachedBattery?.battery,selectedBattery,b!=null)
                 }
             }
         }
@@ -1456,6 +1463,19 @@ private fun eventMatches(pack:String,at:Long,event:String,query:String)=query.is
     val metrics=listOf(first,second).distinct()
     var result by remember(pack,window,first,second){mutableStateOf<Pair<BatteryTraceResult,EventEvidence>?>(null)}
     var failed by remember(pack,window,first,second){mutableStateOf(false)}
+    var associatedCorrection by remember(pack,focus){mutableStateOf<BatteryAnomaly?>(null)}
+    var sessionOpen by remember(pack,focus){mutableStateOf(false)}
+    val bills by ChargeBills.state.collectAsState()
+    val links by ChargeGrouping.state.collectAsState()
+    LaunchedEffect(pack,focus){
+        associatedCorrection=withContext(Dispatchers.IO){runCatching{
+            val area=HistoryWindow((focus.at-CapacityCorrection.GROUP_SPAN-2500).coerceAtLeast(0),focus.at+CapacityCorrection.GROUP_SPAN)
+            BmsArchiveStore.anomalies(context,pack,area).firstOrNull{a->a.jumps.any{SharedEvidence.eventId(pack,it.after.at,it.after.event)==focus.id}}
+        }.getOrNull()}
+    }
+    if(sessionOpen)associatedCorrection?.context?.session?.let{r->
+        NoticeSessionDialog(NoticeEntry.of(pack,focus.at,NoticeKind.JUMP,focus.label,"关联实际会话 · 仅供上下文核对",sessionId=r.id),SessionStore.state.value.rows,bills,links){sessionOpen=false}
+    }
     LaunchedEffect(pack,window,first,second){
         val loaded=withContext(Dispatchers.IO){runCatching{BmsArchiveStore.traces(context,pack,window,metrics) to BmsArchiveStore.eventEvidence(context,pack,focus,window)}}
         result=loaded.getOrNull();failed=loaded.isFailure
@@ -1468,8 +1488,16 @@ private fun eventMatches(pack:String,at:Long,event:String,query:String)=query.is
                     TextButton(onClick=close){Text("返回列表")}
                 }
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(5.dp)){
-                    Text(focus.label,color=amber,fontWeight=FontWeight.Bold)
-                    Text(formatBatteryTime(focus.at)+" · 电池 "+pack.takeLast(8),fontSize=12.sp)
+                    val correction=associatedCorrection
+                    if(correction!=null){
+                        Card(colors=CardDefaults.cardColors(containerColor=panel)){
+                            Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                                CorrectionGroupSummary(correction)
+                                if(correction.context?.session!=null)TextButton(onClick={sessionOpen=true}){Text("查看关联会话")}
+                            }
+                        }
+                    }else Text(focus.label,color=amber,fontWeight=FontWeight.Bold)
+                    Text("当前事件 "+formatBatteryTime(focus.at)+" · 电池 "+pack.takeLast(8),fontSize=12.sp)
                     Text("事件 ID "+focus.id,fontSize=10.sp,color=muted)
                     Tabs(listOf("±1分钟","±5分钟","±15分钟","±30分钟"),listOf(1,5,15,30).indexOf(minutes)){minutes=listOf(1,5,15,30)[it];cursor=focus.at}
                     Tabs(BatteryHistoryMetric.entries.map{it.label},first.ordinal){first=BatteryHistoryMetric.entries[it]}
@@ -1524,36 +1552,31 @@ private data class AnomalyListItem(val anomaly:BatteryAnomaly?=null,val alarm:Al
     val alarm=item.alarm
     Surface(color=panel,shape=RoundedCornerShape(12.dp),modifier=Modifier.fillMaxWidth()){
         Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
-            val title=when(a?.kind){
-                BatteryAnomalyKind.CALIBRATION->"疑似 BMS 容量校准"
-                BatteryAnomalyKind.JUMP->"SOC / Ah 跳变"
-                else->a?.point?.event?:alarm?.kind?.label.orEmpty()
-            }
-            Text(title,color=amber,fontWeight=FontWeight.SemiBold,fontSize=15.sp)
-            Text(if(a!=null&&a.start!=a.end)formatBatteryTime(a.start)+" → "+formatBatteryTime(a.end) else formatBatteryTime(item.at),fontSize=11.sp,color=muted)
-            if(a!=null&&a.jumps.isEmpty())Text("事件 ID "+SharedEvidence.ids(pack,a).first(),fontSize=10.sp,color=muted)
-            if(alarm!=null)Text("事件 ID "+SharedEvidence.eventId(pack,alarm.at,alarm.kind.name),fontSize=10.sp,color=muted)
+            val title=a?.title?:alarm?.kind?.label.orEmpty()
             if(a!=null&&a.jumps.isNotEmpty()){
-                val start=a.jumps.first().before
-                val end=a.jumps.last().after
-                Text((start?.soc?.let{"$it%"}?:"—")+" → ${end.soc}% · "+(a.changeAh?.let{(if(it>0)"+" else "")+fmt(it,3)+" Ah"}?:"—"),fontSize=20.sp,fontWeight=FontWeight.SemiBold)
-                Text(fmt(start?.remaining,3)+" → "+fmt(end.remaining,3)+" Ah · ${a.jumps.size} 次跳变",fontSize=13.sp)
-                Text(if(a.kind==BatteryAnomalyKind.CALIBRATION)"近零电流、累计计数未变、积分接近零；仅为疑似校准，不代表真实充入。" else "仅记录观测变化；原因未确认，不代表实测充入。",fontSize=11.sp,color=muted)
-                DetailDisclosure("跳变前后证据（${a.jumps.size} 次）"){
+                CorrectionGroupSummary(a)
+                DetailDisclosure("原始跳变证据（${a.jumps.size} 次）"){
                     a.jumps.forEach{j->
+                        Text(j.classification.label+" · "+j.context.state.label,fontSize=12.sp,fontWeight=FontWeight.Medium)
                         Text("跳变前",fontSize=11.sp,color=muted)
                         if(j.before!=null)AnomalyEvidence(j.before) else Text("无相邻有效前值",fontSize=11.sp,color=muted)
-                        Text("跳变点",fontSize=11.sp,color=amber)
+                        Text("跳变点",fontSize=11.sp,color=muted)
                         AnomalyEvidence(j.after)
                         Text("事件 ID "+SharedEvidence.eventId(pack,j.after.at,j.after.event),fontSize=10.sp,color=muted)
-                        TextButton(onClick={onCurve(EventFocus.of(pack,j.after.at,j.after.event))}){Text("定位此跳变")}
+                        TextButton(onClick={onCurve(EventFocus.of(pack,j.after.at,j.after.event))}){Text("定位此事件")}
                         HorizontalDivider()
                     }
                 }
             }else if(alarm!=null){
+                Text(title,color=amber,fontWeight=FontWeight.SemiBold,fontSize=15.sp)
+                Text(formatBatteryTime(item.at),fontSize=11.sp,color=muted)
+                Text("事件 ID "+SharedEvidence.eventId(pack,alarm.at,alarm.kind.name),fontSize=10.sp,color=muted)
                 Text("观测 ${alarm.measured} ${alarm.unit} · 阈值 ${alarm.threshold} ${alarm.unit}",fontSize=13.sp)
                 Text("自定义提醒（记录时阈值）",fontSize=11.sp,color=muted)
             }else if(a!=null){
+                Text(title,color=amber,fontWeight=FontWeight.SemiBold,fontSize=15.sp)
+                Text(formatBatteryTime(item.at),fontSize=11.sp,color=muted)
+                Text("事件 ID "+SharedEvidence.ids(pack,a).first(),fontSize=10.sp,color=muted)
                 if(a.point.event.startsWith("BMS 首次观察"))Text("首次观察，非确认新触发",fontSize=11.sp,color=muted)
                 DetailDisclosure("事件快照"){AnomalyEvidence(a.point)}
             }
@@ -1630,7 +1653,7 @@ private data class AnomalyListItem(val anomaly:BatteryAnomaly?=null,val alarm:Al
     val alarmRows=remember(alarms,pack,range){alarms.events.filter{it.pack==pack&&it.at in range.from..range.to}.distinct()}
     val items=remember(anomalies,alarmRows){(anomalies.orEmpty().map{AnomalyListItem(anomaly=it)}+alarmRows.map{AnomalyListItem(alarm=it)}).sortedByDescending{it.at}}
     if(mode==0){
-        Tabs(listOf("全部","疑似校准","SOC/Ah","BMS告警/保护","压差","温度","离线计数","低电量","充入停止"),category){category=it;eventPage=0}
+        Tabs(listOf("全部","疑似容量修正","容量/SOC","BMS告警/保护","压差","温度","离线计数","低电量","充入停止"),category){category=it;eventPage=0}
         if(anomalyError||alarms.error!=null)Text("部分事件读取失败，请刷新",color=amber)
         if(anomalies==null&&!anomalyError)Text("读取异常事件…",color=muted)
         var query by rememberSaveable{mutableStateOf("")}
@@ -1642,7 +1665,7 @@ private data class AnomalyListItem(val anomaly:BatteryAnomaly?=null,val alarm:Al
             match&&(query.isBlank()||raw.any{eventMatches(pack,it.at,it.event,query)}||item.alarm?.let{eventMatches(pack,it.at,it.kind.name,query)||it.kind.label.contains(query,true)}==true)
         }
         if(anomalies!=null||items.isNotEmpty()){
-            Text("事件 ${items.size} 组 · SOC/Ah 跳变 ${anomalies.orEmpty().sumOf{it.jumps.size}} 次 · 疑似校准 ${items.count{it.category==1}} 组",fontSize=13.sp,fontWeight=FontWeight.SemiBold)
+            Text("事件 ${items.size} 组 · SOC/Ah 跳变 ${anomalies.orEmpty().sumOf{it.jumps.size}} 次 · 疑似修正 ${items.count{it.category==1}} 组",fontSize=13.sp,fontWeight=FontWeight.SemiBold)
             if(filtered.isEmpty())Text("该时间和分类暂无已记录事件",color=muted)
             val pages=((filtered.size+19)/20).coerceAtLeast(1)
             val safePage=eventPage.coerceIn(0,pages-1)
@@ -1655,7 +1678,7 @@ private data class AnomalyListItem(val anomaly:BatteryAnomaly?=null,val alarm:Al
                 key(item){AnomalyCard(pack,item){inspector=it}}
             }
         }
-        UiHelp("仅显示已记录触发点；跳变前后采样不计为额外事件。连续近零电流、计数一致且无断线的同向跳变可在当前范围归并为疑似校准。历史原始记录不修改。自定义提醒来自已保存的提醒历史。","事件说明")
+        UiHelp("仅显示已记录触发点；跳变前后采样不计为额外事件。仅合并同一状态、同向、计数及积分证据连续的修正；状态切换、断线或计数冲突必须分开。历史原始记录不修改。自定义提醒来自已保存的提醒历史。","事件说明")
     }
     if(mode==1){
         Tabs(BatteryHistoryMetric.entries.map{it.label},metric.ordinal){first=BatteryHistoryMetric.entries[it].name}
@@ -1954,6 +1977,7 @@ private data class AnomalyListItem(val anomaly:BatteryAnomaly?=null,val alarm:Al
     var filter by rememberSaveable{mutableIntStateOf(0)}
     var page by rememberSaveable{mutableIntStateOf(0)}
     var events by remember(pack,window){mutableStateOf<List<BatteryLogPoint>?>(null)}
+    var corrections by remember(pack,window){mutableStateOf<List<BatteryAnomaly>?>(null)}
     var todayTriggers by remember(pack){mutableStateOf<Int?>(null)}
     var error by remember(pack){mutableStateOf(false)}
     LaunchedEffect(pack,window,refresh){
@@ -1963,9 +1987,10 @@ private data class AnomalyListItem(val anomaly:BatteryAnomaly?=null,val alarm:Al
                 BmsArchiveStore.visitTelemetry(context,pack,window,eventOnly=true){list+=it}
                 var count=0
                 BmsArchiveStore.visitTelemetry(context,pack,todayWindow,eventOnly=true){if(BatteryHistoryEvents.confirmed(it.event))count++}
-                list.toList() to count
+                val projected=if(list.any{CapacityCorrection.jumpLabel(it)})runCatching{BmsArchiveStore.anomalies(context,pack,window).filter{it.jumps.isNotEmpty()}}.getOrNull()else emptyList()
+                Triple(list.toList(),count,projected)
             }}
-            events=result.getOrNull()?.first;todayTriggers=result.getOrNull()?.second;error=result.isFailure
+            events=result.getOrNull()?.first;todayTriggers=result.getOrNull()?.second;corrections=result.getOrNull()?.third;error=result.isFailure
         }
     }
     val observed=b?.let{BmsFlags.alarms(it)}
@@ -1996,22 +2021,34 @@ private data class AnomalyListItem(val anomaly:BatteryAnomaly?=null,val alarm:Al
         DateField("结束",end,Modifier.weight(1f)){end=it;page=0}
     }
     val categories=listOf("全部","BMS告警","保护","自定义","SOC/Ah","离线计数","连接","其他")
-    Tabs(categories,filter){filter=it;page=0}
+    Tabs(categories.map{if(it=="SOC/Ah")"容量/SOC" else it},filter){filter=it;page=0}
     if(window==null){Text("请核对日期范围",color=amber);return}
     if(error)Text("报警历史读取失败",color=amber)
     state.error?.let{Text(it,color=amber,fontSize=12.sp)}
     if(events==null){Text("读取历史…",color=muted);return}
     var query by rememberSaveable{mutableStateOf("")}
     OutlinedTextField(query,{query=it;page=0},label={Text("搜索时间 / 事件 / ID")},singleLine=true,modifier=Modifier.fillMaxWidth())
-    val groups=remember(events,filter,query){BatteryHistoryEvents.groups(events.orEmpty().filter{(filter==0||categories[filter]==BatteryHistoryEvents.type(it.event))&&eventMatches(pack,it.at,it.event,query)})}
+    val groupedAt=remember(corrections){corrections.orEmpty().flatMap{a->a.jumps.map{it.after.at}}.toSet()}
+    val groups=remember(events,filter,query,groupedAt){BatteryHistoryEvents.groups(events.orEmpty().filter{
+        !(CapacityCorrection.jumpLabel(it)&&it.at in groupedAt)&&(filter==0||categories[filter]==BatteryHistoryEvents.type(it.event))&&eventMatches(pack,it.at,it.event,query)
+    })}
+    val projected=remember(corrections,filter,query){if(filter==0||filter==4)corrections.orEmpty().filter{a->
+        query.isBlank()||a.title.contains(query,true)||a.context?.state?.label?.contains(query,true)==true||a.jumps.any{eventMatches(pack,it.after.at,it.after.event,query)}
+    }else emptyList()}
     val custom=remember(state.events,pack,window,filter,query){if(filter==0||filter==3)state.events.filter{it.pack==pack&&it.at in window.from..window.to&&(eventMatches(pack,it.at,it.kind.name,query)||it.kind.label.contains(query,true))} else emptyList()}
-    val items=remember(groups,custom){(groups.map{it.first().at to (it to null)}+custom.map{it.at to (emptyList<BatteryLogPoint>() to it)}).sortedByDescending{it.first}}
+    val items=remember(groups,custom,projected){
+        val raw:List<Pair<Long,Triple<List<BatteryLogPoint>,AlarmEvent?,BatteryAnomaly?>>> = groups.map{it.first().at to Triple(it,null,null)}
+        val configured:List<Pair<Long,Triple<List<BatteryLogPoint>,AlarmEvent?,BatteryAnomaly?>>> = custom.map{it.at to Triple(emptyList(),it,null)}
+        val merged:List<Pair<Long,Triple<List<BatteryLogPoint>,AlarmEvent?,BatteryAnomaly?>>> = projected.map{it.end to Triple(emptyList(),null,it)}
+        (raw+configured+merged).sortedByDescending{it.first}
+    }
     val pages=((items.size+19)/20).coerceAtLeast(1);val current=page.coerceIn(0,pages-1)
     Text("${items.size} 组事件 · 首次观察不计新触发",fontSize=12.sp,color=muted)
     if(items.isEmpty())Text("暂无匹配报警记录",color=muted)
     items.drop(current*20).take(20).forEach{(_,entry)->
-        val r=entry.first.firstOrNull();val customEvent=entry.second
-        Card(colors=CardDefaults.cardColors(containerColor=panel)){
+        val r=entry.first.firstOrNull();val customEvent=entry.second;val correction=entry.third
+        if(correction!=null)AnomalyCard(pack,AnomalyListItem(anomaly=correction)){inspector=it}
+        else Card(colors=CardDefaults.cardColors(containerColor=panel)){
             Column(Modifier.fillMaxWidth().padding(9.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
                 if(r!=null){
                     Row(verticalAlignment=Alignment.CenterVertically){Text(r.event,Modifier.weight(1f),fontSize=13.sp,fontWeight=FontWeight.SemiBold,color=if(BatteryHistoryEvents.confirmed(r.event))amber else ink);if(entry.first.size>1)StatusLabel("${entry.first.size} 次观察")}

@@ -22,7 +22,8 @@ internal enum class NoticeKind(val label:String,val category:NoticeCategory,val 
     DELTA("压差提醒",NoticeCategory.BATTERY,true,true),
     TEMP("温度提醒",NoticeCategory.BATTERY,true,true),
     SOC_LOW("低电量提醒",NoticeCategory.BATTERY,true,true),
-    JUMP("SOC/Ah 跳变",NoticeCategory.DATA,true,false,60),
+    JUMP("SOC/Ah 变化 · 证据待核对",NoticeCategory.DATA,true,false,60),
+    CAPACITY_CORRECTION("疑似容量修正",NoticeCategory.DATA,true,false,60),
     COUNTER("离线计数 / 计数异常",NoticeCategory.DATA,false),
     CHARGE_START("充入开始",NoticeCategory.CHARGE,false),
     CHARGE_PAUSE("充入暂停 / 停止观察",NoticeCategory.CHARGE,true),
@@ -38,16 +39,20 @@ internal object NoticePrefs {
     const val TARGET="notice_target_soc"
     const val RANGE_ENABLED="notice_range_enabled"
     const val RANGE="notice_range_km"
+    const val CORRECTION_MAH="notice_correction_mah"
+    const val CORRECTION_SOC="notice_correction_soc"
     fun enabledKey(k:NoticeKind)="notice_enabled_"+k.name
     fun recoverKey(k:NoticeKind)="notice_recover_"+k.name
     fun coolKey(k:NoticeKind)="notice_cool_"+k.name
     fun durationKey(k:NoticeKind)="notice_duration_"+k.name
     val durationKinds=setOf(NoticeKind.DELTA,NoticeKind.TEMP,NoticeKind.SOC_LOW,NoticeKind.CHARGE_TARGET,NoticeKind.RANGE_LOW,NoticeKind.DEVICE_LINK)
     val booleanKeys=setOf(MASTER,TARGET_ENABLED,RANGE_ENABLED)+NoticeKind.entries.map{enabledKey(it)}+NoticeKind.entries.filter{it.canRecover}.map{recoverKey(it)}
-    val intKeys=setOf(TARGET,RANGE)+NoticeKind.entries.map{coolKey(it)}+durationKinds.map{durationKey(it)}
+    val intKeys=setOf(TARGET,RANGE,CORRECTION_MAH,CORRECTION_SOC)+NoticeKind.entries.map{coolKey(it)}+durationKinds.map{durationKey(it)}
     fun allowedInt(key:String,n:Int)=when(key){
         TARGET->n in 1..100
         RANGE->n in 1..300
+        CORRECTION_MAH->n in 50..50000
+        CORRECTION_SOC->n in 1..100
         else->when{
             NoticeKind.entries.any{coolKey(it)==key}->n in 0..3600
             durationKinds.any{durationKey(it)==key}->n in 1..120
@@ -62,6 +67,8 @@ internal object NoticePrefs {
     fun duration(c:Context,k:NoticeKind)=prefs(c).getInt(durationKey(k),if(k==NoticeKind.DEVICE_LINK)10 else 5).coerceIn(1,120)
     fun target(c:Context)=prefs(c).getInt(TARGET,85).coerceIn(1,100)
     fun range(c:Context)=prefs(c).getInt(RANGE,20).coerceIn(1,300)
+    fun correctionAh(c:Context)=prefs(c).getInt(CORRECTION_MAH,500).coerceIn(50,50000)/1000.0
+    fun correctionSoc(c:Context)=prefs(c).getInt(CORRECTION_SOC,2).coerceIn(1,100)
     fun targetEnabled(c:Context)=prefs(c).getBoolean(TARGET_ENABLED,false)
     fun rangeEnabled(c:Context)=prefs(c).getBoolean(RANGE_ENABLED,false)
     fun reminderKind(r:Reminder)=when(r){Reminder.DELTA->NoticeKind.DELTA;Reminder.TEMP->NoticeKind.TEMP;Reminder.SOC->NoticeKind.SOC_LOW}
@@ -150,10 +157,10 @@ internal object NoticeCenter {
         prefs(c).edit().putString("rows",a.toString()).apply()
         state.value=NoticeState(true,keep)
     }
-    @Synchronized fun record(c:Context,n:NoticeEntry,allowSystem:Boolean=true){
+    @Synchronized fun record(c:Context,n:NoticeEntry,allowSystem:Boolean=true,coalesce:Boolean=true){
         load(c);val s=state.value
         if(s.error!=null||s.rows.any{it.id==n.id}||NoticeRules.matchingActive(s.rows,n))return
-        val group=NoticeRules.grouping(s.rows,n)
+        val group=if(coalesce)NoticeRules.grouping(s.rows,n)else null
         if(group!=null){
             save(c,s.rows.map{if(it.id==group.id)it.copy(count=it.count+1,lastAt=n.at,read=false)else it})
             return
@@ -171,10 +178,51 @@ internal object NoticeCenter {
         if(s.error!=null||s.rows.none{it.pack==pack&&it.activeKey==key&&it.open})return
         save(c,s.rows.map{if(it.pack==pack&&it.activeKey==key&&it.open)it.copy(resolvedAt=at)else it})
     }
+    /** A classified group references its first original event; updates keep identity and only alert once as it crosses threshold. */
+    @Synchronized fun recordCorrection(c:Context,pack:String,a:BatteryAnomaly){
+        val first=a.jumps.firstOrNull()?.after?:return
+        if(a.kind!=BatteryAnomalyKind.CALIBRATION){
+            val j=a.jumps.first()
+            val n=NoticeEntry.of(pack,first.at,NoticeKind.JUMP,j.classification.label,
+                j.context.state.label+" · "+homeNum(j.changeAh,3)+" Ah 观测变化 · 积分 "+homeNum(j.integratedAh,3)+" Ah；不作为实测电量",event=first.event)
+            // Integral-consistent observations remain available but aren't a system anomaly.
+            record(c,n,allowSystem=j.classification!=CorrectionClass.CONSISTENT,coalesce=false)
+            return
+        }
+        load(c);val s=state.value
+        if(s.error!=null)return
+        val value=a.correctionAh?:return
+        val id=SharedEvidence.eventId(pack,first.at,first.event)
+        val old=s.rows.firstOrNull{it.id==id}
+        if(old!=null&&old.kind==NoticeKind.CAPACITY_CORRECTION&&old.count>=a.jumps.size&&old.lastAt>=a.end)return
+        val socChange=if(a.startSoc!=null&&a.endSoc!=null)kotlin.math.abs(a.endSoc!!-a.startSoc!!)else 0
+        val detail=(a.context?.state?.label?:"状态未知")+" · "+(a.startSoc?.let{"$it%"}?:"—")+" → "+(a.endSoc?.let{"$it%"}?:"—")+
+            " · 修正 "+homeNum(value,3)+" Ah · 事件积分 "+homeNum(a.integratedAh,3)+" Ah · 不计实际充放电"
+        var entry=NoticeEntry.of(pack,first.at,NoticeKind.CAPACITY_CORRECTION,"疑似容量修正",detail,event=first.event).copy(
+            id=id,count=a.jumps.size,lastAt=a.end,lastSystemAt=old?.lastSystemAt,read=false)
+        val crossed=kotlin.math.abs(value)>=NoticePrefs.correctionAh(c)||socChange>=NoticePrefs.correctionSoc(c)
+        val send=entry.lastSystemAt==null&&crossed&&NoticePrefs.master(c)&&NoticePrefs.system(c,entry.kind)&&
+            NoticeRules.eligibleSystem(NoticePrefs.cooldown(c,entry.kind),System.currentTimeMillis(),s.rows.filterNot{it.id==id},entry)&&NoticePublisher.canNotify(c,entry)
+        if(send)entry=entry.copy(lastSystemAt=System.currentTimeMillis())
+        save(c,listOf(entry)+s.rows.filterNot{it.id==id})
+        if(send)NoticePublisher.post(c,entry)
+    }
     fun raw(c:Context,pack:String,points:List<BatteryLogPoint>){
-        points.mapNotNull{NoticeRules.raw(pack,it)}.forEach{n->
-            if(n.recovery)n.activeKey?.let{resolve(c,pack,it,n.at)}
-            record(c,n)
+        points.forEach{p->
+            if(CapacityCorrection.jumpLabel(p)){
+                val from=(p.at-CapacityCorrection.GROUP_SPAN-2500).coerceAtLeast(0L)
+                // The raw event is committed before this bounded read. Reuse the same projection as the logs.
+                val group=runCatching{BmsArchiveStore.anomalies(c,pack,HistoryWindow(from,p.at),SessionStore.state.value.rows).firstOrNull{a->a.jumps.any{it.after.at==p.at&&it.after.event==p.event}}}.getOrNull()
+                if(group!=null)recordCorrection(c,pack,group)
+                else NoticeRules.raw(pack,p)?.let{record(c,it.copy(title="容量变化 · 证据暂不足"),coalesce=false)}
+            }else{
+                // No string formatting or notification work for routine samples.
+                if(!p.event.startsWith("BMS "))return@forEach
+                NoticeRules.raw(pack,p)?.let{n->
+                    if(n.recovery)n.activeKey?.let{resolve(c,pack,it,n.at)}
+                    record(c,n)
+                }
+            }
         }
     }
     fun reconcileFlags(c:Context,pack:String,b:Battery,wall:Long,conditionKeys:Set<Reminder>,customEnabled:Boolean){
