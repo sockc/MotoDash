@@ -83,6 +83,16 @@ object BmsArchiveStore{
         val filter=if(eventOnly)" AND event != '' AND event != '跳变前' AND event != '跳变后'" else telemetryWhere(events,false)
         db(context).readableDatabase.rawQuery("SELECT "+telemetryColumns+" FROM telemetry WHERE pack=? AND at BETWEEN ? AND ?"+filter+" ORDER BY at ASC,CASE WHEN event='连接/恢复' THEN 0 ELSE 1 END,event ASC",arrayOf(pack,window.from.toString(),window.to.toString())).use{c->while(c.moveToNext())visit(readPoint(c))}
     }
+    internal fun visitCanonicalTelemetry(context:Context,pack:String,window:HistoryWindow,visit:(CanonicalLogSample)->Unit){
+        val stream=CanonicalLogStream(visit)
+        visitTelemetry(context,pack,window){stream.accept(it)}
+        stream.finish()
+    }
+    internal fun logEvidence(context:Context,pack:String,window:LogInterval,gaps:List<LogInterval> = emptyList()):LogAudit{
+        val builder=LogEvidenceBuilder(window,gaps)
+        visitTelemetry(context,pack,HistoryWindow(window.start,window.end)){builder.accept(it)}
+        return builder.result()
+    }
     internal fun anomalies(context:Context,pack:String,window:HistoryWindow):List<BatteryAnomaly>{
         val builder=BatteryAnomalyBuilder(window)
         visitTelemetry(context,pack,HistoryWindow((window.from-2500L).coerceAtLeast(0L),window.to)){builder.accept(it)}

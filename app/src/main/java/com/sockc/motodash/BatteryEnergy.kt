@@ -33,7 +33,7 @@ internal class ParkingEvidence(sessions:List<SessionRecord>){
     private var gapOut:Double?=null;private var gapIn:Double?=null;private var gaps=0
     private fun close(){active?.let{recent.addLast(it);if(recent.size>30)recent.removeFirst();count++};active=null}
     private val bands=sortedMapOf<Double,VoltageBand>()
-    fun accept(p:BatteryLogPoint){
+    fun accept(p:BatteryLogPoint,breakBefore:Boolean=false,counterBreak:Boolean=false){
         val a=prev
         if(a!=null&&p.at<=a.at)return
         prev=p
@@ -48,8 +48,8 @@ internal class ParkingEvidence(sessions:List<SessionRecord>){
         while(span<spans.size&&spans[span].end<=a.at)span++
         if(span<spans.size&&spans[span].start<p.at){close();return}
         fun stationary(x:BatteryLogPoint)=x.speed?.let{it.isFinite()&&it in 0.0..0.5}==true&&x.current.isFinite()&&x.current>=0&&x.power>=0&&x.voltage.isFinite()&&x.voltage>0
-        val d=CounterReconciliation.between(a.at,p.at,a.cumIn,a.cumOut,p.cumIn,p.cumOut)
-        if(dt>35||p.event=="连接/恢复"||a.speed==null||p.speed==null||a.source!=p.source||a.source !in setOf("GPS","FUSED","VEHICLE")){
+        val d=if(counterBreak)null else CounterReconciliation.between(a.at,p.at,a.cumIn,a.cumOut,p.cumIn,p.cumOut)
+        if(breakBefore||dt>35||p.event=="连接/恢复"||a.speed==null||p.speed==null||a.source!=p.source||a.source !in setOf("GPS","FUSED","VEHICLE")){
             close();unknown+=dt;gaps++
             if(d!=null){gapOut=(gapOut?:0.0)+d.output;gapIn=(gapIn?:0.0)+d.input}
             return
