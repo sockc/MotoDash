@@ -35,7 +35,7 @@ object SurfaceProbeLayout{
         }?.takeIf{it.usable&&it.height/density>=30&&it.width/density>=220}
         // Split cards are identified by their share of the actual surface, not by
         // absolute pixels (a large split card must never become a full-screen page).
-        val wide=area.width>=width*.72f&&area.width/density>=480&&area.height/density>=180&&area.width>=area.height*1.10f
+        val wide=area.width>=width*.72f&&area.width/density>=600&&area.height/density>=220&&area.width>=area.height*1.10f
         return ProbeLayout(area,wide,upper)
     }
 }
