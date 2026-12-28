@@ -98,7 +98,7 @@ class MonitorService:Service(){
             when(r.evidence?.chargeProof?.phase){
                 ChargePhase.CHARGING->if(r.end-r.start in 0..120000L)NoticeCenter.record(this,NoticeRules.session(r,NoticeKind.CHARGE_START))
                 ChargePhase.PAUSED->NoticeCenter.record(this,NoticeRules.session(r,NoticeKind.CHARGE_PAUSE))
-                ChargePhase.COMPLETE,ChargePhase.REVIEW->NoticeCenter.record(this,NoticeRules.session(r,NoticeKind.CHARGE_END))
+                ChargePhase.COMPLETE,ChargePhase.REVIEW->{NoticeCenter.record(this,NoticeRules.session(r,NoticeKind.CHARGE_END));CorrectionNoticeQueue.sessionFinished(this,r)}
                 else->Unit
             }
         }
@@ -158,7 +158,7 @@ class MonitorService:Service(){
             val verified=k?.let{BatteryEngineStore.load(this@MonitorService,it)}?.let{it.verifiedIn&&it.verifiedOut}==true
             charges?.step(sample?.copy(elapsed=d.batteryAt,wall=wall-(t-d.batteryAt)),allow&&tracker.liveRide!=null,verified,ChargeBills.state.value.keys)?.forEach(::saveCharge)
             val updatedTrip=tracker.liveRide
-            if(priorTrip?.qualified==true&&priorTrip.id!=updatedTrip?.id)NoticeCenter.record(this@MonitorService,NoticeRules.session(priorTrip,NoticeKind.RIDE_END))
+            if(priorTrip?.qualified==true&&priorTrip.id!=updatedTrip?.id){NoticeCenter.record(this@MonitorService,NoticeRules.session(priorTrip,NoticeKind.RIDE_END));CorrectionNoticeQueue.sessionFinished(this@MonitorService,priorTrip)}
             val rideDistance=if(updatedTrip!=null&&priorTrip!=null&&updatedTrip.id==priorTrip.id)(updatedTrip.km-priorTrip.km).coerceAtLeast(0.0) else 0.0
             RangeLearningStore.select(this@MonitorService,k,speed?.source?:RangeLearningStore.state.value.source)
             val pairedEnergy=energy?.takeIf{historySpeed!=null&&kotlin.math.abs(historySpeed.at-d.batteryAt)<=1500}
@@ -190,15 +190,17 @@ class MonitorService:Service(){
                     physicalPoint?.let{BmsArchiveStore.saveTelemetry(this@MonitorService,k,listOf(it.copy(event="")))}
                     alerts.forEach{NoticeCenter.record(this@MonitorService,NoticeRules.threshold(it))}
                 }
-                NoticeCenter.reconcileFlags(this@MonitorService,k,b,at,ReminderEngine.conditions(b,alertPrefs),alertPrefs.alerts)
+                val conditions=ReminderEngine.conditions(b,alertPrefs)
+                NoticeCenter.reconcileFlags(this@MonitorService,k,b,at,conditions,alertPrefs.alerts)
                 if(UnifiedBatteryStatus.low(b)&&Reminder.SOC !in warning.active){
-                    val key="builtin_low_soc"
+                    val key=NoticeProjection.LOW_KEY
                     if(NoticeCenter.state.value.rows.none{it.pack==k&&it.activeKey==key&&it.open}){
                         val e="BMS 低电量提示"
                         physicalPoint?.let{BmsArchiveStore.saveTelemetry(this@MonitorService,k,listOf(it.copy(event=e)))}
                         NoticeCenter.record(this@MonitorService,NoticeEntry.of(k,at,NoticeKind.SOC_LOW,"低电量提示","BMS 原始电量 ${b.soc}% · 共用车机提示阈值",event=e.takeIf{physicalPoint!=null},activeKey=key))
                     }
-                }else if(!UnifiedBatteryStatus.low(b))NoticeCenter.resolve(this@MonitorService,k,"builtin_low_soc",at)
+                }
+                NoticeCenter.reconcileLowSoc(this@MonitorService,k,at,UnifiedBatteryStatus.low(b),alertPrefs.alerts&&(Reminder.SOC in conditions||Reminder.SOC in warning.active))
             }
             noticeObserver.observe(this@MonitorService,t,wall,b,d.batteryAt,k,address?.let(SessionStore::pack),allow||aa,charges?.present,alertPrefs,physicalPoint){
                 if(b==null||k==null)null else {
@@ -315,7 +317,7 @@ class MonitorService:Service(){
     private fun stopLogs(message:String){logIndex=null;logSentAt=0;data.update{it.copy(logs=it.logs.stop(message))}}
     private fun finishSession(reason:String="监控停止"){
         val wasRide=tracker.liveRide!=null||rideGate.admitted
-        tracker.finish(gap=true)?.let{SessionStore.save(this,it);NoticeCenter.record(this,NoticeRules.session(it.record,NoticeKind.RIDE_END))}
+        tracker.finish(gap=true)?.let{SessionStore.save(this,it);NoticeCenter.record(this,NoticeRules.session(it.record,NoticeKind.RIDE_END));CorrectionNoticeQueue.sessionFinished(this,it.record)}
         rideGate.reset(reason);lastEnergy=null;RangeLearningStore.step(this,null,System.currentTimeMillis())
         packKey=null;reminders.reset()
         data.update{it.copy(session=null,tripLive=null,recording=false,reminders=emptySet(),rideEndReason=if(wasRide)reason else it.rideEndReason)}

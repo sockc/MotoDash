@@ -38,7 +38,7 @@ class BatteryLogSampler{
         while(recent.isNotEmpty()&&wall-recent.first().at>60000)recent.removeFirst()
         val out=mutableListOf<BatteryLogPoint>()
         if(chargeStop.step(elapsed,b.current,b.power,b.soc,riding||speed?.kmh?.let{it>=2}==true))out+=p.copy(event="BMS 充入停止观察（低SOC，原因未知）")
-        val currentAlarms=BmsFlags.alarms(b)
+        val currentAlarms=UnifiedBatteryStatus.reported(b)
         val prior=alarms
         (currentAlarms-(prior?:emptySet())).forEach{out+=p.copy(event="BMS "+(if(prior==null)"首次观察 " else "触发 ")+it)}
         if(prior!=null)(prior-currentAlarms).forEach{out+=p.copy(event="BMS 恢复 "+it)}

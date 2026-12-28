@@ -81,7 +81,7 @@ internal data class NoticeEntry(
     val systemStatus:String?=null,val lastAttemptAt:Long?=null,val mergedInto:String?=null
 ){
     val focus get()=event?.let{EventFocus.of(pack,at,it,title)}
-    val open get()=activeKey!=null&&!recovery&&resolvedAt==null
+    val open get()=activeKey!=null&&!recovery&&resolvedAt==null&&mergedInto==null
     companion object{
         fun of(pack:String,at:Long,kind:NoticeKind,title:String,detail:String,event:String?=null,sessionId:String?=null,
             activeKey:String?=null,recovery:Boolean=false,stable:String=event?:title)=NoticeEntry(
@@ -99,8 +99,40 @@ internal data class NoticeEntry(
         .put("event",event.orEmpty()).put("session",sessionId.orEmpty()).put("active",activeKey.orEmpty()).put("recovery",recovery).put("read",read)
         .put("resolved",resolvedAt?:0).put("count",count).put("last",lastAt).put("system",lastSystemAt?:0).put("systemStatus",systemStatus.orEmpty()).put("attempt",lastAttemptAt?:0).put("mergedInto",mergedInto.orEmpty())
 }
+/** Normalize legacy low-SOC keys and only follow verified same-pack alias links.
+ * Invalid or orphaned aliases become individually visible rather than hiding evidence. */
+internal object NoticeProjection {
+    const val LOW_KEY="SOC"
+    fun normalize(input:List<NoticeEntry>):List<NoticeEntry>{
+        val rows=input.map{if(it.kind==NoticeKind.SOC_LOW&&it.activeKey=="builtin_low_soc")it.copy(activeKey=LOW_KEY)else it}
+        val byId=rows.associateBy{it.id}
+        fun compatible(a:NoticeEntry,b:NoticeEntry)=a.pack==b.pack&&(
+            a.kind==NoticeKind.SOC_LOW&&b.kind==NoticeKind.SOC_LOW||
+            a.kind in setOf(NoticeKind.JUMP,NoticeKind.CAPACITY_CORRECTION)&&b.kind in setOf(NoticeKind.JUMP,NoticeKind.CAPACITY_CORRECTION))
+        fun target(row:NoticeEntry):String?{
+            var cur=row;val seen=hashSetOf(row.id)
+            while(true){
+                val ref=cur.mergedInto?:break
+                val next=byId[ref]?:return null
+                if(!seen.add(next.id)||!compatible(row,next))return null
+                cur=next
+            }
+            return cur.id.takeUnless{it==row.id}
+        }
+        val flat=rows.map{it.copy(mergedInto=target(it))}
+        val keep=flat.filter{it.open&&it.kind==NoticeKind.SOC_LOW&&it.activeKey==LOW_KEY}.groupBy{it.pack}
+            .mapValues{(_,group)->group.minWith(compareBy<NoticeEntry>{it.at}.thenBy{it.id}).id}
+        val merged=flat.map{row->
+            val primary=keep[row.pack]
+            if(primary!=null&&row.open&&row.kind==NoticeKind.SOC_LOW&&row.activeKey==LOW_KEY&&row.id!=primary)
+                row.copy(mergedInto=primary) else row
+        }
+        val links=merged.associateBy{it.id}
+        return merged.map{row->val target=row.mergedInto?.let{links[it]?.mergedInto};if(target!=null)row.copy(mergedInto=target)else row}
+    }
+}
 internal data class NoticeState(val loaded:Boolean=false,val rows:List<NoticeEntry> = emptyList(),val error:String?=null){
-    val visibleRows get()=rows.filter{entry->entry.mergedInto==null||rows.none{it.id==entry.mergedInto}}
+    val visibleRows get()=rows.filter{it.mergedInto==null}
     val unread get()=visibleRows.count{!it.read}
 }
 /** Notification metadata is a pointer to original logs/sessions, never a replacement for them. */
@@ -148,7 +180,7 @@ internal object NoticeCenter {
         if(state.value.loaded)return
         runCatching{
             val a=JSONArray(prefs(c).getString("rows","[]"))
-            List(a.length()){NoticeEntry.decode(a.getJSONObject(it))}.distinctBy{it.id}.sortedByDescending{it.lastAt}
+            NoticeProjection.normalize(List(a.length()){NoticeEntry.decode(a.getJSONObject(it))}.distinctBy{it.id}).sortedByDescending{it.lastAt}
         }.onSuccess{state.value=NoticeState(true,it)}.onFailure{state.value=NoticeState(true,error="通知中心读取失败，原记录保留")}
     }
     @Volatile private var historicalSignature:List<String>?=null
@@ -171,23 +203,29 @@ internal object NoticeCenter {
     internal fun mergeBackup(old:String,new:String):String{
         val a=decodeBackup(old);val b=decodeBackup(new)
         val rows=(a+b).groupBy{it.id}.values.map{group->
-            val first=group.first();require(group.all{it.pack==first.pack&&it.at==first.at})
+            val first=group.first()
+            require(group.all{it.pack==first.pack&&(it.at==first.at||
+                first.sessionId!=null&&it.sessionId==first.sessionId&&it.kind==first.kind&&
+                it.event==null&&first.event==null&&it.activeKey==null&&first.activeKey==null&&
+                it.kind in setOf(NoticeKind.CHARGE_START,NoticeKind.CHARGE_PAUSE,NoticeKind.CHARGE_END,NoticeKind.CHARGE_TARGET,NoticeKind.RIDE_END))})
             val latest=group.maxByOrNull{it.lastAt}!!
             latest.copy(read=group.any{it.read},resolvedAt=group.mapNotNull{it.resolvedAt}.maxOrNull(),
                 count=group.maxOf{it.count},lastSystemAt=group.mapNotNull{it.lastSystemAt}.maxOrNull(),lastAttemptAt=group.mapNotNull{it.lastAttemptAt}.maxOrNull(),
-                mergedInto=group.mapNotNull{it.mergedInto}.firstOrNull())
+                mergedInto=latest.mergedInto)
         }.sortedByDescending{it.lastAt}
         val aout=JSONArray()
-        val keep=(rows.filter{it.open}+rows.filterNot{it.open}.take((LIMIT-rows.count{it.open}).coerceAtLeast(0))).distinctBy{it.id}
-        keep.forEach{aout.put(it.encode())};return aout.toString()
+        val normalized=NoticeProjection.normalize(rows)
+        val keep=(normalized.filter{it.open}+normalized.filterNot{it.open}.take((LIMIT-normalized.count{it.open}).coerceAtLeast(0))).distinctBy{it.id}
+        NoticeProjection.normalize(keep).forEach{aout.put(it.encode())};return aout.toString()
     }
     private fun save(c:Context,rows:List<NoticeEntry>){
-        val sorted=rows.sortedByDescending{it.lastAt}
+        val sorted=NoticeProjection.normalize(rows).sortedByDescending{it.lastAt}
         // Preserve active unresolved entries first; ordinary entries are limited. Raw events are retained separately.
         val keep=(sorted.filter{it.open}+sorted.filterNot{it.open}.take((LIMIT-sorted.count{it.open}).coerceAtLeast(0))).distinctBy{it.id}.sortedByDescending{it.lastAt}
-        val a=JSONArray();keep.forEach{a.put(it.encode())}
+        val retained=NoticeProjection.normalize(keep)
+        val a=JSONArray();retained.forEach{a.put(it.encode())}
         runCatching{prefs(c).edit().putString("rows",a.toString()).apply()}
-            .onSuccess{state.value=NoticeState(true,keep)}.onFailure{state.value=state.value.copy(error="通知记录保存失败，保留已读取历史")}
+            .onSuccess{state.value=NoticeState(true,retained)}.onFailure{state.value=state.value.copy(error="通知记录保存失败，保留已读取历史")}
     }
     @Synchronized fun record(c:Context,n:NoticeEntry,allowSystem:Boolean=true,coalesce:Boolean=true){
         load(c);val s=state.value
@@ -214,10 +252,10 @@ internal object NoticeCenter {
     @Synchronized fun resolve(c:Context,pack:String,key:String,at:Long){
         load(c);val s=state.value
         if(s.error!=null||s.rows.none{it.pack==pack&&it.activeKey==key&&it.open})return
-        save(c,s.rows.map{if(it.pack==pack&&it.activeKey==key&&it.open)it.copy(resolvedAt=at)else it})
+        save(c,s.rows.map{if(it.pack==pack&&it.activeKey==key&&!it.recovery&&it.resolvedAt==null)it.copy(resolvedAt=at)else it})
     }
     /** A classified group references its first original event; updates keep identity and only alert once as it crosses threshold. */
-    @Synchronized fun recordCorrection(c:Context,pack:String,a:BatteryAnomaly,allowSystem:Boolean=true,preserveRead:Boolean=false){
+    @Synchronized fun recordCorrection(c:Context,pack:String,a:BatteryAnomaly,allowSystem:Boolean=true,preserveRead:Boolean=false,inherited:List<NoticeEntry> = emptyList()){
         val first=a.jumps.firstOrNull()?.after?:return
         if(a.kind!=BatteryAnomalyKind.CALIBRATION){
             val j=a.jumps.first()
@@ -226,7 +264,12 @@ internal object NoticeCenter {
             // Integral-consistent observations remain available but aren't a system anomaly.
             if(preserveRead){
                 load(c);val stateNow=state.value;val old=stateNow.rows.firstOrNull{it.id==n.id}
-                if(stateNow.error==null&&old!=null)save(c,stateNow.rows.map{if(it.id==old.id)it.copy(title=n.title,detail=n.detail)else it})
+                if(stateNow.error==null&&(old!=null||inherited.isNotEmpty())){
+                    val prior=listOfNotNull(old).ifEmpty{inherited}
+                    val updated=n.copy(read=prior.all{it.read},lastSystemAt=prior.mapNotNull{it.lastSystemAt}.maxOrNull(),
+                        lastAttemptAt=prior.mapNotNull{it.lastAttemptAt}.maxOrNull(),systemStatus=old?.systemStatus?:"历史核对 · 不补发")
+                    if(updated!=old)save(c,listOf(updated)+stateNow.rows.filterNot{it.id==n.id})
+                }
             }else record(c,n,allowSystem=allowSystem&&j.classification!=CorrectionClass.CONSISTENT,coalesce=false)
             return
         }
@@ -243,10 +286,11 @@ internal object NoticeCenter {
         val crossed=kotlin.math.abs(value)>=NoticePrefs.correctionAh(c,pack)||socChange>=NoticePrefs.correctionSoc(c,pack)
         val related=a.jumps.map{SharedEvidence.eventId(pack,it.after.at,it.after.event)}.toSet()
         val older=s.rows.filter{it.id!=id&&it.id in related&&it.kind in setOf(NoticeKind.JUMP,NoticeKind.CAPACITY_CORRECTION)}
-        if(old!=null&&old.kind==NoticeKind.CAPACITY_CORRECTION&&old.count>=a.jumps.size&&old.lastAt>=a.end&&older.all{it.mergedInto==id}&&old.detail==entry.detail)return
+        if(old!=null&&old.kind==NoticeKind.CAPACITY_CORRECTION&&old.count==a.jumps.size&&old.lastAt==a.end&&old.mergedInto==null&&older.all{it.mergedInto==id}&&old.detail==entry.detail)return
         if(preserveRead){
-            val prior=listOfNotNull(old)+older
-            entry=entry.copy(read=prior.isNotEmpty()&&prior.all{it.read},systemStatus=old?.systemStatus?:"历史归组 · 不补发")
+            val prior=(listOfNotNull(old)+older).ifEmpty{inherited}
+            entry=entry.copy(read=prior.isNotEmpty()&&prior.all{it.read},systemStatus=old?.systemStatus?:"历史归组 · 不补发",
+                lastSystemAt=prior.mapNotNull{it.lastSystemAt}.maxOrNull(),lastAttemptAt=prior.mapNotNull{it.lastAttemptAt}.maxOrNull())
         }
         if(older.isNotEmpty()){
             entry=entry.copy(lastSystemAt=(older.mapNotNull{it.lastSystemAt}+listOfNotNull(entry.lastSystemAt)).maxOrNull(),
@@ -269,48 +313,67 @@ internal object NoticeCenter {
         }
     }
     /** Reclassify old notification metadata by original reference; never emit notifications during restoration. */
-    fun reconcileHistorical(c:Context){
+    fun reconcileHistorical(c:Context,finished:SessionRecord?=null){
         load(c)
-        val old=state.value.visibleRows.filter{it.kind in setOf(NoticeKind.JUMP,NoticeKind.CAPACITY_CORRECTION)&&it.event in setOf("Ah 异常","SOC 跳变","SOC/Ah 跳变")}
+        val old=state.value.rows.filter{it.kind in setOf(NoticeKind.JUMP,NoticeKind.CAPACITY_CORRECTION)&&it.event in setOf("Ah 异常","SOC 跳变","SOC/Ah 跳变")&&
+            (finished==null||it.pack==finished.pack&&it.lastAt>=finished.start-CapacityCorrection.GROUP_SPAN&&it.at<=finished.end+300000L+CapacityCorrection.GROUP_SPAN)}
         if(old.isEmpty())return
-        val fingerprint=old.map{it.id+":"+it.lastAt}
-        if(historicalSignature==fingerprint)return
-        val sessions=runCatching{SessionStore.all(c)}.getOrDefault(SessionStore.state.value.rows)
+        val fingerprint=old.map{it.id+":"+it.lastAt+":"+it.mergedInto}
+        if(finished==null&&historicalSignature==fingerprint)return
+        // Session store worker provides a commit barrier; never block sampling or hold the notice lock.
+        val sessions=runCatching{SessionStore.all(c)}.getOrNull()?:return
+        if(finished!=null&&sessions.none{it.id==finished.id&&it.end>=finished.end})return
         old.groupBy{it.pack}.forEach{(pack,rows)->
             val ordered=rows.sortedBy{it.at}
             var group=mutableListOf<NoticeEntry>()
             fun applyGroup(){
                 if(group.isEmpty())return
                 val from=group.first().at
-                val to=group.last().at
-                val ids=group.map{it.id}.toSet()
-                runCatching{BmsArchiveStore.anomalies(c,pack,HistoryWindow(from,to),sessions)}.getOrNull()?.filter{a->
-                    a.jumps.any{SharedEvidence.eventId(pack,it.after.at,it.after.event) in ids}
-                }?.forEach{recordCorrection(c,pack,it,allowSystem=false,preserveRead=true)}
+                val to=group.maxOf{it.lastAt}
+                val prior=group.toList()
+                val groups=runCatching{BmsArchiveStore.anomalies(c,pack,HistoryWindow(from,to),sessions,finished?.id)}.getOrNull()?:return
+                groups.filter{a->a.jumps.any{j->prior.any{r->
+                    r.id==SharedEvidence.eventId(pack,j.after.at,j.after.event)||
+                    r.kind==NoticeKind.CAPACITY_CORRECTION&&j.after.at in r.at..r.lastAt
+                }}}.sortedBy{it.start}.forEach{a->
+                    val inherit=prior.filter{r->a.jumps.any{j->r.id==SharedEvidence.eventId(pack,j.after.at,j.after.event)||
+                        r.kind==NoticeKind.CAPACITY_CORRECTION&&j.after.at in r.at..r.lastAt}}
+                    recordCorrection(c,pack,a,allowSystem=false,preserveRead=true,inherited=inherit)
+                }
             }
             ordered.forEach{r->
-                if(group.isNotEmpty()&&r.at-group.last().at>CapacityCorrection.GROUP_SPAN){applyGroup();group=mutableListOf()}
+                if(group.isNotEmpty()&&r.at-group.maxOf{it.lastAt}>CapacityCorrection.GROUP_SPAN){applyGroup();group=mutableListOf()}
                 group.add(r)
             }
             applyGroup()
         }
-        historicalSignature=state.value.visibleRows.filter{it.kind in setOf(NoticeKind.JUMP,NoticeKind.CAPACITY_CORRECTION)&&it.event in setOf("Ah 异常","SOC 跳变","SOC/Ah 跳变")}.map{it.id+":"+it.lastAt}
+        if(finished==null)historicalSignature=state.value.rows.filter{it.kind in setOf(NoticeKind.JUMP,NoticeKind.CAPACITY_CORRECTION)&&it.event in setOf("Ah 异常","SOC 跳变","SOC/Ah 跳变")}.map{it.id+":"+it.lastAt+":"+it.mergedInto}
     }
     fun reconcileFlags(c:Context,pack:String,b:Battery,wall:Long,conditionKeys:Set<Reminder>,customEnabled:Boolean){
-        load(c);val flags=BmsFlags.alarms(b)
+        load(c);val flags=UnifiedBatteryStatus.reported(b)
         state.value.rows.filter{it.pack==pack&&it.open}.forEach{n->
             val key=n.activeKey?:return@forEach
             if(n.kind in setOf(NoticeKind.PROTECT,NoticeKind.WARNING)&&key !in flags)resolve(c,pack,key,wall)
-            else if(customEnabled&&Reminder.entries.any{it.name==key}&&n.kind in setOf(NoticeKind.DELTA,NoticeKind.TEMP,NoticeKind.SOC_LOW)&&conditionKeys.none{it.name==key}){
+            else if(customEnabled&&key!=NoticeProjection.LOW_KEY&&Reminder.entries.any{it.name==key}&&n.kind in setOf(NoticeKind.DELTA,NoticeKind.TEMP)&&conditionKeys.none{it.name==key}){
                 resolve(c,pack,key,wall)
                 record(c,NoticeEntry.of(pack,wall,n.kind,n.title+" · 恢复观察","已观察到当前读数不再满足提醒条件；不推断离线期间恢复时间。",activeKey=key,recovery=true,stable="恢复|"+key),true)
             }
         }
     }
+    /** Built-in and custom SOC share one active episode. Hysteresis remains in ReminderEngine. */
+    @Synchronized fun reconcileLowSoc(c:Context,pack:String,at:Long,rawLow:Boolean,customCondition:Boolean){
+        load(c)
+        if(rawLow||customCondition)return
+        val old=state.value.rows.firstOrNull{it.pack==pack&&it.kind==NoticeKind.SOC_LOW&&it.open}?:return
+        resolve(c,pack,NoticeProjection.LOW_KEY,at)
+        record(c,NoticeEntry.of(pack,at,NoticeKind.SOC_LOW,"低电量提醒 · 恢复观察","当前 BMS 电量已不满足内置及有效自定义低电量条件。",activeKey=NoticeProjection.LOW_KEY,recovery=true,stable="SOC恢复|"+old.id))
+    }
     @Synchronized fun read(c:Context,id:String){
         load(c);val s=state.value
-        if(s.error==null&&s.rows.any{(it.id==id||it.mergedInto==id)&&!it.read})save(c,s.rows.map{if(it.id==id||it.mergedInto==id)it.copy(read=true)else it})
-        NoticePublisher.dismiss(c,id)
+        val root=resolveNotice(id)?.id?:id
+        val ids=s.rows.filter{it.id==root||it.mergedInto==root}.map{it.id}.toSet()+id
+        if(s.error==null&&s.rows.any{it.id in ids&&!it.read})save(c,s.rows.map{if(it.id in ids)it.copy(read=true)else it})
+        ids.forEach{NoticePublisher.dismiss(c,it)}
     }
     @Synchronized fun allRead(c:Context){
         load(c);val s=state.value
@@ -370,6 +433,14 @@ internal object CorrectionNoticeQueue{
     private val worker=java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
     private val pending=mutableMapOf<String,MutableMap<Pair<Long,String>,BatteryLogPoint>>()
     private var scheduled=false
+    private val finalSeen=LinkedHashMap<String,Long>()
+    @Synchronized fun sessionFinished(c:Context,r:SessionRecord){
+        if(!r.qualified||finalSeen[r.id]==r.end)return
+        finalSeen[r.id]=r.end
+        while(finalSeen.size>128)finalSeen.remove(finalSeen.keys.first())
+        val app=c.applicationContext
+        worker.schedule({runCatching{NoticeCenter.reconcileHistorical(app,r)}},1000L,java.util.concurrent.TimeUnit.MILLISECONDS)
+    }
     @Synchronized fun enqueue(c:Context,pack:String,points:List<BatteryLogPoint>){
         val map=pending.getOrPut(pack){mutableMapOf()}
         points.forEach{map[it.at to it.event]=it}
