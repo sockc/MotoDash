@@ -9,6 +9,11 @@ public class SmartPolicyTest {
         p.arm(100);check(p.expire(90100));check(!p.onFrame(91000));
         p.arm(0);p.cancel();check(!p.onFrame(8000));
         check(SmartPolicy.fresh(4600,100));check(!SmartPolicy.fresh(4601,100));check(!SmartPolicy.fresh(0,-1));
-        System.out.println("PASS smart policy");
+        p.resetRetry();check(p.nextRetry()==5000);
+        check(p.reserveLaunch(100));check(!p.reserveLaunch(100));check(p.launchRemaining(100)==150000);
+        check(!p.reserveLaunch(150099));check(p.reserveLaunch(150100));
+        p.arm(150100);check(!p.reserveLaunch(300200));p.cancel();check(p.reserveLaunch(300200));
+        System.out.println("PASS smart policy and initialization cooldown");
     }
 }
+
