@@ -5,6 +5,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <queries><package android:name="com.niu.cloud"/></queries>
     <application android:allowBackup="false" android:label="MotoDash Smart BLE" android:theme="@android:style/Theme.Material.NoActionBar">
         <activity android:name=".ProbeActivity" android:exported="true">
@@ -13,3 +14,4 @@
         <service android:name=".SmartService" android:exported="false" android:foregroundServiceType="connectedDevice"/>
     </application>
 </manifest>
+
