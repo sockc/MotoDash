@@ -15,30 +15,37 @@ public final class ProbeActivity extends Activity {
     private final Handler h=new Handler(Looper.getMainLooper());
     private final ArrayList<BluetoothDevice> devices=new ArrayList<>();
     private Spinner picker;
-    private Button start, stop, launch, refresh, rootCheck, verify;
+    private Button start, stop, launch, refresh, rootCheck, verify, parkedStart;
     private TextView rootState;
     private boolean checking;
     private TextView speed, log;
-    private CheckBox auto;
+    private CheckBox auto, resumeBt;
+    private long parkedUntil=-1;
+    private boolean parkedAutoStop;
+    private android.content.SharedPreferences prefs;
     private final Runnable render=new Runnable(){@Override public void run(){draw();h.postDelayed(this,1000);}};
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(16,24,16,12);
-        TextView title=new TextView(this);title.setText("MotoDash Smart BLE V0.2");title.setTextSize(23);root.addView(title);
-        TextView info=new TextView(this);info.setText("独立测试 · 标准BLE · 无GPS\n锁屏保持监听；只在链路断开时有限重连。停车初始化官方，不自动弹出界面。");root.addView(info);
-        SmartService.restore(this);
+        TextView title=new TextView(this);title.setText("MotoDash Smart BLE V0.3");title.setTextSize(23);root.addView(title);
+        TextView info=new TextView(this);info.setText("独立测试 · 标准BLE · 无GPS\n锁屏保持监听；只在链路断开时有限重连。停车一键启动可按需初始化；后台不弹出官方界面。");root.addView(info);
+        SmartService.restore(this);prefs=getSharedPreferences("settings",MODE_PRIVATE);
         picker=new Spinner(this);root.addView(picker);
         LinearLayout row1=new LinearLayout(this);root.addView(row1);
-        refresh=small(row1,"刷新设备",v->load());start=small(row1,"开始监听",v->begin());
+        refresh=small(row1,"刷新设备",v->load());start=small(row1,"开始监听",v->begin(false));
+        parkedStart=button(root,"停车一键启动（连接后按需初始化）",v->confirmParked());
         speed=new TextView(this);speed.setTextSize(26);root.addView(speed);
         rootState=new TextView(this);root.addView(rootState);
         LinearLayout row2=new LinearLayout(this);root.addView(row2);
         rootCheck=small(row2,"检测/授权 Root",v->checkRoot());verify=small(row2,"核验官方已停止",v->send(SmartService.VERIFY));
-        auto=new CheckBox(this);auto.setText("本次启动官方后，收到有效帧时自动Root停止（默认关闭）");root.addView(auto);
+        auto=new CheckBox(this);auto.setText("初始化后自动Root停止（记忆设置，启动时确认）");auto.setChecked(prefs.getBoolean("autoStop",false));root.addView(auto);
+        auto.setOnCheckedChangeListener((b1,checked)->prefs.edit().putBoolean("autoStop",checked).apply());
+        resumeBt=new CheckBox(this);resumeBt.setText("蓝牙恢复时自动重连（本次监听期间）");resumeBt.setChecked(prefs.getBoolean("autoResume",true));root.addView(resumeBt);
+        resumeBt.setOnCheckedChangeListener((b1,checked)->prefs.edit().putBoolean("autoResume",checked).apply());
         launch=button(root,"停车：启动官方 App 初始化",v->launchOfficial());
         LinearLayout row3=new LinearLayout(this);root.addView(row3);
         small(row3,"取消自动停止",v->{if(SmartService.active)send(SmartService.CANCEL);auto.setChecked(false);});
-        stop=small(row3,"停止监听",v->send(SmartService.STOP));
+        stop=small(row3,"停止监听",v->{parkedUntil=-1;send(SmartService.STOP);});
         LinearLayout row4=new LinearLayout(this);root.addView(row4);
         small(row4,"复制报告",v->{getSystemService(android.content.ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Smart BLE",SmartService.snapshot()));});
         small(row4,"官方入口检查",v->inspectOfficial());
@@ -72,41 +79,67 @@ public final class ProbeActivity extends Activity {
         devices.clear();ArrayList<String> names=new ArrayList<>();
         BluetoothManager bm=getSystemService(BluetoothManager.class);BluetoothAdapter a=bm==null?null:bm.getAdapter();
         if(a!=null&&a.isEnabled())for(BluetoothDevice d:a.getBondedDevices()){devices.add(d);names.add((d.getName()==null?"未命名":d.getName())+" · "+d.getAddress());}
-        picker.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,names));draw();
+        picker.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,names));
+        String remembered=prefs.getString("address","");
+        for(int i=0;i<devices.size();i++)if(remembered.equals(devices.get(i).getAddress())){picker.setSelection(i);break;}
+        draw();
     }
     @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(r==10&&allowed())load();}
-    private void begin(){
+    private void begin(boolean parked){
         if(!allowed()||SmartService.active||picker.getSelectedItemPosition()<0)return;
         if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},11);return;}
-        Intent i=new Intent(this,SmartService.class).setAction(SmartService.START).putExtra("address",devices.get(picker.getSelectedItemPosition()).getAddress());
-        try{startForegroundService(i);}catch(RuntimeException e){Toast.makeText(this,"无法开启前台监听",Toast.LENGTH_LONG).show();}
+        String address=devices.get(picker.getSelectedItemPosition()).getAddress();
+        prefs.edit().putString("address",address).apply();
+        Intent i=new Intent(this,SmartService.class).setAction(SmartService.START).putExtra("address",address).putExtra("autoResume",resumeBt.isChecked());
+        try{startForegroundService(i);parkedUntil=parked?SystemClock.elapsedRealtime()+60000:-1;parkedAutoStop=auto.isChecked()&&SmartService.rootGranted;}
+        catch(RuntimeException e){parkedUntil=-1;Toast.makeText(this,"无法开启前台监听",Toast.LENGTH_LONG).show();}
     }
     private void send(String action){if(SmartService.active)startService(new Intent(this,SmartService.class).setAction(action));}
+    private void confirmParked(){
+        if(auto.isChecked()&&!SmartService.rootGranted){Toast.makeText(this,"请先检测Root，或关闭自动停止选项",Toast.LENGTH_LONG).show();return;}
+        new AlertDialog.Builder(this).setTitle("停车一键启动").setMessage("请确认车辆已停稳。开始监听并留在此页，订阅后20秒没有有效车速才打开一次官方 App；离开此页即取消自动打开。"+(auto.isChecked()?" 收到有效帧后将自动停止官方 App。":" 官方需手动停止。"))
+          .setNegativeButton("取消",null).setPositiveButton("确认",(d,w)->begin(true)).show();
+    }
     private void launchOfficial(){
         if(!SmartService.active||!SmartService.ready||SmartService.rootBusy||checking)return;
+        if(auto.isChecked()&&!SmartService.rootGranted){Toast.makeText(this,"请先检测Root，或关闭自动停止选项",Toast.LENGTH_LONG).show();return;}
+        boolean opt=auto.isChecked()&&SmartService.rootGranted;
+        if(SmartPolicy.fresh(SystemClock.elapsedRealtime(),SmartService.lastSpeed)){Toast.makeText(this,"当前已有速度数据，无需重新初始化",Toast.LENGTH_LONG).show();return;}
+        if(SmartService.cooldown()>0){Toast.makeText(this,"请等待初始化退避结束",Toast.LENGTH_SHORT).show();return;}
+        new AlertDialog.Builder(this).setTitle("仅停车时执行").setMessage(opt?"将打开正常官方界面；若90秒内收到至少3帧有效速度，将通过Root强行停止官方 App。官方原有后台任务也会停止。":"将打开官方 App 正常连接车辆。完成后可返回本工具，手动停止官方。")
+            .setNegativeButton("取消",null).setPositiveButton("确认", (d,w)->openOfficial(opt)).show();
+    }
+    private void openOfficial(boolean opt){
         Intent launchIntent=getPackageManager().getLaunchIntentForPackage(SmartService.NIU);
         if(launchIntent==null){Toast.makeText(this,"未安装官方 App 或入口不可用",Toast.LENGTH_LONG).show();return;}
-        boolean opt=auto.isChecked()&&SmartService.rootGranted;
-        if(opt&&SmartPolicy.fresh(SystemClock.elapsedRealtime(),SmartService.lastSpeed)){Toast.makeText(this,"当前已有速度数据，无需重新初始化",Toast.LENGTH_LONG).show();return;}
-        new AlertDialog.Builder(this).setTitle("仅停车时执行").setMessage(opt?"将打开正常官方界面；若90秒内收到至少3帧有效速度，将通过Root强行停止官方 App。官方原有后台任务也会停止。":"将打开官方 App 正常连接车辆。完成后可返回本工具，手动停止官方。")
-            .setNegativeButton("取消",null).setPositiveButton("确认", (d,w)->{
-                try{
-                    startService(new Intent(this,SmartService.class).setAction(SmartService.ARM).putExtra("autoStop",opt));
-                    startActivity(launchIntent);auto.setChecked(false);
-                }catch(RuntimeException e){send(SmartService.CANCEL);Toast.makeText(this,"官方启动请求失败",Toast.LENGTH_LONG).show();}
-            }).show();
+        if(!SmartService.beginOfficial(opt)){Toast.makeText(this,"当前无需初始化或仍在退避",Toast.LENGTH_SHORT).show();return;}
+        try{startActivity(launchIntent);}
+        catch(RuntimeException e){SmartService.launchFailed();Toast.makeText(this,"官方启动请求失败",Toast.LENGTH_LONG).show();}
     }
     private void draw(){
         boolean running=SmartService.active;
-        start.setEnabled(!running&&!devices.isEmpty());refresh.setEnabled(!running);picker.setEnabled(!running);stop.setEnabled(running);launch.setEnabled(running&&SmartService.ready&&!SmartService.rootBusy&&!checking);
+        start.setText(running&&SmartService.waiting?"恢复连接":"开始监听");
+        if(running&&SmartService.waiting){start.setEnabled(true);start.setOnClickListener(v->send(SmartService.RETRY));}
+        else {start.setEnabled(!running&&!devices.isEmpty());start.setOnClickListener(v->begin(false));}
+        parkedStart.setEnabled(!running&&!devices.isEmpty()&&!checking&&!SmartService.rootBusy);
+        refresh.setEnabled(!running);picker.setEnabled(!running);stop.setEnabled(running);resumeBt.setEnabled(!running);
+        long cooldown=SmartService.cooldown();
+        launch.setText(cooldown>0?"初始化退避 · "+((cooldown+999)/1000)+"秒":"停车：启动官方 App 初始化");
+        launch.setEnabled(running&&SmartService.ready&&!SmartService.rootBusy&&!checking&&cooldown==0);
         rootCheck.setEnabled(!checking&&!SmartService.rootBusy);verify.setEnabled(running&&SmartService.rootGranted&&!SmartService.rootBusy&&!checking);
-        auto.setEnabled(SmartService.rootGranted&&!checking&&!SmartService.rootBusy);
+        auto.setEnabled(!checking&&!SmartService.rootBusy);
         rootState.setText("Root: "+SmartService.rootInfo);
         boolean fresh=SmartPolicy.fresh(SystemClock.elapsedRealtime(),SmartService.lastSpeed);
         speed.setText(fresh?"原车候选 "+SmartService.latest+" km/h"+(SmartService.latest>25?" · 高速未验证":""):"原车速度 —（等待新帧）");
         String report=SmartService.snapshot();if(!report.contentEquals(log.getText()))log.setText(report);
+        if(parkedUntil>=0){
+            if(SystemClock.elapsedRealtime()>parkedUntil||SmartService.linkHasSpeed||SmartService.waiting){parkedUntil=-1;}
+            else if(running&&SmartService.initSuggested&&hasWindowFocus()&&!checking&&!SmartService.rootBusy){
+                parkedUntil=-1;openOfficial(parkedAutoStop);
+            }
+        }
     }
     @Override protected void onResume(){super.onResume();h.removeCallbacks(render);h.post(render);}
-    @Override protected void onPause(){h.removeCallbacks(render);super.onPause();}
+    @Override protected void onPause(){parkedUntil=-1;h.removeCallbacks(render);super.onPause();}
 }
 
