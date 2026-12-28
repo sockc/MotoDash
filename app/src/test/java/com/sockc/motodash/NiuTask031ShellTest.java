@@ -12,7 +12,7 @@ public class NiuTask031ShellTest {
     private static final RootOps.Task NIU=new RootOps.Task("com.niu.cloud/.main.MainActivityNew",21408);
     private static final String ID="123:456";
     private static void script(Path dir,String name,String text)throws Exception{
-        Path file=dir.resolve(name);Files.writeString(file,"#!/bin/sh\n"+text+"\n");
+        Path file=dir.resolve(name);Files.write(file,("#!/bin/sh\n"+text+"\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
         assertTrue(file.toFile().setExecutable(true));
     }
     private static int run(Path dir,String command,Map<String,String> env,String expected)throws Exception{
@@ -24,7 +24,7 @@ public class NiuTask031ShellTest {
         Process child=p.start();
         assertTrue(child.waitFor(10,java.util.concurrent.TimeUnit.SECONDS));
         String output=new String(child.getInputStream().readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
-        String actual=Files.exists(log)?Files.readString(log).trim():"";
+        String actual=Files.exists(log)?new String(Files.readAllBytes(log),java.nio.charset.StandardCharsets.UTF_8).trim():"";
         assertEquals(expected,actual);
         if(!expected.isEmpty())assertTrue(output.contains("Status: ok"));
         return child.exitValue();
@@ -69,7 +69,7 @@ public class NiuTask031ShellTest {
             assertEquals(0,run(dir,start,Map.of("FRONT","TERMUX"),
                 "start -W --display 0 --activity-no-animation --user 0 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10000000 -n com.niu.cloud/com.niu.cloud.launch.WelComeActivity"));
         }finally{
-            try(var files=Files.list(dir)){for(Path p:files.toList())Files.deleteIfExists(p);}
+            try(var files=Files.list(dir)){for(Path p:files.collect(java.util.stream.Collectors.toList()))Files.deleteIfExists(p);}
             Files.deleteIfExists(dir);
         }
     }
