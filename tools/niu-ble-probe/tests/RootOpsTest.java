@@ -15,6 +15,15 @@ public class RootOpsTest {
         check(!new RootOps.Result("su",0,"Error: Activity not started","").launched());
         check(!new RootOps.Result("su",0,"Status: timeout","").launched());
         check(!new RootOps.Result("su",1,"Status: ok","").launched());
+        String launch="android.intent.category.LAUNCHER", info="android.intent.category.INFO";
+        check(RootOps.validLauncher("com.niu.cloud/com.niu.cloud.MainActivity",launch));
+        check(RootOps.validLauncher("com.niu.cloud/com.niu.cloud.Main$Alias",info));
+        check(RootOps.launcherCommand("com.niu.cloud/com.niu.cloud.Main$Alias",info).endsWith("-n 'com.niu.cloud/com.niu.cloud.Main$Alias'"));
+        check(!RootOps.validLauncher("com.other/com.other.Main",launch));
+        check(!RootOps.validLauncher("com.niu.cloud/com.niu.cloud.Main;id",launch));
+        check(!RootOps.validLauncher("com.niu.cloud/com.niu.cloud.Main", "BROKEN"));
+        check(RootOps.launcherCommand(null,launch)==null);
+        check(RootOps.launcherCommand("com.niu.cloud/com.niu.cloud.Main",null)==null);
         System.out.println("PASS root result and stopped-state parsing");
     }
 }
