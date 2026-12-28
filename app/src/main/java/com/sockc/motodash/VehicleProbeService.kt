@@ -6,6 +6,9 @@ import android.app.*
 import android.bluetooth.*
 import android.bluetooth.le.*
 import android.content.Intent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.*
@@ -36,6 +39,9 @@ class VehicleProbeService:Service(){
         const val UNSUBSCRIBE="vehicle.unsubscribe"
         const val STOP="vehicle.stop"
         const val CLEAR="vehicle.clear"
+        const val AUTHORIZE_STABLE="vehicle.authorize_stable"
+        const val AUTHORIZE_SMART="vehicle.authorize_smart"
+        const val REVOKE_INIT="vehicle.revoke_init"
         private val CCCD=UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
     }
     private val handler=Handler(Looper.getMainLooper())
@@ -43,6 +49,10 @@ class VehicleProbeService:Service(){
     private var gatt:BluetoothGatt?=null
     private var scanCallback:ScanCallback?=null
     private var foreground=false
+    private val smartInit by lazy { NiuAutoInit(this,handler,::event) }
+    private val screenReceiver=object:BroadcastReceiver(){
+        override fun onReceive(context:Context,intent:Intent){smartInit.screenChanged()}
+    }
     private var discovered=false
     private val subscriptions=mutableMapOf<String,BluetoothGattCharacteristic>()
     private var pending:BluetoothGattCharacteristic?=null
@@ -60,6 +70,8 @@ class VehicleProbeService:Service(){
     override fun onCreate(){
         super.onCreate()
         getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("vehicle_probe","小牛蓝牙诊断",NotificationManager.IMPORTANCE_LOW))
+        val filter=IntentFilter().apply{addAction(Intent.ACTION_SCREEN_OFF);addAction(Intent.ACTION_SCREEN_ON);addAction(Intent.ACTION_USER_PRESENT)}
+        if(Build.VERSION.SDK_INT>=33)registerReceiver(screenReceiver,filter,Context.RECEIVER_EXPORTED)else registerReceiver(screenReceiver,filter)
     }
     private fun setStatus(s:String)=state.update{it.copy(status=s)}
     private fun ensureForeground():Boolean{
@@ -80,16 +92,17 @@ class VehicleProbeService:Service(){
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
         val command=intent ?: run{stopSelf();return START_NOT_STICKY}
         val action=command.action
-        if(action==null||action==STOP){if(action==STOP){paused=true;MonitorService.verifiedVehicleSpeed.value=null};stopSelf();return START_NOT_STICKY}
+        if(action==null||action==STOP){if(action==STOP){smartInit.cancel("用户主动断开 · 自动初始化授权已撤销");paused=true;MonitorService.verifiedVehicleSpeed.value=null};stopSelf();return START_NOT_STICKY}
         if(action==CLEAR){MonitorService.verifiedVehicleSpeed.value=null;state.update{it.copy(frames=emptyList(),received=0,startedAt=now(),candidate=CandidateSpeedStats(),channels=emptyMap(),events=emptyList())};event("capture cleared; active subscriptions retained");if(!foreground)stopSelf();return START_NOT_STICKY}
         if(!allowed()){setStatus("缺少蓝牙权限");stopSelf();return START_NOT_STICKY}
         if(!ensureForeground())return START_NOT_STICKY
         when(action){
-            SCAN -> {paused=true;managed.value=false;autoSubscribe=false;scan()}
+            SCAN -> {smartInit.cancel("重新扫描车辆 · 旧授权已撤销");paused=true;managed.value=false;autoSubscribe=false;scan()}
             CONNECT -> {
                 val target=command.getStringExtra("address")
                 val device=state.value.devices.firstOrNull{it.address==target}
                 if(device!=null){
+                    if(NiuAutoSession.grant?.address!=null&&NiuAutoSession.grant?.address!=device.address)smartInit.cancel("切换车辆 · 旧授权已撤销")
                     paused=false
                     prefs.edit().putString(SAVED_ADDRESS,device.address).putString(SAVED_NAME,device.name).apply()
                     managed.value=MonitorService.data.value.active
@@ -105,6 +118,12 @@ class VehicleProbeService:Service(){
                     connect(VehicleDevice(target,prefs.getString(SAVED_NAME,"小牛")?:"小牛",0,emptyList()))
                 }
             }
+            AUTHORIZE_STABLE,AUTHORIZE_SMART -> {
+                val addr=state.value.selectedAddress?.takeIf{it==prefs.getString(SAVED_ADDRESS,null)&&state.value.connected}
+                val paired=addr?.let{runCatching{adapter.getRemoteDevice(it).bondState==BluetoothDevice.BOND_BONDED}.getOrDefault(false)}==true
+                smartInit.authorize(addr,paired,action==AUTHORIZE_SMART)
+            }
+            REVOKE_INIT -> smartInit.cancel()
             SUBSCRIBE -> command.getStringExtra("characteristic")?.let{select(it,true)}
             UNSUBSCRIBE -> {autoSubscribe=false;command.getStringExtra("characteristic")?.let{select(it,false)}}
         }
@@ -115,6 +134,7 @@ class VehicleProbeService:Service(){
         if(old!=null)runCatching{adapter.bluetoothLeScanner?.stopScan(old)}
     }
     private fun closeLink(){
+        smartInit.detached()
         MonitorService.verifiedVehicleSpeed.value=null
         val old=gatt;gatt=null;discovered=false;subscriptions.clear();pending=null;operation++
         runCatching{old?.disconnect();old?.close()}
@@ -220,6 +240,11 @@ class VehicleProbeService:Service(){
             if(NiuSpeedCandidate.matches(c.service.uuid.toString(),c.uuid.toString()))MonitorService.verifiedVehicleSpeed.value=null
             if(enabled)subscriptions[key(c)]=c else {runCatching{g.setCharacteristicNotification(c,false)};subscriptions.remove(key(c))}
             state.update{it.copy(pending=false,subscriptions=subscriptions.keys.toSet(),status=if(subscriptions.isNotEmpty())"被动监听中 · 等待车辆数据" else "已停止监听",candidate=if(NiuSpeedCandidate.matches(c.service.uuid.toString(),c.uuid.toString()))it.candidate.clearLive() else it.candidate)}
+            if(NiuSpeedCandidate.matches(c.service.uuid.toString(),c.uuid.toString())){
+                if(enabled)state.value.selectedAddress?.takeIf{it==prefs.getString(SAVED_ADDRESS,null)}?.let{addr->
+                    smartInit.subscribed(g,addr,runCatching{g.device.bondState==BluetoothDevice.BOND_BONDED}.getOrDefault(false))
+                }else smartInit.detached()
+            }
         }}
         override fun onCharacteristicChanged(g:BluetoothGatt,c:BluetoothGattCharacteristic,value:ByteArray){receive(g,c,value.copyOf(),true,now())}
         @Deprecated("legacy Android callback")
@@ -238,6 +263,7 @@ class VehicleProbeService:Service(){
         val gpsAge=ref?.let{t-it.at}
         val battery=dash.battery?.takeIf{LiveHistory.fresh(t,dash.batteryAt)&&t>=dash.batteryAt}
         val result=NiuSpeedCandidate.decode(c.service.uuid.toString(),c.uuid.toString(),value)
+        if(NiuSpeedCandidate.matches(c.service.uuid.toString(),c.uuid.toString()))smartInit.frame(g,value,result.kind==NiuSpeedCandidate.Kind.CANDIDATE,t)
         if(result.kind==NiuSpeedCandidate.Kind.CANDIDATE&&MonitorService.data.value.active){
             result.kmh?.let{kmh->
                 MonitorService.verifiedVehicleSpeed.value=SpeedReading(kmh.toDouble(),t,SpeedSource.VEHICLE)
@@ -252,7 +278,7 @@ class VehicleProbeService:Service(){
         }
     }}
     override fun onDestroy(){
-        foreground=false;managed.value=false;stopScan();closeLink();handler.removeCallbacksAndMessages(null)
+        foreground=false;managed.value=false;smartInit.destroy();runCatching{unregisterReceiver(screenReceiver)};stopScan();closeLink();handler.removeCallbacksAndMessages(null)
         state.update{it.copy(active=false,status="小牛诊断已停止")}
         super.onDestroy()
     }

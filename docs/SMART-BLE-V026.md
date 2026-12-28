@@ -1,0 +1,13 @@
+# MotoDash V0.26 / Build 64 — Smart BLE V0.7.1 integration
+
+Based on exact published V0.25 (388e78072be31a565e3ee4bbad6121206fffbcb4).
+Existing VehicleProbeService owns the single read-only vehicle BLE link. Existing MonitorService retains the BMS connection, speed selection, GPS fallback and ride/charge tracking. No database or signing migration; no vehicle/BMS control writes.
+
+## On-device check (parked setup)
+1. Keep formal MotoDash installed; stop the standalone Smart BLE test app before using this version. Select the saved paired NIU vehicle in Devices. Select AUTO speed for GPS fallback; GPS-only does not request automatic vehicle monitoring.
+2. Select **授权锁屏自动初始化（4小时）** and confirm while parked. Stable is default. Approve root in the phone's root manager if prompted. Session permission lives only in the process, is bound to the selected paired vehicle, expires after four hours, max three launches and max three cold wake windows. Explicit disconnect/revoke removes permission. The existing monitor can sleep and resume; no persistent root consent is restored after process death.
+3. With the official app already stopped, lock the phone. If the subscribed link has no speed after 20s, the normal public launcher may be used. No existing official process is force-stopped. Stop only after three fresh valid speed frames at least 5s after confirmed launch; timeout 5min. Experimental mode allows only the already verified checksum/shape allowlist, five qualified frames spanning >=2s, max15s between them. It is not field-proven for early stopping.
+4. Ride normally, park and inspect Diagnostics. Verify stopped=true/processes=0, stopReason=SPEED and continuing validSinceVerifiedStop >0 on the same link. Reconnection behavior is unchanged: silence alone doesn't cause GATT loss; real transport failure uses the existing monitor retry policy. Existing idle/away policies remain except bounded authorized initialization window. A screen wake while locked pauses stop evidence; actual unlock cancels pending stop; no hidden launcher, no security bypass.
+5. Check BMS live voltage/current, original speed and GPS fallback, Android Auto, ride/charge continuity, and no lost history. This version is a fixed-signature candidate pending actual full-app vehicle acceptance. Standalone A/B field results prove stable stop on those runs only; early experimental mode not verified.
+
+Force-stopping official app can interrupt its notifications or other background functionality; explicit per-session user consent is necessary. It is possible for a root command already issued before an unlock to finish; we do not retry an uncertain stop. App startup/stop may be restricted by system/root settings.

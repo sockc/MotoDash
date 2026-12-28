@@ -716,7 +716,8 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     var expanded by rememberSaveable{mutableStateOf(false)}
     Text("原车车辆",fontWeight=FontWeight.Bold)
     Text(v.status,color=if(v.connected)mint else muted,fontSize=13.sp)
-    Text("停车后连接；原车数据仍需官方 App 激活。",color=muted,fontSize=12.sp)
+    Text("停车后连接；可选锁屏自动初始化，也可手动使用官方 App。",color=muted,fontSize=12.sp)
+    NiuSmartInitPanel(v,action)
     Button(onClick={action(VehicleProbeService.SCAN,null)},modifier=Modifier.fillMaxWidth()){Text("扫描小牛车辆")}
     v.devices.forEach{d->
         OutlinedButton(onClick={action(VehicleProbeService.CONNECT,d.address)},enabled=!v.discovering,modifier=Modifier.fillMaxWidth()){
