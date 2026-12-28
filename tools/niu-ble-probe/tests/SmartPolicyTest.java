@@ -19,6 +19,14 @@ public class SmartPolicyTest {
         check(!a.reserveAutoLaunch(450000));check(a.automaticLaunches()==3);
         check(a.nextSlowRetry()==120000);check(a.nextSlowRetry()==300000);check(a.nextSlowRetry()==600000);check(a.nextSlowRetry()==-1);
         check(SmartPolicy.sessionEligible(0));check(!SmartPolicy.sessionEligible(SmartPolicy.SESSION_MS));
+        check(SmartPolicy.lockEligible(false,true,false));
+        check(SmartPolicy.lockEligible(false,false,true));
+        check(!SmartPolicy.lockEligible(true,true,true));
+        check(!SmartPolicy.lockEligible(false,false,false));
+        check(SmartPolicy.reviewDelay(1)==5000);
+        check(SmartPolicy.reviewDelay(3)==10000);
+        check(SmartPolicy.reviewDelay(7)==10000);
+        check(SmartPolicy.reviewDelay(8)==-1);
         System.out.println("PASS smart policy and initialization cooldown");
     }
 }
