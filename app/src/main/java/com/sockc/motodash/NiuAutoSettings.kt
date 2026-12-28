@@ -32,20 +32,24 @@ internal object NiuInitBudget {
 internal object NiuAutoSettings {
     const val FILE="niu_auto_init_local_v1"
     private const val KEY="authorized_vehicle"
+    private const val PAUSED="manual_pause"
     private const val LAUNCHES="launch_window"
     private const val WAKES="wake_window"
     @Volatile private var suspendedForProcess=false
     private fun prefs(c:Context)=c.applicationContext.getSharedPreferences(FILE,Context.MODE_PRIVATE)
     fun address(c:Context):String?=if(suspendedForProcess)null else prefs(c).getString(KEY,null)
-    fun matches(c:Context,addr:String?,paired:Boolean)=paired&&addr!=null&&address(c)==addr
+    fun paused(c:Context)=prefs(c).getBoolean(PAUSED,false)
+    fun matches(c:Context,addr:String?,paired:Boolean)=paired&&addr!=null&&address(c)==addr&&!paused(c)
+    fun pause(c:Context){if(address(c)!=null&&!prefs(c).edit().putBoolean(PAUSED,true).commit())suspendedForProcess=true}
+    fun resume(c:Context,addr:String,paired:Boolean){if(paired&&address(c)==addr) prefs(c).edit().remove(PAUSED).commit()}
     fun enable(c:Context,addr:String):Boolean{
-        val ok=prefs(c).edit().putString(KEY,addr).commit()
+        val ok=prefs(c).edit().putString(KEY,addr).remove(PAUSED).commit()
         suspendedForProcess=!ok
         return ok
     }
     fun disable(c:Context):Boolean{
         suspendedForProcess=true // invalidate in-process even if storage is unavailable
-        val ok=prefs(c).edit().remove(KEY).commit()
+        val ok=prefs(c).edit().remove(KEY).remove(PAUSED).commit()
         if(ok)suspendedForProcess=false
         return ok
     }

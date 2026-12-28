@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.sp
         },enabled=info.longEnabled||ready)
     }
     Text(info.status,fontSize=12.sp)
+    if(info.longEnabled&&info.manualPause)OutlinedButton(onClick={confirmMode="STABLE"},enabled=ready,modifier=Modifier.fillMaxWidth()){Text("恢复长期自动初始化")}
     if(info.authorized)Text("当前模式："+if(info.mode=="STABLE")"稳定模式" else "智能实验模式（本次4小时）",fontSize=12.sp)
     if(info.verified)Text("官方已核验停止 · 后续车速 ${info.postSpeed} 帧 · ${info.postState}",fontSize=12.sp)
     if(info.authorized&&info.mode!="STABLE"){

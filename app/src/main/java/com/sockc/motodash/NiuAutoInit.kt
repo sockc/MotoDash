@@ -1,6 +1,8 @@
 package com.sockc.motodash
 
 import android.app.KeyguardManager
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.content.Context
 import android.os.Handler
@@ -21,10 +23,10 @@ internal object NiuAutoSession {
         private set
     @Volatile private var holdUntil=0L
     val rootBusy=AtomicBoolean(false)
-    data class Ui(val authorized:Boolean=false,val mode:String="STABLE",val status:String="未授权 · 被动监听",val longEnabled:Boolean=false,
+    data class Ui(val authorized:Boolean=false,val mode:String="STABLE",val status:String="未授权 · 被动监听",val longEnabled:Boolean=false,val manualPause:Boolean=false,
         val launches:Int=0,val verified:Boolean=false,val postSpeed:Long=0,val postOther:Long=0,
         val reason:String="—",val postState:String="NOT_VERIFIED") {
-        fun report()="Smart BLE V0.27 · mode=$mode authorized=$authorized longEnabled=$longEnabled launches=$launches stopReason=$reason stopVerified=$verified postStopState=$postState validSinceVerifiedStop=$postSpeed qualifiedOtherSinceStop=$postOther · $status"
+        fun report()="Smart BLE V0.27 · mode=$mode authorized=$authorized longEnabled=$longEnabled manualPause=$manualPause launches=$launches stopReason=$reason stopVerified=$verified postStopState=$postState validSinceVerifiedStop=$postSpeed qualifiedOtherSinceStop=$postOther · $status"
     }
     val ui=MutableStateFlow(Ui())
     fun valid(g:Grant?,now:Long=SystemClock.elapsedRealtime())=
@@ -37,10 +39,11 @@ internal object NiuAutoSession {
         val stored=NiuAutoSettings.address(c)
         val enabled=stored!=null&&stored==saved
         if(stored!=null&&stored!=saved){disable(c,"已更换原车车辆 · 旧长期授权已关闭");return}
-        if(!enabled&&grant?.persistent==true)revokeRuntime("长期授权不存在 · 保留被动监听")
+        val paused=enabled&&NiuAutoSettings.paused(c)
+        if((!enabled||paused)&&grant?.persistent==true)revokeRuntime("长期授权暂停或不存在 · 保留被动监听")
         val current=ui.value
-        ui.value=current.copy(longEnabled=enabled,authorized=valid(grant),
-            status=if(enabled&&!current.longEnabled&&!valid(grant))"长期授权已保存 · 等待同车连接" else current.status)
+        ui.value=current.copy(longEnabled=enabled,manualPause=paused,authorized=valid(grant),
+            status=if(paused)"长期授权已暂停 · 手动连接或恢复后生效" else if(enabled&&!current.longEnabled&&!valid(grant))"长期授权已保存 · 等待同车连接" else current.status)
     }
     internal fun install(c:Context,address:String,smart:Boolean,persistent:Boolean){
         val g=Grant(address,SystemClock.elapsedRealtime(),SmartPolicy(smart),persistent)
@@ -52,7 +55,7 @@ internal object NiuAutoSession {
     }
     internal fun prepare(c:Context,address:String,paired:Boolean){
         refresh(c)
-        if(!paired){if(grant?.address==address)revokeRuntime("车辆未配对 · 暂停自动初始化");return}
+        if(!paired){if(NiuAutoSettings.address(c)==address)disable(c,"车辆已解除配对 · 长期授权已关闭")else if(grant?.address==address)revokeRuntime("车辆未配对 · 暂停自动初始化");return}
         val g=grant
         if(g!=null&&valid(g)&&g.address==address&&SystemClock.elapsedRealtime()-g.started<SmartPolicy.SESSION_MS-SmartPolicy.INIT_WAIT_MS)return
         if(g!=null)revokeRuntime("本次运行授权结束")
@@ -68,7 +71,7 @@ internal object NiuAutoSession {
     internal fun disable(c:Context,message:String="已关闭长期自动初始化"){
         revokeRuntime(message)
         val ok=NiuAutoSettings.disable(c)
-        ui.value=ui.value.copy(longEnabled=false,status=if(ok)message else "本次已暂停 · 保存关闭状态失败，请重试关闭")
+        ui.value=ui.value.copy(longEnabled=false,manualPause=false,status=if(ok)message else "本次已暂停 · 保存关闭状态失败，请重试关闭")
     }
 }
 
@@ -111,8 +114,9 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
     private val review=Runnable{tryInit()}
     private val expiry=Runnable{expire()}
     private fun log(s:String){event("Smart BLE · "+s);NiuAutoSession.update(s)}
+    @SuppressLint("MissingPermission")
     private fun eligible(g:NiuAutoSession.Grant?,l:BluetoothGatt?,e:Long):Boolean=
-        !closed&&l!=null&&link===l&&epoch==e&&bonded&&address==g?.address&&NiuAutoSession.valid(g)&&owner()&&
+        !closed&&l!=null&&link===l&&epoch==e&&bonded&&runCatching{l.device.bondState==BluetoothDevice.BOND_BONDED}.getOrDefault(false)&&address==g?.address&&NiuAutoSession.valid(g)&&owner()&&
             (!g!!.persistent||NiuAutoSettings.matches(c,address,bonded))&&
             c.getSharedPreferences("motodash",Context.MODE_PRIVATE).getString(VehicleProbeService.SAVED_ADDRESS,null)==address
     private fun releaseWake(){wake?.let{runCatching{if(it.isHeld)it.release()}};wake=null}

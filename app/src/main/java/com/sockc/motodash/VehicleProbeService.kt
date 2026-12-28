@@ -51,7 +51,12 @@ class VehicleProbeService:Service(){
     private var foreground=false
     private val smartInit by lazy { NiuAutoInit(this,handler,::event) }
     private val screenReceiver=object:BroadcastReceiver(){
-        override fun onReceive(context:Context,intent:Intent){smartInit.screenChanged()}
+        override fun onReceive(context:Context,intent:Intent){
+            if(intent.action==BluetoothDevice.ACTION_BOND_STATE_CHANGED){
+                val device=if(Build.VERSION.SDK_INT>=33)intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE,BluetoothDevice::class.java)else intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
+                if(device!=null&&device.address==prefs.getString(SAVED_ADDRESS,null)&&intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE,BluetoothDevice.ERROR)==BluetoothDevice.BOND_NONE&&runCatching{device.bondState==BluetoothDevice.BOND_NONE}.getOrDefault(false))smartInit.cancel("车辆已解除配对 · 关闭长期授权",forget=true)
+            }else smartInit.screenChanged()
+        }
     }
     private var discovered=false
     private val subscriptions=mutableMapOf<String,BluetoothGattCharacteristic>()
@@ -70,7 +75,7 @@ class VehicleProbeService:Service(){
     override fun onCreate(){
         super.onCreate()
         getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("vehicle_probe","小牛蓝牙诊断",NotificationManager.IMPORTANCE_LOW))
-        val filter=IntentFilter().apply{addAction(Intent.ACTION_SCREEN_OFF);addAction(Intent.ACTION_SCREEN_ON);addAction(Intent.ACTION_USER_PRESENT)}
+        val filter=IntentFilter().apply{addAction(Intent.ACTION_SCREEN_OFF);addAction(Intent.ACTION_SCREEN_ON);addAction(Intent.ACTION_USER_PRESENT);addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)}
         if(Build.VERSION.SDK_INT>=33)registerReceiver(screenReceiver,filter,Context.RECEIVER_EXPORTED)else registerReceiver(screenReceiver,filter)
     }
     private fun setStatus(s:String)=state.update{it.copy(status=s)}
@@ -92,7 +97,7 @@ class VehicleProbeService:Service(){
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
         val command=intent ?: run{stopSelf();return START_NOT_STICKY}
         val action=command.action
-        if(action==null||action==STOP){if(action==STOP){smartInit.cancel("用户主动断开 · 暂停监听，长期授权保留");paused=true;MonitorService.verifiedVehicleSpeed.value=null};stopSelf();return START_NOT_STICKY}
+        if(action==null||action==STOP){if(action==STOP){NiuAutoSettings.pause(this);smartInit.cancel("用户主动断开 · 长期授权暂停");paused=true;MonitorService.verifiedVehicleSpeed.value=null};stopSelf();return START_NOT_STICKY}
         if(action==CLEAR){MonitorService.verifiedVehicleSpeed.value=null;state.update{it.copy(frames=emptyList(),received=0,startedAt=now(),candidate=CandidateSpeedStats(),channels=emptyMap(),events=emptyList())};event("capture cleared; active subscriptions retained");if(!foreground)stopSelf();return START_NOT_STICKY}
         if(!allowed()){setStatus("缺少蓝牙权限");stopSelf();return START_NOT_STICKY}
         if(!ensureForeground())return START_NOT_STICKY
@@ -103,6 +108,7 @@ class VehicleProbeService:Service(){
                 val device=state.value.devices.firstOrNull{it.address==target}
                 if(device!=null){
                     if((NiuAutoSettings.address(this)!=null&&NiuAutoSettings.address(this)!=device.address)||(NiuAutoSession.grant?.address!=null&&NiuAutoSession.grant?.address!=device.address))smartInit.cancel("切换车辆 · 旧授权已撤销",forget=true)
+                    NiuAutoSettings.resume(this,device.address,runCatching{adapter.getRemoteDevice(device.address).bondState==BluetoothDevice.BOND_BONDED}.getOrDefault(false))
                     paused=false
                     prefs.edit().putString(SAVED_ADDRESS,device.address).putString(SAVED_NAME,device.name).apply()
                     managed.value=MonitorService.data.value.active
