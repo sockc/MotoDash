@@ -5,7 +5,15 @@ final class SmartPolicy {
     static final long STALE_MS=4500;
     static final long LAUNCH_COOLDOWN_MS=150000;
     private long lastLaunch=-1;
-    private int retries;
+    private int retries, slowRetries, automaticLaunches;
+    static final long SESSION_MS=4*60*60*1000L;
+    static final int MAX_AUTO_LAUNCHES=3;
+    private static final long[] SLOW_MS={120000,300000,600000};
+    long nextSlowRetry(){return slowRetries<SLOW_MS.length?SLOW_MS[slowRetries++]:-1;}
+    int automaticLaunches(){return automaticLaunches;}
+    boolean autoAvailable(){return automaticLaunches<MAX_AUTO_LAUNCHES;}
+    boolean reserveAutoLaunch(long now){if(!autoAvailable()||!reserveLaunch(now))return false;automaticLaunches++;return true;}
+    static boolean sessionEligible(long elapsed){return elapsed>=0&&elapsed<SESSION_MS;}
     private long initStart=-1;
     private int freshFrames;
     boolean armed;
@@ -27,4 +35,5 @@ final class SmartPolicy {
     boolean expire(long now){if(armed&&now-initStart>=INIT_WAIT_MS){cancel();return true;}return false;}
     static boolean fresh(long now,long last){return last>=0&&now>=last&&now-last<=STALE_MS;}
 }
+
 
