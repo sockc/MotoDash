@@ -69,7 +69,7 @@ class MonitorService:Service(){
         if(!vehicleDemand){vehicleDemand=true;vehicleAttempts=0;vehicleAttemptAt=null;vehicleWaitingSince=t}
         val v=VehicleProbeService.state.value
         if(VehicleProbeService.paused||prefs.getString(VehicleProbeService.SAVED_ADDRESS,null)==null){vehicleWaitingSince=null;return}
-        if(v.connected&&!v.discovering){if(v.selectedAddress==prefs.getString(VehicleProbeService.SAVED_ADDRESS,null))VehicleProbeService.managed.value=true;if(verifiedVehicleSpeed.value?.fresh(t)==true)vehicleWaitingSince=null;return}
+        if(v.connected&&!v.discovering){if(v.selectedAddress==prefs.getString(VehicleProbeService.SAVED_ADDRESS,null))VehicleProbeService.managed.value=true;if(verifiedVehicleSpeed.value?.fresh(t)==true){vehicleWaitingSince=null;if(NiuAutoSession.grant?.let{it.policy.experimental()&&NiuAutoSession.valid(it,t)}==true){vehicleAttempts=0;vehicleAttemptAt=null}};return}
         if(v.discovering||v.active&&!VehicleProbeService.managed.value)return
         if(vehicleAttempts>=3||vehicleAttemptAt?.let{t-it<60000L}==true)return
         vehicleAttempts++;vehicleAttemptAt=t
@@ -115,7 +115,8 @@ class MonitorService:Service(){
             val requested=gpsPolicy.step(t,mode,phone,aa,manual,b?.power?.toDouble(),b?.current,motion?.kmh)
             val baseDemand=if(mode==GpsMode.SMART&&rideGate.admitted&&b!=null&&!requested.enabled)
                 GpsDemand(true,"骑行采集中 · 按需定位") else requested
-            val vehicleWanted=speedMode!=SpeedMode.GPS&&(baseDemand.enabled||mode==GpsMode.BATTERY_ONLY&&(aa||phone&&b!=null)||NiuAutoSession.hold(t)) 
+            val timedAa=aa&&NiuAutoSettings.aaLinked(this@MonitorService)&&NiuAutoSession.grant?.let{it.policy.experimental()&&NiuAutoSession.valid(it,t)}==true
+            val vehicleWanted=speedMode!=SpeedMode.GPS&&(baseDemand.enabled||mode==GpsMode.BATTERY_ONLY&&(aa||phone&&b!=null)||NiuAutoSession.hold(t)||timedAa) 
             manageVehicle(t,vehicleWanted)
             val normalDemand=speedHandoff.step(baseDemand,speedMode,verifiedVehicleSpeed.value,t,vehicleWaitingSince,manual||b?.power?.let{it>=100}==true)
             val routeEnabled=prefs.getBoolean("record_gps_route",false)
@@ -519,4 +520,5 @@ class MonitorService:Service(){
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);if(data.value.overlay)overlay.clamp()}
     override fun onDestroy(){DashboardWeb.stop();if(data.value.overlay)overlay.hide();foreground=false;manualRide.value=false;manageVehicle(now(),false);verifiedVehicleSpeed.value=null;aaConnection?.removeObserver(aaObserver);aaConnection=null;address=null;hasConnectionTarget.value=false;stopScan();closeLink();handler.removeCallbacksAndMessages(null);stopGps();gpsPolicy.reset();gpsPromoted=false;monitorNotification=null;AutoWake.gpsPromoted(false);data.update{it.copy(active=false,status=if(sleepingStop)"离车休眠" else "已停止",speed=null,gpsAt=0,gpsStatus=if(sleepingStop)"离车休眠" else "已停止",aaConnected=false,recording=false,speedSource=null,diagnostics=it.diagnostics.copy(capture=false))};super.onDestroy()}
 }
+
 

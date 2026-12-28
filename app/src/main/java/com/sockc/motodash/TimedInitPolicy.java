@@ -1,0 +1,36 @@
+package com.sockc.motodash;
+
+/** UI-independent recovery episode. A parked zero is a valid speed; unknown is not a zero. */
+final class TimedInitPolicy {
+    static final long LOSS_MS=10000, WINDOW_MS=300000, COOLDOWN_MS=60000;
+    static final int MAX_ATTEMPTS=3;
+    private long episode=-1,lastAttempt=-1,lastSpeed=-1,lastOther=-1,connectedAt=-1;
+    private boolean aa, verified, abandoned;
+    private int attempts;
+    static int seconds(int n){return Math.max(1,Math.min(300,n));}
+    void attach(long now){connectedAt=now;lastSpeed=lastOther=-1;aa=false;episode=lastAttempt=-1;attempts=0;verified=abandoned=false;}
+    void demand(boolean wanted,long now){
+        if(wanted==aa)return;
+        aa=wanted;episode=-1;attempts=0;verified=abandoned=false;
+        if(wanted)connectedAt=now;
+    }
+    void frame(long now,boolean speed,boolean other){
+        if(speed&&now>lastSpeed){lastSpeed=now;verified=true;episode=-1;attempts=0;}
+        if(other&&now>lastOther)lastOther=now;
+    }
+    void verifiedOther(){verified=true;episode=-1;attempts=0;}
+    void abandon(){abandoned=true;}
+    boolean shouldLaunch(long now,boolean moving,boolean allowRecovery){
+        if(!aa||abandoned||connectedAt<0||now-connectedAt<LOSS_MS)return false;
+        if(lastSpeed>=0&&now-lastSpeed<LOSS_MS)return false;
+        if(!moving&&lastOther>=0&&now-lastOther<LOSS_MS)return false;
+        // After proof of communication, a stationary silent vehicle is not evidence of failure.
+        if(verified&&!moving)return false;
+        if(!allowRecovery&&lastAttempt>=0)return false;
+        if(episode>=0&&(now-episode>=WINDOW_MS||attempts>=MAX_ATTEMPTS))return false;
+        return lastAttempt<0||now-lastAttempt>=COOLDOWN_MS*Math.max(1,attempts);
+    }
+    void launch(long now){if(episode<0)episode=now;lastAttempt=now;attempts++;}
+    int attempts(){return attempts;}
+    boolean active(){return aa;}
+}

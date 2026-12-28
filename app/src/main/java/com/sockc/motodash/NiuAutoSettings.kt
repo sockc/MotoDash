@@ -35,6 +35,21 @@ internal object NiuAutoSettings {
     private const val PAUSED="manual_pause"
     private const val LAUNCHES="launch_window"
     private const val WAKES="wake_window"
+    private const val TIMED_LAUNCHES="timed_launch_window"
+    private const val STOP_SECONDS="timed_stop_seconds"
+    private const val AA_LINK="timed_aa_link"
+    fun stopSeconds(c:Context)=TimedInitPolicy.seconds(prefs(c).getInt(STOP_SECONDS,2))
+    fun setStopSeconds(c:Context,value:Int)=prefs(c).edit().putInt(STOP_SECONDS,TimedInitPolicy.seconds(value)).commit()
+    fun aaLinked(c:Context)=prefs(c).getBoolean(AA_LINK,true)
+    fun setAaLinked(c:Context,value:Boolean)=prefs(c).edit().putBoolean(AA_LINK,value).commit()
+    @Synchronized fun reserveTimed(c:Context,now:Long=System.currentTimeMillis()):Boolean{
+        val times=NiuInitBudget.parse(prefs(c).getString(TIMED_LAUNCHES,null))?:return false
+        if(now<=0||times.any{it>now})return false
+        val recent=times.filter{now-it<TimedInitPolicy.WINDOW_MS}
+        if(recent.size>=TimedInitPolicy.MAX_ATTEMPTS||recent.lastOrNull()?.let{now-it<TimedInitPolicy.COOLDOWN_MS}==true)return false
+        return prefs(c).edit().putString(TIMED_LAUNCHES,(recent+now).joinToString(",")).commit()
+    }
+
     @Volatile private var suspendedForProcess=false
     private fun prefs(c:Context)=c.applicationContext.getSharedPreferences(FILE,Context.MODE_PRIVATE)
     fun address(c:Context):String?=if(suspendedForProcess)null else prefs(c).getString(KEY,null)
@@ -62,3 +77,4 @@ internal object NiuAutoSettings {
     fun reserveLaunch(c:Context)=reserve(c,LAUNCHES,System.currentTimeMillis(),NiuInitBudget.COOLDOWN_MS)
     fun reserveWake(c:Context)=reserve(c,WAKES,System.currentTimeMillis(),0L)
 }
+

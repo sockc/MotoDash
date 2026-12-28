@@ -1,0 +1,184 @@
+package com.sockc.motodash
+
+import android.app.KeyguardManager
+import android.content.Context
+import android.os.Handler
+import android.os.PowerManager
+import android.os.SystemClock
+import kotlin.math.max
+
+/**
+ * Explicit 4-hour experiment only. A single serialized worker owns launch/restore/stop;
+ * its cleanup may finish on AA/link loss, but never on explicit authorization revocation.
+ * The vehicle GATT remains wholly owned by VehicleProbeService.
+ */
+internal class NiuTimedInit(
+    private val c:Context, private val h:Handler, private val event:(String)->Unit,
+    private val eligible:()->Boolean
+){
+    private fun now()=SystemClock.elapsedRealtime()
+    private fun locked():Boolean=c.getSystemService(KeyguardManager::class.java)?.let{it.isDeviceLocked||it.isKeyguardLocked}==true
+    private fun dark():Boolean=c.getSystemService(PowerManager::class.java)?.isInteractive==false
+    private fun aa():Boolean=MonitorService.data.value.let{it.active&&(it.aaConnected||AutoWake.carVisible.value)}
+    private fun demand()=if(NiuAutoSettings.aaLinked(c))aa() else true
+    private fun moving(t:Long):Boolean{
+        val d=MonitorService.data.value
+        val gps=MonitorService.gpsReference.value?.takeIf{it.fresh(t)}
+        if(gps!=null)return gps.kmh>=2
+        if(d.battery?.let{LiveHistory.fresh(t,d.batteryAt)&&it.power>=150}==true)return true
+        // A recently moving vehicle can lose its speed stream before fallback GPS starts.
+        // Never infer motion from a zero reading; the hint expires rather than repeatedly waking.
+        return MonitorService.verifiedVehicleSpeed.value?.let{it.kmh>=2&&t-it.at in 0L..30000L}==true
+    }
+    private val policy=TimedInitPolicy()
+    @Volatile private var generation=0L
+    @Volatile private var attached=false
+    @Volatile private var lastData=-1L
+    private var running=false
+    private var manualEnded=false
+    private var lastDemand=false
+    private var postAt=-1L
+    private var postSpeed=0L
+    private var postOther=0L
+    private var postUiAt=-1L
+    private var wake:PowerManager.WakeLock?=null
+    private val tick=Runnable{review()}
+    private fun log(s:String){event("Smart BLE · "+s);NiuAutoSession.update(s)}
+    private fun currentGrant()=NiuAutoSession.grant?.takeIf{it.policy.experimental()&&NiuAutoSession.valid(it)}
+    fun attach(){
+        detach()
+        attached=true;manualEnded=false;lastDemand=false;lastData=-1;postAt=-1;postSpeed=0;postOther=0
+        policy.attach(now())
+        h.post(tick)
+    }
+    fun detach(){
+        generation++;attached=false;h.removeCallbacks(tick);postAt=-1
+        // Do not release an in-flight worker's bounded wake lock or permit another worker.
+    }
+    fun frame(at:Long,speed:Boolean,other:Boolean){
+        if(!attached||currentGrant()==null)return
+        if(speed||other)lastData=max(lastData,at)
+        // Frames during official execution are not proof of independent operation.
+        if(running)return
+        policy.frame(at,speed,other)
+        if(postAt>=0&&at>=postAt){
+            if(speed)postSpeed++
+            if(other)postOther++
+            if(other&&postOther==3L)policy.verifiedOther()
+            if(now()-postUiAt>=1000||postSpeed==3L||postOther==3L){
+                postUiAt=now()
+                NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(postSpeed=postSpeed,postOther=postOther,
+                    postState=when{postSpeed>=3->"SPEED_CONFIRMED";postOther>=3->"TELEMETRY_CONFIRMED";now()-postAt>=15000->"WAITING_FOR_RIDE";else->"WAITING_SILENT"})
+            }
+        }
+    }
+    private fun review(){
+        val g=currentGrant()?:return
+        if(!attached||!eligible())return
+        val t=now()
+        val wanted=demand()
+        if(wanted&&!lastDemand)manualEnded=false
+        lastDemand=wanted
+        policy.demand(wanted,t)
+        if(postAt>=0&&t-postAt>=15000&&postSpeed<3&&postOther<3&&NiuAutoSession.ui.value.postState=="WAITING_SILENT")
+            NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(postState="WAITING_FOR_RIDE")
+        if(!running&&!manualEnded&&wanted&&policy.shouldLaunch(t,moving(t),NiuAutoSettings.aaLinked(c))&&
+            !NiuAutoSession.rootBusy.get()){
+            // A recent valid notification suppresses a launch unless speed is missing during evidence of motion.
+            if(t-lastData>=TimedInitPolicy.LOSS_MS||moving(t)){
+                val seconds=NiuAutoSettings.stopSeconds(c)
+                if(g.started+SmartPolicy.SESSION_MS-t>=seconds*1000L+40000&&
+                    NiuAutoSession.rootBusy.compareAndSet(false,true)){
+                    if(NiuAutoSettings.reserveTimed(c)){
+                        policy.launch(t);runAttempt(g,seconds)
+                    }else NiuAutoSession.rootBusy.set(false)
+                }
+            }
+        }
+        if(attached&&currentGrant()!=null)h.postDelayed(tick,1000)
+    }
+    private fun runAttempt(g:NiuAutoSession.Grant,seconds:Int){
+        running=true
+        val gen=generation
+        val started=now()
+        postAt=-1
+        NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(launches=NiuAutoSession.ui.value.launches+1,
+            verified=false,postSpeed=0,postOther=0,reason="TIMED",postState="NOT_VERIFIED")
+        NiuAutoSession.holdUntil(minOf(g.started+SmartPolicy.SESSION_MS,started+seconds*1000L+45000))
+        try{
+            wake=c.getSystemService(PowerManager::class.java)?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"MotoDash:NiuTimed")?.apply{
+                setReferenceCounted(false);acquire(seconds*1000L+45000)
+            }
+        }catch(_:RuntimeException){wake=null}
+        log("定时初始化 · ${seconds}s · 核验官方与前台任务")
+        Thread({
+            val root=RootOps(c.cacheDir)
+            var message="未执行启动"
+            var verified=false
+            var manual=false
+            var stoppedAt=-1L
+            var actualMs=-1L
+            try{
+                run {
+                    val entry=OfficialLaunch.resolve(c)
+                    if(!entry.valid()){message="官方入口不可用";return@run}
+                    val before=root.verify()
+                    if(!before.verified){manual=true;message="官方已在运行或无法核验 · 不接管";return@run}
+                    val previous=root.foreground()
+                    val lockedDark=locked()&&dark()
+                    if(previous?.niu()==true){manual=true;message="官方已在前台 · 不接管";return@run}
+                    if(previous==null&&!lockedDark){message="前台任务无法核验 · 不启动";return@run}
+                    if(previous!=null&&!root.focusSupported()){message="系统不支持原任务恢复 · 不启动";return@run}
+                    if((previous==null&&!(locked()&&dark()))||!NiuAutoSession.valid(g)||generation!=gen||!attached||!eligible()||!demand()||
+                        (lastData>=0&&now()-lastData<TimedInitPolicy.LOSS_MS&&!moving(now()))){
+                        message="启动前条件变化 · 已取消";return@run
+                    }
+                    val result=root.startOfficial(entry.component,entry.category)
+                    val launchAt=now()
+                    if(!result.coldLaunched()){message="官方冷启动未确认 · 不停止";return@run}
+                    val identity=root.captureIdentity()
+                    // Restore old task only if NIU is still foreground. If the user has switched
+                    // elsewhere, RootOps does nothing; no injection or re-launch of the old app.
+                    if(previous!=null){
+                        val restored=root.restore(previous)
+                        if((!restored.ok()||root.foreground()?.niu()!=false)&&!(locked()&&dark())){
+                            message="前台恢复未确认 · 不自动停止";manual=true;return@run
+                        }
+                    }
+                    if(identity==null){message="官方进程归属未确认 · 不停止";return@run}
+                    val deadline=launchAt+seconds*1000L
+                    while(now()<deadline){
+                        if(!NiuAutoSession.valid(g)){message="授权已撤销 · 不停止";return@run}
+                        // For longer custom windows, detect a deliberate return to official.
+                        if(!locked()&&root.foreground()?.niu()!=false){manual=true;message="官方前台或任务不明确 · 用户优先";return@run}
+                        val remain=deadline-now()
+                        if(remain>0)Thread.sleep(minOf(1000L,remain))
+                    }
+                    if(!NiuAutoSession.valid(g)||now()-started>seconds*1000L+40000){message="授权或执行窗口已结束 · 不停止";return@run}
+                    val stopped=root.stopTimed(identity,locked()&&dark())
+                    actualMs=now()-launchAt
+                    if(!stopped.ok()){manual=true;message="停止保护触发 · 不重复执行 · "+stopped.diagnostic(false);return@run}
+                    verified=root.verify().verified
+                    stoppedAt=now()
+                    message=if(verified)"已核验定时停止 · 继续原链路监听" else "停止未核实 · 不重复停止"
+                    if(!verified)manual=true
+                }
+            }catch(_:InterruptedException){Thread.currentThread().interrupt();message="定时任务中断 · 不重复停止"}
+            catch(e:Exception){message="定时任务异常 "+e.javaClass.simpleName}
+            finally{
+                wake?.let{runCatching{if(it.isHeld)it.release()}};wake=null
+                h.post{
+                    running=false;NiuAutoSession.rootBusy.set(false)
+                    NiuAutoSession.holdUntil(0)
+                    if(generation!=gen||!attached||currentGrant()!==g)return@post
+                    if(manual){manualEnded=true;policy.abandon()}
+                    if(verified){
+                        postAt=stoppedAt;postSpeed=0;postOther=0;postUiAt=-1
+                        NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(verified=true,postState="WAITING_SILENT")
+                    }
+                    log(message+(if(actualMs>=0)" · 实际停止请求耗时 ${actualMs}ms / 目标 ${seconds}s" else ""))
+                }
+            }
+        },"niu-timed-init").start()
+    }
+}

@@ -17,6 +17,19 @@ class NiuAutoSettingsTest {
         i.runOnMainSync{
             try {
                 local.edit().clear().commit()
+                assertEquals(2,NiuAutoSettings.stopSeconds(c))
+                assertTrue(NiuAutoSettings.aaLinked(c))
+                assertTrue(NiuAutoSettings.setStopSeconds(c,5))
+                assertEquals(5,NiuAutoSettings.stopSeconds(c))
+                assertTrue(NiuAutoSettings.setAaLinked(c,false))
+                assertFalse(NiuAutoSettings.aaLinked(c))
+                assertTrue(NiuAutoSettings.reserveTimed(c,1000000))
+                assertFalse(NiuAutoSettings.reserveTimed(c,1000001))
+                assertTrue(NiuAutoSettings.reserveTimed(c,1060000))
+                assertTrue(NiuAutoSettings.reserveTimed(c,1120000))
+                assertFalse(NiuAutoSettings.reserveTimed(c,1180000))
+                assertFalse(NiuAutoSettings.reserveTimed(c,999999))
+                assertTrue(NiuAutoSettings.reserveTimed(c,1300000))
                 dash.edit().putString(VehicleProbeService.SAVED_ADDRESS,first).commit()
                 NiuAutoSession.revokeRuntime("reset")
                 NiuAutoSession.prepare(c,first,true)
@@ -60,3 +73,4 @@ class NiuAutoSettingsTest {
         }
     }
 }
+

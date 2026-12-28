@@ -96,6 +96,52 @@ final class RootOps {
         String cmd=stopOwnedCommand(identity);
         return cmd==null?new Result("none",-8,"","启动归属无法确认"):run(cmd,10);
     }
+    /** Only the uniquely resumed user-0 task on physical display 0 is eligible. No task dump is returned. */
+    static final class Task {
+        final String pkg; final int id;
+        Task(String p,int i){pkg=p;id=i;}
+        boolean niu(){return PKG.equals(pkg);}
+        boolean same(Task t){return t!=null&&id==t.id&&pkg.equals(t.pkg);}
+        String token(){return pkg+":"+id;}
+    }
+    static Task parseTask(Result r){
+        if(!r.ok())return null;
+        Matcher m=Pattern.compile("(?m)^front=([A-Za-z0-9_.]+):([0-9]{1,9})$").matcher(r.output);
+        if(!m.find())return null;
+        Task t=new Task(m.group(1),Integer.parseInt(m.group(2)));
+        return m.find()?null:t;
+    }
+    // Fail closed on unknown OEM formats or multiple user-0 resumed activities.
+    private static String foregroundScript(){
+        return "front=$(dumpsys activity activities | awk '"+ 
+            "/^[[:space:]]*Display #[0-9]+/ {d=$2} "+
+            "d==\"#0\" && /topResumedActivity=ActivityRecord/ {for(i=1;i<NF;i++) if($i==\"u0\"){p=$(i+1); sub(/\\/.*/, \"\", p); t=$(i+2); sub(/^t/, \"\", t); sub(/}.*/, \"\", t); if(p ~ /^[A-Za-z0-9_.]+$/ && t ~ /^[0-9]+$/){print p \":\" t; n++}}} "+
+            "END {if(n!=1) exit 1}') || exit 61; ";
+    }
+    Task foreground(){return parseTask(run(foregroundScript()+"printf 'front=%s\\n' \"$front\"",5));}
+    boolean focusSupported(){return run("am help | grep -Eq '^[[:space:]]*(task[[:space:]]+)?focus[[:space:]]+<TASK_ID>'",5).ok();}
+    static String restoreCommand(Task before){
+        if(before==null||before.niu()||before.id<0||!before.pkg.matches("[A-Za-z0-9_.]+"))return null;
+        // Don't refocus if the user moved to a different app. Verify old task still has that package.
+        return foregroundScript()+"case \"$front\" in "+PKG+":*) ;; *) exit 0;; esac; "+
+            "dumpsys activity activities | awk -v p='"+before.pkg+"' -v t='t"+before.id+"' '"+
+            "/^[[:space:]]*Display #[0-9]+/ {d=$2} d==\"#0\" && /ActivityRecord/ {for(i=1;i<NF;i++) if($i==\"u0\"){x=$(i+1);sub(/\\/.*/,\"\",x); y=$(i+2);sub(/}.*/,\"\",y);if(x==p&&y==t)found=1}} END{exit !found}' || exit 62; "+
+            foregroundScript()+"case \"$front\" in "+PKG+":*) am task focus "+before.id+";; *) exit 0;; esac";
+    }
+    Result restore(Task before){String cmd=restoreCommand(before);return cmd==null?new Result("none",-8,"","task unavailable"):run(cmd,5);}
+    static String stopTimedCommand(String identity,boolean locked){
+        if(identity==null||!identity.matches("[0-9]{1,10}:[0-9]{1,20}"))return null;
+        // While unlocked, explicitly prove a non-NIU resumed task. A locked phone with no
+        // resumed task may use the existing independent noninteractive power check.
+        String nonNiu="("+foregroundScript()+"case \"$front\" in "+PKG+":*) exit 63;; *) exit 0;; esac)";
+        String power="(power=$(dumpsys power) || exit 58; printf '%s\\n' \"$power\" | grep -Eq '^[[:space:]]*mWakefulness=(Asleep|Dozing)[[:space:]]*$')";
+        return nonNiu+(locked?" || "+power:"")+" || exit 63; "+identityCommand()+
+            "[ \"$identity\" = '"+identity+"' ] || exit 57; am force-stop --user 0 "+PKG;
+    }
+    Result stopTimed(String identity,boolean locked){
+        String cmd=stopTimedCommand(identity,locked);
+        return cmd==null?new Result("none",-8,"","ownership unavailable"):run(cmd,10);
+    }
     static final class State {
         final boolean verified;final String diagnostic;
         State(boolean v,String d){verified=v;diagnostic=d;}
@@ -116,5 +162,6 @@ final class RootOps {
         return parseState(run(cmd,10));
     }
 }
+
 
 
