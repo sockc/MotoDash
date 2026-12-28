@@ -1,0 +1,49 @@
+name: MotoDash V0.22 verified promotion
+on:
+  push:
+    branches: [release/v0.22]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    env:
+      VERIFIED_RUN: '52238046382'
+      VERIFIED_SHA: 'c50b3bfe99963f1d270e5ef81349125e0eade4ea'
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Require exact successful candidate
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN" --jq .head_sha)" = "$VERIFIED_SHA"
+          gh run watch "$VERIFIED_RUN" --repo "$GH_REPO" --interval 10 --exit-status
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN" --jq .conclusion)" = success
+          gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN/jobs" --jq '.jobs[] | [.name,.conclusion] | @tsv'
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN/jobs" --jq '.jobs[] | select(.name=="build") | .conclusion')" = success
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN/jobs" --jq '.jobs[] | select(.name=="navigation") | .conclusion')" = success
+      - uses: actions/download-artifact@v4
+        with:
+          name: MotoDash-v0.22-fixed-signed
+          run-id: 52238046382
+          github-token: ${{ github.token }}
+          path: dist/
+      - uses: actions/download-artifact@v4
+        with:
+          name: v0.22-real-render
+          run-id: 52238046382
+          github-token: ${{ github.token }}
+          path: theme-render/
+      - name: Verify fixed signature and publish verified APK
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum --check SHA256SUMS)
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33' dist/signature.txt
+          if gh release view v0.22 --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "Release already exists; will not overwrite."
+            exit 0
+          fi
+          test "$(find theme-render -name '*.png' | wc -l)" -eq 26
+          (cd theme-render && zip -q ../MotoDash-v0.22-render-previews.zip *.png)
+          gh release create v0.22 dist/MotoDash-v0.22.apk dist/SHA256SUMS dist/signature.txt MotoDash-v0.22-render-previews.zip theme-render/detail-RANGE-night.png theme-render/detail-TRIP-night.png theme-render/detail-BATTERY-night.png --repo "$GH_REPO" --target "$VERIFIED_SHA" --latest --title "MotoDash V0.22" --notes "V0.22 Build 61：复用历史BMS采样证据，按电池和时间去重、冲突及断连隔离；骑行/充电/容量报告独立日志对账，短间隔积分参考、稀疏估算及累计计数分别显示；明确未覆盖的充电分段与未恢复检测缺口单独核对；容量检测关联同期会话；停车与电芯分析排除冲突样本。历史数据、固定签名、实时学习与账单计算保持不变；无同步时间证明的历史速度不回灌学习，不自动改写历史金额或容量。实车验收待完成。"
