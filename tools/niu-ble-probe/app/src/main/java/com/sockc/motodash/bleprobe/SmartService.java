@@ -115,19 +115,25 @@ public final class SmartService extends Service {
         event("锁屏初始化检查：先核验官方停止");
         new Thread(()->{
             RootOps ops=new RootOps(getCacheDir());
-            RootOps.State before=ops.verify();
+            OfficialLaunch entry=OfficialLaunch.resolve(this);
+            RootOps.State before=entry.valid()?ops.verify():new RootOps.State(false,"入口未核验，跳过Root检查");
             RootOps.Result r=null;
             ScreenState preLaunch=screenState();
             long requested=SystemClock.elapsedRealtime();
-            if(before.verified&&autoSession()&&token==run&&autoEpoch==epoch&&link==g&&lockedScreen()&&!linkHasSpeed){r=ops.startOfficial();}
+            if(entry.valid()&&before.verified&&autoSession()&&token==run&&autoEpoch==epoch&&link==g&&lockedScreen()&&!linkHasSpeed){
+                r=ops.startOfficial(entry.component,entry.category);
+            }
+            // A failed command does not prove the official process stayed stopped.
+            final RootOps.State afterFailure=r!=null&&!r.launched()?ops.verify():null;
             final RootOps.Result result=r;final long requestTime=requested;
             new Handler(Looper.getMainLooper()).post(()->{
                 rootBusy=false;
                 if(!active||destroyed||token!=run)return;
+                event("系统启动入口 "+entry.detail);
                 event("初始化前核验 "+before.diagnostic+" "+preLaunch.detail());
                 if(result==null){if(link==g)releaseColdWake();autoSkipped++;event("未启动官方：状态不满足或授权已取消");return;}
-                officialLaunches++;event("锁屏正常启动结果 "+result.diagnostic(true)+" locked="+lockedScreen());
-                if(!result.launched()){if(link==g)releaseColdWake();event("启动未确认，保留官方状态；本链路不再尝试");return;}
+                officialLaunches++;event("锁屏显式启动结果 "+result.launchDiagnostic()+" locked="+lockedScreen());
+                if(!result.launched()){if(link==g)releaseColdWake();event("启动未确认，保留官方状态；本链路不再尝试");if(afterFailure!=null)event("启动失败后状态 "+afterFailure.diagnostic);return;}
                 autoStarted++;initAt=requestTime;verifiedAt=-1;lastVerifiedFrame=-1;
                 if(!autoSession()||autoEpoch!=epoch||link!=g||!lockedScreen()){if(link==g)releaseColdWake();event("锁屏或链路条件已变化，不自动停止官方");return;}
                 autoArmed=true;policy.arm(SystemClock.elapsedRealtime());h.removeCallbacks(expire);h.postDelayed(expire,SmartPolicy.INIT_WAIT_MS);
@@ -239,7 +245,7 @@ public final class SmartService extends Service {
     private void publish(){
         long now=active?SystemClock.elapsedRealtime():end;
         long continuous=linkStart<0?0:Math.max(0,now-linkStart);
-        StringBuilder b=new StringBuilder("MotoDash Smart BLE V0.5 | ").append(active?"running":"stopped").append("\n").append(status)
+        StringBuilder b=new StringBuilder("MotoDash Smart BLE V0.6 | ").append(active?"running":"stopped").append("\n").append(status)
             .append("\nelapsedMs=").append(Math.max(0,now-start)).append(" connects=").append(connects).append(" losses=").append(losses)
             .append(" longestConnectedMs=").append(Math.max(longest,continuous)).append(" officialLaunchRequests=").append(officialLaunches).append(" rootStopCommandOk=").append(stops).append(" officialLaunchToStopMs=").append(officialActiveMs)
             .append("\nbtResumes=").append(btResumes).append(" retryExhausted=").append(retryExhausted)
