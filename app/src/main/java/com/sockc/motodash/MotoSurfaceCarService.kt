@@ -45,9 +45,9 @@ class MotoSurfaceCarService:CarAppService(){
 data class SurfaceProbeDiagnostic(
     val stage:String="未打开 V${BuildConfig.VERSION_NAME}",val width:Int=0,val height:Int=0,val dpi:Int=0,
     val visible:String="—",val stable:String="—",val area:String="—",val layout:String="—",
-    val frames:Long=0,val errors:Int=0,val page:String="仪表",val switches:Int=0,val scrolls:Int=0,val flings:Int=0,val taps:Int=0,val enabled:Boolean=false,val hostApi:Int=0,val navigation:String="—",val topBand:String="—",val rendered:String="—",val extension:String="safe",val displayStatusBand:String="—"
+    val frames:Long=0,val errors:Int=0,val page:String="仪表",val switches:Int=0,val scrolls:Int=0,val flings:Int=0,val taps:Int=0,val enabled:Boolean=false,val hostApi:Int=0,val navigation:String="—",val topBand:String="—",val rendered:String="—",val extension:String="safe",val displayStatusBand:String="—",val contentBounds:String="—"
 ){
-    fun report()="MotoDash Android Auto Surface V${BuildConfig.VERSION_NAME}\nstage=$stage surface=${width}x$height dpi=$dpi\nvisible=$visible stable=$stable\narea=$area layout=$layout frames=$frames errors=$errors\npage=$page switches=$switches scrolls=$scrolls flings=$flings taps=$taps enabled=$enabled\nhostApi=$hostApi navigation=$navigation\ntopBand=$topBand\nrendered=$rendered extension=$extension statusBand=$displayStatusBand"
+    fun report()="MotoDash Android Auto Surface V${BuildConfig.VERSION_NAME}\nstage=$stage surface=${width}x$height dpi=$dpi\nvisible=$visible stable=$stable\narea=$area layout=$layout frames=$frames errors=$errors\npage=$page switches=$switches scrolls=$scrolls flings=$flings taps=$taps enabled=$enabled\nhostApi=$hostApi navigation=$navigation\ntopBand=$topBand\nrendered=$rendered extension=$extension statusBand=$displayStatusBand\ncontent=$contentBounds"
 }
 data class SurfaceSavedReports(val wide:String?=null,val compact:String?=null){
     fun withReport(layout:String,report:String)=when(layout){"wide"->copy(wide=report);"compact"->copy(compact=report);else->this}
@@ -69,7 +69,7 @@ object SurfaceProbeDiagnostics{
         if(d.layout !in listOf("wide","compact")||d.stage!="绘制中"||d.frames<=0||d.visible=="—"||d.stable=="—")return
         load(context)
         saved.value=saved.value.withReport(d.layout,d.report())
-        val key=listOf(d.width,d.height,d.dpi,d.visible,d.stable,d.page,d.navigation,d.rendered,d.extension,d.topBand,d.displayStatusBand).joinToString("|")
+        val key=listOf(d.width,d.height,d.dpi,d.visible,d.stable,d.page,d.navigation,d.rendered,d.extension,d.topBand,d.displayStatusBand,d.contentBounds).joinToString("|")
         if(lastKeys[d.layout]!=key||now-(lastTimes[d.layout]?:0)>=10000){
             lastKeys[d.layout]=key;lastTimes[d.layout]=now
             context.getSharedPreferences("motodash_aa_diagnostics",Context.MODE_PRIVATE).edit().putString(d.layout,d.report()).apply()
@@ -139,7 +139,7 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
     private var historyChecked=Long.MIN_VALUE
     private var historyViews:SurfaceHistoryViews?=null
     private var expandTop=true
-    private fun expansion(layout:ProbeLayout)=SurfaceExpansion.plan(layout,width,height,dpi,visible,stable,hostApi,nativeTabs,expandTop)
+    private fun surfaceGeometry()=SurfaceGeometry(width,height,dpi,visible,stable,hostApi,nativeTabs,expandTop)
     private var wallpaper:android.graphics.Bitmap?=null
     private var wallpaperRevision=Long.MIN_VALUE
     private var wallpaperDay:Boolean?=null
@@ -158,10 +158,10 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
     }
     private fun publish(stage:String){
         val layout=SurfaceProbeLayout.calculate(width,height,dpi,visible,stable)
-        val plan=layout?.let{expansion(it)}
+        val plan=surfaceGeometry().viewport()
         val d=SurfaceProbeDiagnostic(stage,width,height,dpi,
             visible?.toString()?:"—",stable?.toString()?:"—",layout?.bounds?.toString()?:"—",
-            layout?.let{if(it.wide)"wide" else "compact"}?:"—",frames,errors,pages.page.label,pages.switches,scrolls,flings,taps,pageEnabled,hostApi,if(nativeTabs)"native-tabs" else "surface-tabs",layout?.topBand?.toString()?:"—",plan?.body?.toString()?:"—",plan?.mode?:"safe",plan?.statusBand?.toString()?:"—")
+            layout?.let{if(it.wide)"wide" else "compact"}?:"—",frames,errors,pages.page.label,pages.switches,scrolls,flings,taps,pageEnabled,hostApi,if(nativeTabs)"native-tabs" else "surface-tabs",layout?.topBand?.toString()?:"—",plan?.body?.toString()?:"—",plan?.mode?:"safe",plan?.statusBand?.toString()?:"—",plan?.content?.toString()?:"—")
         SurfaceProbeDiagnostics.state.value=d
         if(visible?.usable==true&&stable?.usable==true)SurfaceProbeDiagnostics.capture(carContext,d,SystemClock.elapsedRealtime())
     }
@@ -334,12 +334,11 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
                     // draws DASH. Avoid a template update on every split/expand transition.
                     if(!nativeTabs)pages.enforce(pageEnabled)
                     if(pageEnabled)syncNativeTab()
-                    val plan=expansion(layout)
-                    val canvasBounds=ProbeRect(0,0,canvas.width,canvas.height)
-                    val body=plan.body.intersect(canvasBounds).takeIf{it.usable}?:safe
-                    val statusBand=plan.statusBand?.intersect(canvasBounds)?.takeIf{it.usable}
-                    renderer.draw(canvas,body,layout.wide,it,day,options,wallpaper,pages.page,dpi,pageEnabled,nativeTabs,statusBand,safe,MonitorService.data.value.extendedHistory,now,view=SurfaceViewOptions.current(carContext,pages.page))
-                    painted=true
+                    val viewport=surfaceGeometry().viewport(canvas.width,canvas.height)
+                    if(viewport!=null){
+                        renderer.draw(canvas,viewport.body,viewport.wide,it,day,options,wallpaper,pages.page,viewport.dpi,pageEnabled,viewport.nativeTabs,viewport.statusBand,viewport.safe,MonitorService.data.value.extendedHistory,now,view=SurfaceViewOptions.current(carContext,pages.page))
+                        painted=true
+                    }
                 }
             }
         }catch(e:Exception){errors++;publish("绘制失败")}
@@ -350,4 +349,5 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
         }
     }
 }
+
 

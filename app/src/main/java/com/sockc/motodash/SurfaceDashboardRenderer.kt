@@ -93,7 +93,7 @@ class SurfaceDashboardRenderer{
                 }
                 }
                 if(page!=SurfacePage.DASH&&pagesEnabled){
-                    drawDetail(c,base,page,v,p,::text,::panel,criticalBounds.top,options,view)
+                    drawDetail(c,base,page,v,p,::text,::panel,options,view)
                     return
                 }
             }
@@ -621,13 +621,13 @@ class SurfaceDashboardRenderer{
 
     private fun drawDetail(c:Canvas,r:ProbeRect,page:SurfacePage,v:WebDashboardSnapshot,p:Palette,
         text:(String,Float,Float,Float,Float,Int,Boolean)->Unit,
-        panel:(Float,Float,Float,Float,Int)->Unit,safeTop:Int,o:SurfaceOptions,requested:SurfaceView){
+        panel:(Float,Float,Float,Float,Int)->Unit,o:SurfaceOptions,requested:SurfaceView){
         val view=requested.takeIf{it.page==page}?:SurfaceView.defaults(page).first()
         val w=r.width.toFloat();val x=r.left.toFloat()
-        // The calibrated upper band can be occluded; retain critical numbers in the guaranteed region.
-        val y=maxOf(r.top,safeTop).toFloat();val h=r.bottom-y
+        // The viewport has already applied the host/explicit calibration policy.
+        // Do not reapply the smaller stable inset here: that discarded the top band.
+        val h=r.height.toFloat()
         if(h<=12)return
-        val g=min(w*.012f,h*.016f)
         fun unit(n:Double?,digits:Int,u:String)=if(n==null||!n.isFinite())"—" else fmt(n,digits)+u
         val tTrip=v.surfaceTrip?:v.lastSurfaceTrip
         val notes=mutableListOf<String>()
@@ -646,22 +646,23 @@ class SurfaceDashboardRenderer{
         }else if(view==SurfaceView.TRIP_CURRENT)tTrip?.samplingLabel?.let{notes.add(it)}
         if(view==SurfaceView.TRIP_CYCLE&&v.historyViews?.cycle?.incomplete==true)notes.add("部分采样")
         if(view==SurfaceView.TRIP_TODAY&&v.historyViews?.today?.partial==true||view==SurfaceView.TRIP_WEEK&&v.historyViews?.week?.partial==true)notes.add("部分采样")
-        val noteH=if(notes.isEmpty())0f else h*.075f
         val headline=when(view){
             SurfaceView.TRIP_CURRENT->if(tTrip?.live==true)"本次骑行" else "最近骑行"
             SurfaceView.RANGE_SUMMARY,SurfaceView.RANGE_SPEED,SurfaceView.BATTERY_LIVE->""
             else->view.label
         }
-        val headH=if(headline.isEmpty())0f else h*.075f
-        if(headline.isNotEmpty())text(headline,x+w/2,y+headH*.80f,headH*.78f,w*.94f,p.muted,true)
-        var start=y+headH+g;var end=y+h-noteH-g
+        val geometry=SurfaceDetailLayout.calculate(r,headline.isNotEmpty(),notes.isNotEmpty())
+        val g=geometry.gap
+        if(headline.isNotEmpty())text(headline,x+w/2,geometry.headerBaseline,geometry.headerText,w*.94f,p.muted,true)
+        var start=geometry.top;var end=geometry.bottom
         data class Item(val label:String,val value:String,val color:Int,val metric:SurfaceMetric?=null)
         fun item(label:String,value:String,color:Int=p.ink,metric:SurfaceMetric?=null)=Item(label,value,if(value=="—"||value=="未知")p.muted else color,metric)
         fun m(metric:SurfaceMetric)=item(metric.label,metric.value(v),metricColor(metric,v,o,p),metric)
-        fun grid(items:List<Item>,cols:Int){
+        fun grid(items:List<Item>,preferred:Int){
+            val cols=if(view in listOf(SurfaceView.RANGE_SUMMARY,SurfaceView.RANGE_SPEED))preferred else geometry.columns(preferred)
             val rows=(items.size+cols-1)/cols
             if(rows==0)return
-            val hh=(end-start)/rows
+            val hh=geometry.rows(start,end,rows)
             items.chunked(cols).forEachIndexed{row,group->
                 val ww=(w-2*g)/group.size
                 group.forEachIndexed{i,d->
@@ -675,7 +676,7 @@ class SurfaceDashboardRenderer{
             }
         }
         fun bars(data:List<Pair<String,Double?>>,suffix:String,colors:Int=p.green){
-            val rh=(end-start)/data.size.coerceAtLeast(1);val lw=w*.24f;val vw=w*.20f
+            val rh=geometry.rows(start,end,data.size);val lw=w*.24f;val vw=w*.20f
             val max=data.mapNotNull{it.second?.takeIf{n->n>0&&n.isFinite()}}.maxOrNull()?:1.0
             data.forEachIndexed{i,(label,n)->
                 val t=start+i*rh;val l=x+lw;val rr=x+w-vw
@@ -747,7 +748,8 @@ class SurfaceDashboardRenderer{
         }
         if(notes.isNotEmpty()){
             val color=when(v.state){"protection"->tone(MetricTone.RED,p);"warning"->p.amber;else->p.muted}
-            text(notes.joinToString(" · "),x+w/2,y+h-g,min(noteH*.85f,w*.031f),w*.96f,color,true)
+            text(notes.joinToString(" · "),x+w/2,geometry.footerBaseline,geometry.footerText,w*.96f,color,true)
         }
     }
 }
+

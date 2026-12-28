@@ -146,18 +146,58 @@ class SurfaceThemeTest {
             p.edit().putString("aa_views_RANGE",before).putString("aa_view_RANGE",current).putString("aa_views_DASH_v18",dashBefore).commit()
         }
     }
+    /** Count non-background pixels in the reclaimed band: unlike the old
+     * safe-only crop, this fails if drawDetail silently clamps to safe.top. */
+    private fun bandInk(bitmap:android.graphics.Bitmap,band:ProbeRect):Int{
+        var count=0
+        for(y in band.top until band.bottom){
+            val bg=bitmap.getPixel(0,y)
+            for(x in band.left until band.right)if(bitmap.getPixel(x,y)!=bg)count++
+        }
+        return count
+    }
     @Test fun allDetailViewsRenderAtCalibratedSurface(){
-        val v=WebDashboardSnapshot(0.0,3000,0.0,3000,28,30.0,9,78.4,0.0,38.0,135.0,23,26,10.0,40.0,List(20){3900+it},"online",false, recentRange=25.0, ratedCapacity=135.0, averageCellV=3.91, chargeMos=1, dischargeMos=1,energyKwh=2.46,speedRanges=(20..80 step 10).map{it to (52.0-it/2)},referenceRanges=setOf(80),surfaceTrip=SurfaceTripSummary(false,12.3,1200.0,8.2,7.8,1.58,.65,.4,52.8,37.0,68.0,elapsedSeconds=1400.0,movingSeconds=1190.0,regenWh=28.0,regenRate=4.2))
-        val r=ProbeRect(11,106,629,399);val safe=ProbeRect(11,162,629,399)
+        val geometry=SurfaceGeometry.sample(true)
+        val vp=checkNotNull(geometry.viewport())
+        val safe=vp.safe
         val b=android.graphics.Bitmap.createBitmap(640,410,android.graphics.Bitmap.Config.ARGB_8888)
+        val v=WebDashboardSnapshot(0.0,3000,0.0,3000,28,30.0,9,78.4,0.0,38.0,135.0,23,26,10.0,40.0,List(20){3900+it},"online",false,
+            recentRange=25.0,ratedCapacity=135.0,averageCellV=3.91,chargeMos=1,dischargeMos=1,energyKwh=2.46,
+            rawSoc=28,rawRemaining=38.0,dashSoc=27.8,dashRemaining=37.6,dashConfidence="参考",
+            speedRanges=(20..80 step 10).map{it to (52.0-it/2)},referenceRanges=setOf(80),
+            surfaceTrip=SurfaceTripSummary(false,12.3,1200.0,8.2,7.8,1.58,.65,.4,52.8,37.0,68.0,elapsedSeconds=1400.0,movingSeconds=1190.0,regenWh=28.0,regenRate=4.2))
         try{
             for(day in listOf(false,true))for(view in SurfaceView.entries.filter{it.page!=SurfacePage.DASH}){
-                SurfaceDashboardRenderer().draw(android.graphics.Canvas(b),r,true,SurfaceFrame(v,0.0,0.0),day,page=view.page,pagesEnabled=true,nativeTabs=true,criticalBounds=safe,view=view)
-                if(view in listOf(SurfaceView.RANGE_SUMMARY,SurfaceView.TRIP_CURRENT,SurfaceView.BATTERY_LIVE)){
-                    val cropped=android.graphics.Bitmap.createBitmap(b,safe.left,safe.top,safe.width,safe.height)
-                    try{export(cropped,"detail-${view.page.name}-${if(day)"day" else "night"}.png")}finally{cropped.recycle()}
+                SurfaceDashboardRenderer().draw(android.graphics.Canvas(b),vp.body,true,SurfaceFrame(v,0.0,0.0),day,page=view.page,pagesEnabled=true,nativeTabs=true,criticalBounds=safe,view=view)
+                assertTrue("empty expanded band: $view $day",bandInk(b,ProbeRect(vp.body.left,vp.body.top,vp.body.right,safe.top))>100)
+                assertEquals("draw outside viewport: $view",0,bandInk(b,ProbeRect(vp.body.left,0,vp.body.right,vp.body.top)))
+                val preview=SurfaceThemePreview.render(true,SurfaceOptions(),day,null,geometry=geometry,view=view)
+                try{
+                    assertEquals(618,preview.bitmap.width);assertEquals(293,preview.bitmap.height)
+                    val name=when(view){SurfaceView.RANGE_SUMMARY,SurfaceView.TRIP_CURRENT,SurfaceView.BATTERY_LIVE->view.page.name;else->view.name}
+                    export(preview.bitmap,"detail-$name-${if(day)"day" else "night"}.png")
+                }finally{preview.bitmap.recycle()}
+            }
+            val safeOnly=checkNotNull(geometry.copy(calibrated=false).viewport())
+            SurfaceDashboardRenderer().draw(android.graphics.Canvas(b),safeOnly.body,true,SurfaceFrame(v,0.0,0.0),false,page=SurfacePage.BATTERY,pagesEnabled=true,nativeTabs=true,criticalBounds=safeOnly.safe)
+            assertEquals(0,bandInk(b,ProbeRect(vp.body.left,vp.body.top,vp.body.right,safe.top)))
+        }finally{b.recycle()}
+    }
+    @Test fun previewsAndHitTargetsFitDifferentSurfaceSizes(){
+        for((w,h) in listOf(800 to 480,1024 to 600,1280 to 720)){
+            for(wide in listOf(false,true)){
+                val geometry=SurfaceGeometry.sample(wide,w,h,160)
+                val viewport=checkNotNull(geometry.viewport())
+                val views=if(wide)SurfaceView.entries.filter{it.page!=SurfacePage.DASH}+SurfaceView.GT else listOf(SurfaceView.GT)
+                for(view in views){
+                    val p=SurfaceThemePreview.render(wide,SurfaceOptions().withTheme(SurfaceView.GT),true,null,geometry=geometry,view=view)
+                    try{
+                        assertEquals(viewport.crop.width,p.bitmap.width)
+                        assertEquals(viewport.crop.height,p.bitmap.height)
+                        p.hits.forEach{hit->assertTrue(hit.rect.usable&&hit.rect.left>=0&&hit.rect.top>=0&&hit.rect.right<=p.bitmap.width&&hit.rect.bottom<=p.bitmap.height)}
+                    }finally{p.bitmap.recycle()}
                 }
             }
-        }finally{b.recycle()}
+        }
     }
 }

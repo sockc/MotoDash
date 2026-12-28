@@ -13,6 +13,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -106,6 +107,23 @@ import java.util.Locale
         options=next;next.save(c)
     }
     var wide by remember{mutableStateOf(false)}
+    var previewSize by rememberSaveable{mutableIntStateOf(0)}
+    val reports by SurfaceProbeDiagnostics.saved.collectAsState()
+    LaunchedEffect(Unit){SurfaceProbeDiagnostics.load(c)}
+    val calibrated=prefs.getBoolean("aa_expand_top_calibrated",true)
+    fun recordedGeometry(full:Boolean)=SurfaceGeometry.recorded(if(full)reports.wide else reports.compact,full,calibrated)
+    fun previewGeometry(full:Boolean):SurfaceGeometry{
+        val recorded=recordedGeometry(full)
+        return when(previewSize){
+            0->recorded?:SurfaceGeometry.sample(full).copy(calibrated=calibrated)
+            1->SurfaceGeometry.sample(full).copy(calibrated=calibrated)
+            2->SurfaceGeometry.sample(full,800,480,160)
+            3->SurfaceGeometry.sample(full,1024,600,160)
+            else->SurfaceGeometry.sample(full,1280,720,160)
+        }
+    }
+    val geometry=previewGeometry(wide)
+    val fullGeometry=previewGeometry(true)
     val curve=options.isCurve(wide)
     val styled=options.theme!=SurfaceView.POINTER&&!curve
     var day by remember{mutableStateOf(false)}
@@ -157,10 +175,14 @@ import java.util.Locale
         Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){
             listOf(true,false).forEach{v->FilterChip(selected=wide==v,onClick={wide=v},label={Text(if(v)"全屏" else "分屏")},modifier=Modifier.weight(1f))}
         }
+        SurfaceChoice("预览尺寸",previewSize,listOf(0,1,2,3,4),{n->when(n){
+            0->recordedGeometry(wide)?.let{"最近实车 · ${it.width}×${it.height}"}?:"最近实车（未记录，使用640×410）"
+            1->"640×410";2->"800×480";3->"1024×600";else->"1280×720"
+        }},Modifier.fillMaxWidth()){previewSize=it}
         SurfaceView.choices(SurfacePage.DASH).chunked(3).forEach{themes->
             Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
                 themes.forEach{target->
-                    val preview=remember(wide,target,day){SurfaceThemePreview.render(wide,SurfaceOptions().withTheme(target),day,null)}
+                    val preview=remember(wide,target,day,geometry){SurfaceThemePreview.render(wide,SurfaceOptions().withTheme(target),day,null,geometry=geometry)}
                     Column(Modifier.weight(1f).clickable{SurfaceViewOptions.selectTheme(c,target);options=SurfaceOptions.read(c)}){
                         SurfacePreviewImage(preview,Modifier.fillMaxWidth(),65.dp){SurfaceViewOptions.selectTheme(c,target);options=SurfaceOptions.read(c)}
                         FilterChip(selected=options.theme==target,onClick={SurfaceViewOptions.selectTheme(c,target);options=SurfaceOptions.read(c)},label={Text(target.label,fontSize=10.sp)},modifier=Modifier.fillMaxWidth())
@@ -176,7 +198,7 @@ import java.util.Locale
         Row(horizontalArrangement=Arrangement.spacedBy(3.dp)){
             listOf("正常","高负载","低电量","回充").forEachIndexed{i,name->FilterChip(selected=scene==i,onClick={scene=i},label={Text(name,fontSize=11.sp)},modifier=Modifier.weight(1f))}
         }
-        val rendered=remember(wide,options,day,wallpaper,scene){SurfaceThemePreview.render(wide,options,day,wallpaper,scene)}
+        val rendered=remember(wide,options,day,wallpaper,scene,geometry){SurfaceThemePreview.render(wide,options,day,wallpaper,scene,geometry)}
         SurfacePreviewImage(rendered,Modifier.fillMaxWidth(),if(wide)180.dp else 210.dp){edit=it}
         if(zoom)androidx.compose.ui.window.Dialog(onDismissRequest={zoom=false},properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false)){
             Card(Modifier.fillMaxWidth().padding(12.dp)){Column(Modifier.padding(8.dp)){
@@ -229,7 +251,7 @@ import java.util.Locale
             else->options.copy(compact=SurfaceOptions.compactDefault,topMetrics=SurfaceOptions.topDefault,bottomMetric=SurfaceMetric.REMAIN)
         })}){Text("恢复当前布局默认字段",fontSize=12.sp)}
         HorizontalDivider()
-        SurfaceViewEditor(c)
+        SurfaceViewEditor(c,fullGeometry,options,day,wallpaper)
         HorizontalDivider()
         Row(verticalAlignment=Alignment.CenterVertically){Text("动态数据变色",fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f));Switch(checked=options.dynamicColors,onCheckedChange={update(options.copy(dynamicColors=it))})}
         Text("SOC 31–100% 绿色 · 21–30% 黄色 · 11–20% 橙色 · 0–10% 红色；实际报警优先。",fontSize=11.sp)
@@ -247,7 +269,7 @@ import java.util.Locale
         UiHelp("全屏重复点击当前标签切换已启用视图；状态图标可作为备用入口。分屏由宿主展开，跟随全屏仪表主题。各主题、全屏与分屏字段独立；曲线参数和量程共用。","车机仪表")
     }
 }
-@Composable private fun SurfaceViewEditor(c:Context){
+@Composable private fun SurfaceViewEditor(c:Context,geometry:SurfaceGeometry,options:SurfaceOptions,day:Boolean,wallpaper:android.graphics.Bitmap?){
     var page by remember{mutableStateOf(SurfacePage.RANGE)}
     var revision by remember{mutableIntStateOf(0)}
     val p=remember(c){c.getSharedPreferences("motodash",Context.MODE_PRIVATE)}
@@ -261,6 +283,12 @@ import java.util.Locale
     Text("全屏导航切换",fontWeight=FontWeight.Bold,fontSize=13.sp)
     Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
         SurfacePage.entries.forEach{v->FilterChip(selected=page==v,onClick={page=v},label={Text(v.label,fontSize=11.sp)},modifier=Modifier.weight(1f))}
+    }
+    if(page!=SurfacePage.DASH){
+        var previewView by remember(page){mutableStateOf(SurfaceView.choices(page).first())}
+        val detail=remember(geometry,options,day,wallpaper,previewView){SurfaceThemePreview.render(true,options,day,wallpaper,geometry=geometry,view=previewView)}
+        SurfaceChoice("详情预览 · 模拟数据",previewView,SurfaceView.choices(page),{it.label},Modifier.fillMaxWidth()){previewView=it}
+        SurfacePreviewImage(detail,Modifier.fillMaxWidth(),180.dp){}
     }
     Text("勾选参与循环的视图，↑↓调整顺序；至少保留一个。",fontSize=11.sp)
     (chosen+SurfaceView.choices(page).filter{it !in chosen}).forEach{v->
@@ -337,3 +365,4 @@ import java.util.Locale
     }
     UiHelp("正常加减速及回充都参与；仅同步有效速度与 BMS 功率积分。跨档按时间比例分配；5km有效加权样本为有效预测，0.2km起显示参考。综合按近期有效骑行加权，样本不足使用最近10km真实配对净耗。骑行中有配对证据的静止放电计入近10km净耗，不进入速度区间。旧样本未保存未衰减里程；新版实采单独显示。离线只使用带时间的快照。","预测口径")
 }
+

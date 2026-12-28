@@ -33,7 +33,10 @@ object SurfaceProbeLayout{
         val upper=visible?.takeIf{it.usable}?.intersect(full)?.let{
             ProbeRect(area.left,it.top,area.right,area.top).intersect(it)
         }?.takeIf{it.usable&&it.height/density>=30&&it.width/density>=220}
-        return ProbeLayout(area,area.width/density>=600&&area.height/density>=220,upper)
+        // Split cards are identified by their share of the actual surface, not by
+        // absolute pixels (a large split card must never become a full-screen page).
+        val wide=area.width>=width*.72f&&area.width/density>=480&&area.height/density>=180&&area.width>=area.height*1.10f
+        return ProbeLayout(area,wide,upper)
     }
 }
 
@@ -99,3 +102,4 @@ object CompactDashboardLayout{
         return CompactDashboardRows(statTop-g,statTop,rowH,second,capacityTop,bottom)
     }
 }
+
