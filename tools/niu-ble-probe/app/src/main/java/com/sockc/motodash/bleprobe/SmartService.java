@@ -30,6 +30,8 @@ public final class SmartService extends Service {
     private boolean autoResume, waitingForBluetooth, autoAttemptedOnLink, autoArmed;
     private volatile boolean unattended;
     private volatile int autoEpoch, stopEpoch;
+    private long autoArmedAt=-1;
+    private int lockedWakePauses,unlockedCancels,stopGuardDeferrals;
     private BluetoothGatt verifiedLink;
     private long postRx,postSpeed,postOther;
     private String stopReason="—";
@@ -48,6 +50,7 @@ public final class SmartService extends Service {
         final boolean interactive, deviceLocked, keyguardLocked, secure;
         ScreenState(boolean i,boolean d,boolean k,boolean s){interactive=i;deviceLocked=d;keyguardLocked=k;secure=s;}
         boolean eligible(){return SmartPolicy.lockEligible(interactive,deviceLocked,keyguardLocked);}
+        SmartPolicy.ScreenStop stopAction(){return SmartPolicy.screenStop(interactive,deviceLocked,keyguardLocked);}
         String detail(){return "interactive="+interactive+" deviceLocked="+deviceLocked+" keyguardLocked="+keyguardLocked+" secure="+secure;}
     }
     private ScreenState screenState(){
@@ -141,7 +144,7 @@ public final class SmartService extends Service {
                 if(!result.launched()){if(link==g)releaseColdWake();event("启动未确认，保留官方状态；本链路不再尝试");if(afterFailure!=null)event("启动失败后状态 "+afterFailure.diagnostic);return;}
                 autoStarted++;initAt=requestTime;resetVerification();
                 if(!autoSession()||autoEpoch!=epoch||link!=g||!lockedScreen()){if(link==g)releaseColdWake();event("锁屏或链路条件已变化，不自动停止官方");return;}
-                autoArmed=true;policy.arm(SystemClock.elapsedRealtime());h.removeCallbacks(expire);h.postDelayed(expire,SmartPolicy.INIT_WAIT_MS);
+                autoArmed=true;autoArmedAt=SystemClock.elapsedRealtime();policy.arm(autoArmedAt);h.removeCallbacks(expire);h.postDelayed(expire,SmartPolicy.INIT_WAIT_MS);
                 event("锁屏启动已确认，等待停止证据 · "+policy.mode()+" · 最多5分钟");
             });
         },"official-locked-start").start();
@@ -172,16 +175,22 @@ public final class SmartService extends Service {
         BluetoothManager bm=getSystemService(BluetoothManager.class);adapter=bm==null?null:bm.getAdapter();
         getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel("smart_ble","原车蓝牙监听",NotificationManager.IMPORTANCE_LOW));
         IntentFilter filter=new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED);
-        filter.addAction(Intent.ACTION_SCREEN_OFF);filter.addAction(Intent.ACTION_SCREEN_ON);
+        filter.addAction(Intent.ACTION_SCREEN_OFF);filter.addAction(Intent.ACTION_SCREEN_ON);filter.addAction(Intent.ACTION_USER_PRESENT);
         if(Build.VERSION.SDK_INT>=33)registerReceiver(btState,filter,Context.RECEIVER_EXPORTED);else registerReceiver(btState,filter);
     }
     private final BroadcastReceiver btState=new BroadcastReceiver(){
         @Override public void onReceive(Context c,Intent i){
             if(!active)return;
             if(Intent.ACTION_SCREEN_OFF.equals(i.getAction())){screenOffs++;if(unattended){event("SCREEN_OFF "+screenState().detail());scheduleReview("SCREEN_OFF",3000);}return;}
+            if(Intent.ACTION_USER_PRESENT.equals(i.getAction())){
+                // Only an actual unlock invalidates this automatic stop authorization.
+                if(screenState().stopAction()==SmartPolicy.ScreenStop.CANCEL){autoEpoch++;stopEpoch++;cancelUnlockedStop();}
+                return;
+            }
             if(Intent.ACTION_SCREEN_ON.equals(i.getAction())){
-                screenOns++;autoEpoch++;if(unattended)event("SCREEN_ON "+screenState().detail());
-                if(autoArmed){autoArmed=false;releaseColdWake();policy.cancel();h.removeCallbacks(expire);event("屏幕亮起，取消锁屏自动停止");}
+                screenOns++;autoEpoch++;ScreenState screen=screenState();if(unattended)event("SCREEN_ON "+screen.detail());
+                if(screen.stopAction()==SmartPolicy.ScreenStop.CANCEL){stopEpoch++;cancelUnlockedStop();}
+                else if(autoArmed){lockedWakePauses++;policy.clearEvidence();event("仍锁屏，仅暂停自动停止；熄屏后重新累计有效帧");}
                 return;
             }
             if(!BluetoothAdapter.ACTION_STATE_CHANGED.equals(i.getAction()))return;
@@ -195,6 +204,10 @@ public final class SmartService extends Service {
             }
         }
     };
+    private void cancelUnlockedStop(){
+        if(!autoArmed)return;
+        autoArmed=false;autoArmedAt=-1;unlockedCancels++;releaseColdWake();policy.cancel();h.removeCallbacks(expire);event("确认已解锁，取消本次锁屏自动停止");
+    }
     private boolean bluetoothOn(){try{return adapter!=null&&adapter.isEnabled();}catch(RuntimeException e){return false;}}
     @Override public int onStartCommand(Intent i,int flags,int id){
         if(i==null)return START_NOT_STICKY;
@@ -206,7 +219,7 @@ public final class SmartService extends Service {
             active=true;ready=false;latest=-1;lastSpeed=-1;stats=new ProbeStats();policy=new SmartPolicy(i.getBooleanExtra("smartStop",false));events.clear();
             try{
                 unattended=i.getBooleanExtra("unattended",false)&&rootGranted&&ownerUser();
-                autoStarted=autoSkipped=autoStopVerified=0;reviewCount=totalReviews=screenOffs=screenOns=wakeWindows=0;lastReview="—";autoEpoch++;autoArmed=false;
+                autoStarted=autoSkipped=autoStopVerified=0;lockedWakePauses=unlockedCancels=stopGuardDeferrals=0;autoArmedAt=-1;reviewCount=totalReviews=screenOffs=screenOns=wakeWindows=0;lastReview="—";autoEpoch++;autoArmed=false;
                 autoResume=unattended||i.getBooleanExtra("autoResume",true);
                 if(unattended){h.postDelayed(autoEnd,SmartPolicy.SESSION_MS);event("锁屏无人值守已授权 · 最多4小时 · 最多3次初始化 "+screenState().detail());}
                 if(adapter==null)throw new IllegalStateException();
@@ -250,7 +263,7 @@ public final class SmartService extends Service {
     private void publish(){
         long now=active?SystemClock.elapsedRealtime():end;
         long continuous=linkStart<0?0:Math.max(0,now-linkStart);
-        StringBuilder b=new StringBuilder("MotoDash Smart BLE V0.7 | ").append(active?"running":"stopped").append("\n").append(status)
+        StringBuilder b=new StringBuilder("MotoDash Smart BLE V0.7.1 | ").append(active?"running":"stopped").append("\n").append(status)
             .append("\nelapsedMs=").append(Math.max(0,now-start)).append(" connects=").append(connects).append(" losses=").append(losses)
             .append(" longestConnectedMs=").append(Math.max(longest,continuous)).append(" officialLaunchRequests=").append(officialLaunches).append(" rootStopCommandOk=").append(stops).append(" officialLaunchToStopMs=").append(officialActiveMs)
             .append("\nbtResumes=").append(btResumes).append(" retryExhausted=").append(retryExhausted)
@@ -258,7 +271,8 @@ public final class SmartService extends Service {
             .append(" linkHasSpeed=").append(linkHasSpeed).append(" waiting=").append(waiting).append(" autoResume=").append(autoResume)
             .append("\nunattended=").append(unattended).append(" lockedScreen=").append(lockedScreen()).append(" autoAttempts=").append(policy.automaticLaunches()).append(" autoStarted=").append(autoStarted).append(" autoSkipped=").append(autoSkipped).append(" autoStopVerified=").append(autoStopVerified)
             .append("\nlockReview=").append(totalReviews).append(" linkReviews=").append(reviewCount).append(" screenOffs=").append(screenOffs).append(" screenOns=").append(screenOns).append(" wakeWindows=").append(wakeWindows).append(" lastReview=").append(lastReview)
-            .append("\ncurrentScreen=").append(screenState().detail())
+            .append(" lockedWakePauses=").append(lockedWakePauses).append(" unlockedCancels=").append(unlockedCancels).append(" stopGuardDeferrals=").append(stopGuardDeferrals)
+             .append("\ncurrentScreen=").append(screenState().detail())
             .append("\nstopMode=").append(policy.mode()).append(" stopReason=").append(stopReason)
              .append(" postStopState=").append(verifiedAt<0?"NOT_VERIFIED":verifiedLink==null?"LINK_ENDED":postConfirmed?"TELEMETRY_CONFIRMED":"WAITING_SILENT")
              .append(" qualifiedOtherSinceStop=").append(postOther)
@@ -361,7 +375,13 @@ public final class SmartService extends Service {
                 reconnecting=false;
                 
             }
-            SmartPolicy.StopReason reason=policy.onEvidence(when,speedFrame,otherFrame);
+            SmartPolicy.StopReason reason=SmartPolicy.StopReason.NONE;
+            if(autoArmed){
+                SmartPolicy.ScreenStop screen=screenState().stopAction();
+                if(screen==SmartPolicy.ScreenStop.CANCEL){stopEpoch++;cancelUnlockedStop();}
+                else if(screen==SmartPolicy.ScreenStop.ALLOW)reason=policy.onEvidence(when,speedFrame,otherFrame);
+                else {policy.clearEvidence();if(speedFrame)policy.goodFrame();}
+            }else reason=policy.onEvidence(when,speedFrame,otherFrame);
             if(reason!=SmartPolicy.StopReason.NONE){h.removeCallbacks(expire);releaseColdWake();boolean lockedAuto=autoArmed;autoArmed=false;stopReason=reason.name();stopOfficial(lockedAuto);}
             long now=SystemClock.elapsedRealtime();
             if(now-lastPublish>=1000)publish();
@@ -370,7 +390,7 @@ public final class SmartService extends Service {
     }
     private void stopOfficial(boolean lockedAuto){
         if(rootBusy||!active||!rootGranted||!ownerUser()||(lockedAuto&&(!autoSession()||!lockedScreen())))return;
-        rootBusy=true;final int run=token;final int epoch=autoEpoch, consent=stopEpoch;final BluetoothGatt stopLink=link;final long launched=initAt;event("请求Root停止官方 App（用户本次授权） · "+stopReason);
+        rootBusy=true;final int run=token;final int epoch=autoEpoch, consent=stopEpoch;final BluetoothGatt stopLink=link;final long launched=initAt, armedAt=autoArmedAt;event("请求Root停止官方 App（用户本次授权） · "+stopReason);
         new Thread(()->{
             RootOps ops=new RootOps(getCacheDir());
             RootOps.Result r=(active&&token==run&&stopEpoch==consent&&rootGranted&&link==stopLink&&stopLink!=null&&(!lockedAuto||(autoSession()&&autoEpoch==epoch&&lockedScreen())))?ops.stop():new RootOps.Result("none",-6,"","锁屏条件变化，取消");
@@ -378,6 +398,13 @@ public final class SmartService extends Service {
             RootOps.State state=r.ok()?ops.verify():new RootOps.State(false,"停止命令失败，未核验");
             new Handler(Looper.getMainLooper()).post(()->{rootBusy=false;if(!active||token!=run||destroyed)return;
                 event("停止命令 "+r.diagnostic(true));
+                // No force-stop was issued if the local pre-command screen guard returned -6.
+                // Re-arm from the ORIGINAL (not extended) deadline on a still locked screen.
+                long remaining=armedAt<0?0:SmartPolicy.INIT_WAIT_MS-(SystemClock.elapsedRealtime()-armedAt);
+                if(lockedAuto&&r.code==-6&&"none".equals(r.path)&&autoSession()&&stopEpoch==consent&&link==stopLink&&rootGranted&&remaining>0&&screenState().stopAction()!=SmartPolicy.ScreenStop.CANCEL){
+                    autoArmed=true;autoArmedAt=armedAt;policy.arm(armedAt);stopGuardDeferrals++;
+                    h.removeCallbacks(expire);h.postDelayed(expire,remaining);event("停止前屏幕状态变化，未执行命令；保留原期限等待新的熄屏有效帧");return;
+                }
                 if(r.ok()){stops++;if(launched>=0)officialActiveMs+=Math.max(0,commandDone-launched);}
                 if(lockedAuto&&state.verified)autoStopVerified++;
                 markVerified(state,stopLink);

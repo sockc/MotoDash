@@ -4,6 +4,11 @@ final class SmartPolicy {
     static final long INIT_WAIT_MS=300000;
     static final long EARLY_MIN_SPAN_MS=2000, EARLY_MAX_GAP_MS=15000;
     enum StopReason { NONE, SPEED, EARLY_TELEMETRY }
+    enum ScreenStop { ALLOW, PAUSE, CANCEL }
+    static ScreenStop screenStop(boolean interactive,boolean deviceLocked,boolean keyguardLocked){
+        if(interactive&&!deviceLocked&&!keyguardLocked)return ScreenStop.CANCEL;
+        return lockEligible(interactive,deviceLocked,keyguardLocked)?ScreenStop.ALLOW:ScreenStop.PAUSE;
+    }
     private final boolean smart;
     SmartPolicy(){this(false);}
     SmartPolicy(boolean smart){this.smart=smart;}
@@ -39,7 +44,8 @@ final class SmartPolicy {
     void resetRetry(){retries=0;}
     long launchRemaining(long now){return lastLaunch<0?0:Math.max(0,LAUNCH_COOLDOWN_MS-(now-lastLaunch));}
     boolean reserveLaunch(long now){if(armed||launchRemaining(now)>0)return false;lastLaunch=now;return true;}
-    void arm(long now){armed=true;initStart=now;freshFrames=0;earlyFrames=0;firstEarly=lastEarly=-1;}
+    void clearEvidence(){freshFrames=earlyFrames=0;firstEarly=lastEarly=-1;}
+    void arm(long now){armed=true;initStart=now;clearEvidence();}
     void cancel(){armed=false;freshFrames=earlyFrames=0;firstEarly=lastEarly=initStart=-1;}
     boolean onFrame(long now){return onEvidence(now,true,false)!=StopReason.NONE;}
     // Non-speed evidence is opt-in and limited to the exact known checksum/shape matches.

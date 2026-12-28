@@ -29,6 +29,16 @@ public class SmartPolicyTest {
         check(!a.reserveAutoLaunch(450000));check(a.automaticLaunches()==3);
         check(a.nextSlowRetry()==120000);check(a.nextSlowRetry()==300000);check(a.nextSlowRetry()==600000);check(a.nextSlowRetry()==-1);
         check(SmartPolicy.sessionEligible(0));check(!SmartPolicy.sessionEligible(SmartPolicy.SESSION_MS));
+        check(SmartPolicy.screenStop(true,false,true)==SmartPolicy.ScreenStop.PAUSE);
+        check(SmartPolicy.screenStop(false,false,true)==SmartPolicy.ScreenStop.ALLOW);
+        check(SmartPolicy.screenStop(true,false,false)==SmartPolicy.ScreenStop.CANCEL);
+        check(SmartPolicy.screenStop(false,false,false)==SmartPolicy.ScreenStop.PAUSE);
+        SmartPolicy wake=new SmartPolicy();wake.arm(21121);
+        wake.clearEvidence(); // SCREEN_ON at 66441 still locked; do not cancel.
+        check(wake.armed);
+        // speed during bright lockscreen not fed to policy; OFF at 76401.
+        check(!wake.onFrame(77000));check(!wake.onFrame(78000));check(wake.onFrame(79000));
+        wake.arm(21121);wake.clearEvidence();check(wake.expire(321121));
         check(SmartPolicy.lockEligible(false,true,false));
         check(SmartPolicy.lockEligible(false,false,true));
         check(!SmartPolicy.lockEligible(true,true,true));
