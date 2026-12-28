@@ -16,8 +16,9 @@ internal object AssetStore{
         block(AssetRepository(d))
     }
 }
-internal class AssetRepository(private val db:SQLiteDatabase){
+internal class AssetRepository(private val db:SQLiteDatabase,private val insideMigration:Boolean=false){
     private fun <T> tx(block:()->T):T{
+        if(insideMigration){check(db.inTransaction());return block()}
         check(!db.inTransaction()){"Asset write requires its own transaction"}
         db.beginTransaction()
         try{val r=block();db.setTransactionSuccessful();return r}finally{db.endTransaction()}
