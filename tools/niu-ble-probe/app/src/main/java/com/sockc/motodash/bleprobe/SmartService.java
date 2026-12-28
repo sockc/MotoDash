@@ -20,7 +20,8 @@ public final class SmartService extends Service {
     static String saved(Context c){return c.getSharedPreferences("diag",MODE_PRIVATE).getString("latest","尚无历史报告");}
     static void restore(Context c){if(!active&&report.equals("尚未开始")){String old=saved(c);if(!old.equals("尚无历史报告"))report="上次保存快照（非当前运行）\n"+old;}}
     static boolean ownerUser(){return android.os.Process.myUid()/100000==0;}
-    static volatile boolean active=false, ready=false, waiting=false, initSuggested=false, linkHasSpeed=false;
+    static volatile boolean active=false, ready=false, waiting=false, initSuggested=false, linkHasSpeed=false, sessionHadSpeed=false;
+    static boolean canRetry(){return instance!=null&&waiting&&instance.bluetoothOn();}
     static long cooldown(){return instance==null?0:instance.policy.launchRemaining(SystemClock.elapsedRealtime());}
     static boolean beginOfficial(boolean autoStop){
         return instance!=null&&instance.armOfficial(autoStop);
@@ -73,7 +74,7 @@ public final class SmartService extends Service {
         if(START.equals(action)){
             if(active)return START_NOT_STICKY;
             startForeground(61,notification("连接原车中"));
-            start=SystemClock.elapsedRealtime();end=0;longest=0;linkStart=-1;initAt=-1;officialActiveMs=0;stopVerified=0;verifiedAt=-1;verifiedRx=verifiedValid=0;lastVerifiedFrame=-1;lastSave=lastPublish=0;reconnecting=false;waiting=false;waitingForBluetooth=false;initSuggested=false;linkHasSpeed=false;btResumes=retryExhausted=initTimeouts=0;phase=0;connects=losses=officialLaunches=stops=0;ending=false;
+            start=SystemClock.elapsedRealtime();end=0;longest=0;linkStart=-1;initAt=-1;officialActiveMs=0;stopVerified=0;verifiedAt=-1;verifiedRx=verifiedValid=0;lastVerifiedFrame=-1;lastSave=lastPublish=0;reconnecting=false;waiting=false;waitingForBluetooth=false;initSuggested=false;linkHasSpeed=false;sessionHadSpeed=false;btResumes=retryExhausted=initTimeouts=0;phase=0;connects=losses=officialLaunches=stops=0;ending=false;
             active=true;ready=false;latest=-1;lastSpeed=-1;stats=new ProbeStats();policy=new SmartPolicy();events.clear();
             try{
                 autoResume=i.getBooleanExtra("autoResume",true);
@@ -198,7 +199,7 @@ public final class SmartService extends Service {
             if(!live(g)||phase!=4)return;
             long old=stats.valid;stats.receive(copy,when-start);
             if(stats.valid>old){
-                linkHasSpeed=true;initSuggested=false;boolean wasFresh=SmartPolicy.fresh(when,lastSpeed);lastSpeed=when;latest=(copy[8]&255)-0x33;
+                linkHasSpeed=true;sessionHadSpeed=true;initSuggested=false;boolean wasFresh=SmartPolicy.fresh(when,lastSpeed);lastSpeed=when;latest=(copy[8]&255)-0x33;
                 if(verifiedAt>=0&&when>=verifiedAt)lastVerifiedFrame=when;
                 if(!wasFresh)updateStatus("收到原车速度帧 · 静默不会重连");
                 reconnecting=false;
