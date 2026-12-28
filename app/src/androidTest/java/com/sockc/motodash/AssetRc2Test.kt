@@ -42,14 +42,14 @@ class AssetRc2Test{
     }
     private fun seed(s:SQLiteDatabase,a:SQLiteDatabase){
         val sql="INSERT INTO sessions(id,pack,kind,start,end,seconds,km,discharge,charge,ah,soc0,soc1,delta,temp,speed,gps_missing,discharge_ah) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
-        s.execSQL(sql,arrayOf("ride-id",pack,"RIDE",t,t+60000,60.0,1.25,45.0,3.0,0.05,80,79,5,20,25.0,0,0.6))
+        s.execSQL(sql,arrayOf<Any?>("ride-id",pack,"RIDE",t,t+60000,60.0,1.25,45.0,3.0,0.05,80,79,5,20,25.0,0,0.6))
         s.execSQL(sql,arrayOf("charge-id",other,"CHARGE",t+100000,t+200000,100.0,0.0,0.0,50.0,0.7,70,75,6,21,0.0,1,null))
-        s.execSQL("INSERT INTO points(id,second,delta,temp,at,voltage,current,power,speed,soc,remaining) VALUES(?,?,?,?,?,?,?,?,?,?,?)",arrayOf("ride-id",1,5,20,(t+1000).toDouble(),80.0,3.0,240.0,25.0,80.0,100.0))
-        s.execSQL("INSERT INTO points(id,second,delta,temp) VALUES(?,?,?,?)",arrayOf("ride-id",2,5,20))
-        a.execSQL("INSERT INTO logs VALUES(?,?,?,?,?,?,?)",arrayOf(pack,"fixture-fingerprint",1,2,10,"original log",t))
-        a.execSQL("INSERT INTO cells VALUES(?,?,?,?,?)",arrayOf(pack,t,80,0.0,"4000,4005"))
+        s.execSQL("INSERT INTO points(id,second,delta,temp,at,voltage,current,power,speed,soc,remaining) VALUES(?,?,?,?,?,?,?,?,?,?,?)",arrayOf<Any?>("ride-id",1,5,20,(t+1000).toDouble(),80.0,3.0,240.0,25.0,80.0,100.0))
+        s.execSQL("INSERT INTO points(id,second,delta,temp) VALUES(?,?,?,?)",arrayOf<Any?>("ride-id",2,5,20))
+        a.execSQL("INSERT INTO logs VALUES(?,?,?,?,?,?,?)",arrayOf<Any?>(pack,"fixture-fingerprint",1,2,10,"original log",t))
+        a.execSQL("INSERT INTO cells VALUES(?,?,?,?,?)",arrayOf<Any?>(pack,t,80,0.0,"4000,4005"))
         for((i,e) in listOf("","Ah 异常","BMS 累计计数器重置").withIndex()){
-            a.execSQL("INSERT INTO telemetry VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",arrayOf(pack,t+i*1000,80.0,0.0,0,80,100.0+i,5,20,21,"4000,4005",e,0.0,"GPS",10.0,20.0,if(i==0)0.0 else 1.0,0.0))
+            a.execSQL("INSERT INTO telemetry VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",arrayOf<Any?>(pack,t+i*1000,80.0,0.0,0,80,100.0+i,5,20,21,"4000,4005",e,0.0,"GPS",10.0,20.0,if(i==0)0.0 else 1.0,0.0))
         }
     }
     private fun directory():File=File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir,"asset-rc2-"+java.util.UUID.randomUUID()).apply{mkdirs()}
