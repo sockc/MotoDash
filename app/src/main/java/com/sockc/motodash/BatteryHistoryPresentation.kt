@@ -40,7 +40,7 @@ class BatteryTraceBuilder(private val window:HistoryWindow,private val metrics:L
     private val states=metrics.map{State()}
     private var lastAt:Long?=null
     private var samples=0
-    fun accept(p:BatteryLogPoint){
+    fun accept(p:BatteryLogPoint,breakBefore:Boolean=false){
         if(p.at !in window.from..window.to)return
         // Event rows may repeat the exact physical sample.
         if(lastAt==p.at)return
@@ -48,7 +48,7 @@ class BatteryTraceBuilder(private val window:HistoryWindow,private val metrics:L
         states.forEachIndexed{i,s->
             val value=metrics[i].value(p)
             if(value==null){s.missing=true;return@forEachIndexed}
-            val gap=s.previousAt?.let{p.at-it>45000L||s.missing||p.event=="连接/恢复"}==true||previous?.let{p.at-it>45000L}==true
+            val gap=s.previousAt?.let{breakBefore||p.at-it>45000L||s.missing||p.event=="连接/恢复"}==true||previous?.let{p.at-it>45000L}==true
             val bucket=(p.at-window.from)/width
             if(s.bucket!=bucket)s.flush()
             if(gap){s.gaps++;if(s.gapAt==null)s.gapAt=p.at}

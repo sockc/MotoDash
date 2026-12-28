@@ -48,6 +48,24 @@ class BatteryPagesTest{
         compose.onNodeWithTag("battery-tab-4").assertIsSelected().assertIsDisplayed()
         compose.onNodeWithTag("battery-log-2").assertIsSelected().assertIsDisplayed()
     }
+    @Test fun eventInspectorReturnsToOriginalList(){
+        compose.setContent{
+            var focus by remember{mutableStateOf<EventFocus?>(null)}
+            MaterialTheme{
+                Column{
+                    Text("alarm-list-original")
+                    TextButton(onClick={focus=EventFocus.of("test-event-inspector",System.currentTimeMillis(),"Ah 异常")}){Text("查看附近采样")}
+                }
+                focus?.let{EventInspectorDialog("test-event-inspector",it){focus=null}}
+            }
+        }
+        compose.onNodeWithText("查看附近采样").performClick()
+        compose.onNodeWithText("事件详情").assertIsDisplayed()
+        compose.onNodeWithText("±5分钟").assertIsDisplayed()
+        compose.onNodeWithText("返回列表").performClick()
+        compose.onNodeWithText("alarm-list-original").assertIsDisplayed()
+        compose.onNodeWithText("事件详情").assertDoesNotExist()
+    }
     @Test fun scrollingDoesNotHideTabsOrTransferToAnotherPage(){
         lateinit var scrolls:List<ScrollState>
         compose.setContent{

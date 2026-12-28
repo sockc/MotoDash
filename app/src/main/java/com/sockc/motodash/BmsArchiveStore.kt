@@ -110,7 +110,12 @@ object BmsArchiveStore{
     }
     fun traces(context:Context,pack:String,window:HistoryWindow,metrics:List<BatteryHistoryMetric>):BatteryTraceResult{
         val builder=BatteryTraceBuilder(window,metrics)
-        visitTelemetry(context,pack,window){builder.accept(it)}
+        visitCanonicalTelemetry(context,pack,window){builder.accept(it.point,it.breakBefore)}
+        return builder.result()
+    }
+    internal fun eventEvidence(context:Context,pack:String,focus:EventFocus,window:HistoryWindow):EventEvidence{
+        val builder=EventEvidenceBuilder(focus.at)
+        visitCanonicalTelemetry(context,pack,window){builder.accept(it)}
         return builder.result()
     }
     fun exportTelemetry(context:Context,pack:String,window:HistoryWindow,events:Boolean,writer:java.io.Writer){
