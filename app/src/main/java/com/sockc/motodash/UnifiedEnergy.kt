@@ -16,5 +16,5 @@ internal object UnifiedEnergy {
             bands.filterValues{it.referenceConsumption!=null&&it.consumption==null}.keys)
     }
     fun pack(d:Dashboard)=d.pack?:d.chosen?.let(SessionStore::pack)
-    fun live(d:Dashboard,pack:String?,now:Long)=d.battery?.takeIf{d.active&&d.pack==pack&&LiveHistory.fresh(now,d.batteryAt)}
+    fun live(d:Dashboard,pack:String?,now:Long)=d.battery?.takeIf{d.active&&d.pack==pack&&d.batteryAt>0&&now-d.batteryAt in 0L..2999L}
 }
