@@ -35,6 +35,7 @@ class VehicleProbeService:Service(){
         val managed=MutableStateFlow(false)
         const val SCAN="vehicle.scan"
         const val CONNECT="vehicle.connect"
+        const val CONNECT_SAVED="vehicle.connect_saved"
         const val SUBSCRIBE="vehicle.subscribe"
         const val UNSUBSCRIBE="vehicle.unsubscribe"
         const val STOP="vehicle.stop"
@@ -107,15 +108,14 @@ class VehicleProbeService:Service(){
             CONNECT -> {
                 val target=command.getStringExtra("address")
                 val device=state.value.devices.firstOrNull{it.address==target}
-                if(device!=null){
-                    if((NiuAutoSettings.address(this)!=null&&NiuAutoSettings.address(this)!=device.address)||(NiuAutoSession.grant?.address!=null&&NiuAutoSession.grant?.address!=device.address))smartInit.cancel("切换车辆 · 旧授权已撤销",forget=true)
-                    NiuAutoSettings.resume(this,device.address,runCatching{adapter.getRemoteDevice(device.address).bondState==BluetoothDevice.BOND_BONDED}.getOrDefault(false))
-                    paused=false
-                    prefs.edit().putString(SAVED_ADDRESS,device.address).putString(SAVED_NAME,device.name).apply()
-                    managed.value=MonitorService.data.value.active
-                    autoSubscribe=true
-                    connect(device)
-                } else setStatus("请先扫描并选择自己的小牛车辆")
+                if(device!=null)manualConnect(device)else setStatus("请先扫描并选择自己的小牛车辆")
+            }
+            CONNECT_SAVED -> {
+                val target=prefs.getString(SAVED_ADDRESS,null)
+                // Explicit user action only. Never accept an address from the intent; require the same saved bonded vehicle.
+                val paired=target?.let{runCatching{adapter.getRemoteDevice(it)}.getOrNull()}?.takeIf{runCatching{it.bondState==BluetoothDevice.BOND_BONDED}.getOrDefault(false)}
+                if(paired==null) {setStatus("上次车辆未配对 · 请停车扫描并选择车辆");if(gatt==null)stopSelf()}
+                else manualConnect(VehicleDevice(paired.address,prefs.getString(SAVED_NAME,"小牛")?:"小牛",0,emptyList()))
             }
             AUTO_CONNECT -> {
                 val target=prefs.getString(SAVED_ADDRESS,null)
@@ -136,6 +136,15 @@ class VehicleProbeService:Service(){
             UNSUBSCRIBE -> {autoSubscribe=false;command.getStringExtra("characteristic")?.let{select(it,false)}}
         }
         return START_NOT_STICKY
+    }
+    private fun manualConnect(device:VehicleDevice){
+        if((NiuAutoSettings.address(this)!=null&&NiuAutoSettings.address(this)!=device.address)||(NiuAutoSession.grant?.address!=null&&NiuAutoSession.grant?.address!=device.address))smartInit.cancel("切换车辆 · 旧授权已撤销",forget=true)
+        NiuAutoSettings.resume(this,device.address,runCatching{adapter.getRemoteDevice(device.address).bondState==BluetoothDevice.BOND_BONDED}.getOrDefault(false))
+        paused=false
+        prefs.edit().putString(SAVED_ADDRESS,device.address).putString(SAVED_NAME,device.name).apply()
+        managed.value=MonitorService.data.value.active
+        autoSubscribe=true
+        connect(device)
     }
     private fun stopScan(){
         val old=scanCallback;scanCallback=null

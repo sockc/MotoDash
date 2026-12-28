@@ -107,9 +107,38 @@ object BmsArchiveStore{
         val current=MonitorService.data.value
         val relations=(listOfNotNull(current.tripLive,current.session)+sessions).filter{it.pack==pack}
         val index=CorrectionContextIndex(relations)
-        val builder=BatteryAnomalyBuilder(window,index::context)
-        visitTelemetry(context,pack,HistoryWindow((window.from-2500L).coerceAtLeast(0L),window.to)){builder.accept(it)}
-        return builder.result()
+        val expanded=correctionWindow(context,pack,window)
+        val builder=BatteryAnomalyBuilder(expanded,index::context)
+        visitTelemetry(context,pack,HistoryWindow((expanded.from-2500L).coerceAtLeast(0L),expanded.to)){builder.accept(it)}
+        return builder.result().filter{a->
+            if(a.jumps.isNotEmpty())a.jumps.any{it.after.at in window.from..window.to} else a.point.at in window.from..window.to
+        }.map{it.copy(selection=window)}
+    }
+    /** Expand to the observed potential jump-chain boundaries, then group once.
+     * The surrounding events establish identity only; selected steps control period totals. */
+    private fun correctionWindow(context:Context,pack:String,window:HistoryWindow):HistoryWindow{
+        val d=db(context).readableDatabase
+        val span=CapacityCorrection.GROUP_SPAN+2500L
+        val gap=CapacityCorrection.GROUP_GAP
+        fun plus(a:Long,b:Long)=if(a>Long.MAX_VALUE-b)Long.MAX_VALUE else a+b
+        fun edge(from:Long,to:Long,first:Boolean):Long?{
+            if(to<from)return null
+            val order=if(first)"ASC" else "DESC"
+            return d.rawQuery("SELECT at FROM telemetry WHERE pack=? AND at BETWEEN ? AND ? AND event IN ('SOC/Ah 跳变','SOC 跳变','Ah 异常') ORDER BY at "+order+" LIMIT 1",arrayOf(pack,from.toString(),to.toString())).use{c->if(c.moveToFirst())c.getLong(0)else null}
+        }
+        var lo=(window.from-span).coerceAtLeast(0L)
+        var hi=plus(window.to,span)
+        while(lo>0L){
+            val first=edge(lo,plus(lo,gap),true)?:break
+            if(edge((first-gap).coerceAtLeast(0L),lo-1,false)==null)break
+            lo=(lo-span).coerceAtLeast(0L)
+        }
+        while(hi<Long.MAX_VALUE){
+            val last=edge((hi-gap).coerceAtLeast(0L),hi,false)?:break
+            if(edge(hi+1,plus(last,gap),true)==null)break
+            hi=plus(hi,span)
+        }
+        return HistoryWindow(lo,hi)
     }
     fun chargePauseEvidence(context:Context,pack:String,parts:List<SessionRecord>):PauseResult{
         val gaps=parts.sortedBy{it.start}.zipWithNext().mapNotNull{(a,b)->(a.end to b.start).takeIf{b.start>a.end}}

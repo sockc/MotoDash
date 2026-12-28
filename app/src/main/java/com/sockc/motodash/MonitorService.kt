@@ -146,6 +146,7 @@ class MonitorService:Service(){
             if(b!=null&&k!=null)AdvancedStore.sample(this@MonitorService,k,MeasureSample(d.batteryAt,wall-(t-d.batteryAt),b,historySpeed,allow))else AdvancedStore.pause(this@MonitorService)
             val sample=if(b!=null&&k!=null)SessionSample(k,t,wall,historySpeed?.kmh,b.power.toDouble(),b.current,b.soc,b.delta,(b.temperatures+listOf(b.mos,b.balanceTemp)).maxOrNull()?:b.mos,historySpeed?.source,b.counters.chargeAh,b.counters.dischargeAh,b.voltage,b.remaining,routeFix?.takeIf{routeEnabled&&allow&&t-routeFixElapsed in 0..2999},b.counters.chargeSeconds,historySpeed?.takeIf{kotlin.math.abs(it.at-d.batteryAt)<=1500}?.let{d.batteryAt}) else null
             if(b!=null&&k!=null)BmsArchiveStore.saveTelemetry(this@MonitorService,k,batteryLog.step(k,d.batteryAt,wall-(t-d.batteryAt),b,historySpeed,allow),deliverNotices=true)else batteryLog.reset()
+            val physicalPoint=k?.let{batteryLog.observedPoint(it,d.batteryAt)}
             val energy=if(allow&&historySpeed!=null&&k!=null&&b!=null)EnergySample(k,historySpeed.source,t,historySpeed.kmh,b.power.toDouble()) else null
             val priorTrip=tracker.liveRide
             tracker.step(sample.takeIf{allow},keepRide=allow,trackCharge=false).forEach{SessionStore.save(this@MonitorService,it)}
@@ -181,20 +182,28 @@ class MonitorService:Service(){
             val alertPrefs=RidePreferences.read(this@MonitorService,k)
             val warning=reminders.step(t,b,alertPrefs,NoticePrefs.reminderDurations(this@MonitorService))
             if(b!=null&&k!=null){
-                val at=wall-(t-d.batteryAt)
+                val at=physicalPoint?.at?:wall-(t-d.batteryAt)
                 if(warning.raised.isNotEmpty()){
                     val alerts=warning.raised.map{AlarmEvent.from(k,at,it,b,alertPrefs)}
                     AlarmHistory.append(this@MonitorService,alerts)
                     // The original observed sample anchors the custom event, without another BLE read.
-                    BmsArchiveStore.saveTelemetry(this@MonitorService,k,listOf(BatteryLogPoint.from(at,b,speed=historySpeed)))
+                    physicalPoint?.let{BmsArchiveStore.saveTelemetry(this@MonitorService,k,listOf(it.copy(event="")))}
                     alerts.forEach{NoticeCenter.record(this@MonitorService,NoticeRules.threshold(it))}
                 }
                 NoticeCenter.reconcileFlags(this@MonitorService,k,b,at,ReminderEngine.conditions(b,alertPrefs),alertPrefs.alerts)
+                if(UnifiedBatteryStatus.low(b)&&Reminder.SOC !in warning.active){
+                    val key="builtin_low_soc"
+                    if(NoticeCenter.state.value.rows.none{it.pack==k&&it.activeKey==key&&it.open}){
+                        val e="BMS 低电量提示"
+                        physicalPoint?.let{BmsArchiveStore.saveTelemetry(this@MonitorService,k,listOf(it.copy(event=e)))}
+                        NoticeCenter.record(this@MonitorService,NoticeEntry.of(k,at,NoticeKind.SOC_LOW,"低电量提示","BMS 原始电量 ${b.soc}% · 共用车机提示阈值",event=e.takeIf{physicalPoint!=null},activeKey=key))
+                    }
+                }else if(!UnifiedBatteryStatus.low(b))NoticeCenter.resolve(this@MonitorService,k,"builtin_low_soc",at)
             }
-            noticeObserver.observe(this@MonitorService,t,wall,b,d.batteryAt,k,address?.let(SessionStore::pack),allow||aa,charges?.present,alertPrefs){
+            noticeObserver.observe(this@MonitorService,t,wall,b,d.batteryAt,k,address?.let(SessionStore::pack),allow||aa,charges?.present,alertPrefs,physicalPoint){
                 if(b==null||k==null)null else {
                     val profile=RangeLearningStore.prediction(this@MonitorService,k,wall)
-                    val history=SessionStats.recentConsumption(SessionStore.state.value.rows,k)
+                    val history=UnifiedEnergy.historical(SessionStore.state.value.rows,charges?.present?:tracker.active,k)
                     val display=BatteryEngineStore.display(this@MonitorService,k,b,wall-(t-d.batteryAt),true)
                     display.range(DynamicRange.overall(profile,history).consumption,alertPrefs)
                 }

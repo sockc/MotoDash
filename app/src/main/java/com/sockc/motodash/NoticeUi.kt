@@ -31,7 +31,7 @@ import androidx.compose.ui.unit.sp
 @Composable internal fun NoticeInbox(state:NoticeState,livePack:String?,close:()->Unit,open:(NoticeEntry)->Unit,markAll:()->Unit,history:()->Unit,settings:()->Unit){
     var category by rememberSaveable{mutableStateOf<String?>(null)}
     var unreadOnly by rememberSaveable{mutableStateOf(false)}
-    val rows=remember(state.rows,category,unreadOnly){state.rows.filter{(!unreadOnly||!it.read)&&(category==null||it.kind.category.name==category)}}
+    val rows=remember(state.rows,category,unreadOnly){state.visibleRows.filter{(!unreadOnly||!it.read)&&(category==null||it.kind.category.name==category)}}
     BackHandler(onBack=close)
     Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background){
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal=10.dp,vertical=6.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
@@ -77,6 +77,7 @@ import androidx.compose.ui.unit.sp
                                 n.open->Text(if(livePack==n.pack)"最近观测尚未恢复" else "最近观测异常 · 当前状态未知",fontSize=11.sp,color=metricToneColor(tone))
                                 n.recovery->Text("恢复观察",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                             }
+                            n.systemStatus?.let{Text("系统通知：$it",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)}
                             if(n.count>1)Text("最近一次 "+homeTime(n.lastAt)+" · 点开首条事件，其他原始事件在报警历史",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
@@ -95,7 +96,7 @@ import androidx.compose.ui.unit.sp
         TextButton(onClick={n?.let(onSave)},enabled=n!=null&&n in min..max&&n!=value){Text("保存",fontSize=12.sp)}
     }
 }
-@Composable internal fun NoticeSettingsPanel(){
+@Composable internal fun NoticeSettingsPanel(pack:String?=null){
     val c=LocalContext.current
     val pref=remember(c){NoticePrefs.prefs(c)}
     var revision by remember{mutableIntStateOf(0)}
@@ -132,16 +133,16 @@ import androidx.compose.ui.unit.sp
         }
     }
     Text("自定义提醒",fontWeight=FontWeight.Bold,fontSize=15.sp)
-    val correctionAh=remember(revision){NoticePrefs.correctionAh(c)}
+    val correctionAh=remember(revision,pack){NoticePrefs.correctionAh(c,pack)}
     var ahText by rememberSaveable(correctionAh){mutableStateOf(homeNum(correctionAh,2))}
     val ah=ahText.toDoubleOrNull()?.takeIf{it.isFinite()&&it in .05..50.0}
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
         Column(Modifier.weight(1f)){Text("容量修正通知阈值",fontSize=13.sp);Text("0.05–50 Ah",fontSize=10.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)}
         OutlinedTextField(ahText,{if(it.length<=6&&it.all{v->v.isDigit()||v=='.'})ahText=it},modifier=Modifier.width(100.dp),singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
-        TextButton(onClick={ah?.let{number(NoticePrefs.CORRECTION_MAH,(it*1000).toInt())}},enabled=ah!=null&&ah!=correctionAh){Text("保存",fontSize=12.sp)}
+        TextButton(onClick={ah?.let{pref.edit().putInt(RidePreferences.profileKey(pack,NoticePrefs.CORRECTION_MAH),(it*1000).toInt()).apply();revision++}},enabled=ah!=null&&ah!=correctionAh){Text("保存",fontSize=12.sp)}
     }
-    NoticeNumber("SOC 变化幅度",remember(revision){NoticePrefs.correctionSoc(c)},1,100,"百分点"){number(NoticePrefs.CORRECTION_SOC,it)}
-    Text("合并后的疑似容量修正，绝对修正 Ah 或 SOC 变化任一达到阈值才弹通知；小修正仍保存，原始事件不合并删除。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    NoticeNumber("SOC 变化幅度",remember(revision,pack){NoticePrefs.correctionSoc(c,pack)},1,100,"百分点"){pref.edit().putInt(RidePreferences.profileKey(pack,NoticePrefs.CORRECTION_SOC),it).apply();revision++}
+    Text((if(pack==null)"默认电池配置 · " else "当前电池 "+pack.takeLast(8)+" · ")+"合并后的疑似容量修正，绝对修正 Ah 或 SOC 变化任一达到阈值才弹通知；小修正仍保存，原始事件不合并删除。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
     DeviceSwitch("充入达到目标电量",remember(revision){NoticePrefs.targetEnabled(c)},{bool(NoticePrefs.TARGET_ENABLED,it)},"按 BMS 报告电量和已有充入会话判断")
     NoticeNumber("目标电量",remember(revision){NoticePrefs.target(c)},1,100,"%"){number(NoticePrefs.TARGET,it)}
     DeviceSwitch("低续航估算提醒",remember(revision){NoticePrefs.rangeEnabled(c)},{bool(NoticePrefs.RANGE_ENABLED,it)},"沿用首页续航估算，缺少数据不提醒")

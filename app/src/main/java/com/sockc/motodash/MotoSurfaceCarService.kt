@@ -145,6 +145,8 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
     private var wallpaperDay:Boolean?=null
     private var lastPublish=0L
     private var animating=false
+    private var idleSurface=false
+    private var offlineSurface=false
     fun refreshHostTheme(){
         val dark=runCatching{carContext.isDarkMode}.getOrDefault(true)
         handler.post{hostDark=dark}
@@ -153,7 +155,7 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
         override fun run(){
             if(!running)return
             render()
-            handler.postDelayed(this,if(animating)33L else 100L)
+            handler.postDelayed(this,if(animating)33L else if(offlineSurface)400L else if(idleSurface)220L else 100L)
         }
     }
     private fun publish(stage:String){
@@ -327,7 +329,9 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
                     wallpaperRevision=revision;wallpaperDay=day
                 }
                 telemetry.frame(now)?.let{
-                    animating=it.animating||(options.theme==SurfaceView.GT&&options.gtAccentMode==1&&now%5000L<1000L)
+                    offlineSurface=it.snapshot.speed==null&&it.snapshot.power==null
+                    idleSurface=!offlineSurface&&(it.snapshot.speed?:0.0)<1.0&&kotlin.math.abs(it.snapshot.power?:0.0)<.10
+                    animating=it.animating||(!offlineSurface&&options.theme==SurfaceView.GT&&options.gtAccentMode==1&&now%5000L<1000L)
                     touchArea=safe
                     pageEnabled=pages.available(layout.wide)
                     // Native tabs retain the selected full-screen page while compact

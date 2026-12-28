@@ -42,11 +42,12 @@ object LocalBackup{
             if(importing){SessionStore.load(app);BmsArchiveStore.refreshAfterRestore()}
         }
     }
-    private val models=listOf("motodash_advanced_v1","range_learning","motodash_alarm_history",ChargeBills.FILE,ChargeGrouping.FILE,BatteryEngineStore.FILE)
+    private val models=listOf("motodash_advanced_v1","range_learning","motodash_alarm_history",ChargeBills.FILE,ChargeGrouping.FILE,BatteryEngineStore.FILE,NoticeCenter.FILE)
     private fun modelKey(file:String,key:String)=when(file){
         "motodash_advanced_v1"->packPattern.matches(key)
         "range_learning"->Regex("range4_[0-9a-f]{64}_(GPS|FUSED|VEHICLE)").matches(key)
         "motodash_alarm_history"->key=="events"
+        NoticeCenter.FILE->key=="rows"
         ChargeBills.FILE,ChargeGrouping.FILE->ChargeBills.validKey(key)
         BatteryEngineStore.FILE->packPattern.matches(key)||key.endsWith("_mode")&&packPattern.matches(key.removeSuffix("_mode"))
         else->false
@@ -57,7 +58,7 @@ object LocalBackup{
         val md=digest();var count=0L
         context.contentResolver.openOutputStream(uri,"wt")!!.bufferedWriter(Charsets.UTF_8).use{w->
             fun line(obj:JSONObject){val s=obj.toString()+"\n";md.update(s.toByteArray(Charsets.UTF_8));w.write(s)}
-            line(JSONObject().put("format","MotoDashStream").put("version",8))
+            line(JSONObject().put("format","MotoDashStream").put("version",9))
             fun table(d:SQLiteDatabase,t:Table){
                 d.rawQuery("SELECT "+t.cols.joinToString(",")+" FROM "+t.name,null).use{c->
                     while(c.moveToNext()){
@@ -83,7 +84,7 @@ object LocalBackup{
             val header=temp.bufferedReader(Charsets.UTF_8).use{it.readLine()}?:error("空文件")
             val h=runCatching{JSONObject(header)}.getOrNull()
             if(h?.optString("format")!="MotoDashStream")return restoreLegacy(context,Uri.fromFile(temp))
-            val version=requireNotNull(h).getInt("version");require(version in 5..8)
+            val version=requireNotNull(h).getInt("version");require(version in 5..9)
             val md=digest();var count=0L;var ended=false
             val ids=HashSet<String>();var modelConflicts=0
             fun validateModel(o:JSONObject){
@@ -92,6 +93,7 @@ object LocalBackup{
                 val old=context.getSharedPreferences(f,Context.MODE_PRIVATE).getString(k,null)
                 if(old!=null&&old!=v)modelConflicts++
                 when(f){
+                    NoticeCenter.FILE->{NoticeCenter.decodeBackup(v);old?.let{NoticeCenter.mergeBackup(it,v)}}
                     BatteryEngineStore.FILE->{if(k.endsWith("_mode"))BatterySource.valueOf(v)else BatteryEngineCodec.decode(v)}
                     ChargeBills.FILE->ChargeBill.decode(v)
                     ChargeGrouping.FILE->ChargeLink.decode(v)
@@ -148,6 +150,8 @@ object LocalBackup{
                     val combined=(List(a.length()){a.getJSONObject(it)}+List(b.length()){b.getJSONObject(it)})
                         .distinctBy{listOf(it.getString("pack"),it.getLong("at"),it.getString("kind"),it.getInt("value"),it.getInt("threshold"))}.sortedBy{it.getLong("at")}
                     val merged=JSONArray();combined.forEach{merged.put(it)};check(p.edit().putString(k,merged.toString()).commit());added++
+                }else if(f==NoticeCenter.FILE){
+                    check(p.edit().putString(k,NoticeCenter.mergeBackup(old,v)).commit());added++
                 }else if(f=="motodash_advanced_v1"){
                     val a=JSONObject(old);val b=JSONObject(v)
                     val ar=a.optJSONArray("reports")?:JSONArray();val br=b.optJSONArray("reports")?:JSONArray()
@@ -163,7 +167,7 @@ object LocalBackup{
                     check(p.edit().putString(k,a.toString()).commit());added++
                 }else skipped++ // Range aggregates may overlap; retain existing model. 
             }}
-            AdvancedStore.invalidate();RangeLearningStore.invalidate();BatteryEngineStore.invalidate();AlarmHistory.invalidate();ChargeBills.load(context);ChargeGrouping.load(context)
+            AdvancedStore.invalidate();RangeLearningStore.invalidate();BatteryEngineStore.invalidate();AlarmHistory.invalidate();NoticeCenter.invalidate();NoticeCenter.load(context);ChargeBills.load(context);ChargeGrouping.load(context)
             return "恢复完成 · 新增 $added · 跳过 $skipped（已有模型不覆盖）"
         }finally{temp.delete()}
     }

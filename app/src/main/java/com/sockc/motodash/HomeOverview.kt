@@ -35,8 +35,9 @@ internal data class HomeNotice(val title:String,val detail:String,val tone:Metri
 internal object HomePresentation {
     fun active(b:Battery?,reminders:Set<Reminder>):List<HomeNotice>{
         if(b==null)return emptyList()
-        val flags=BmsFlags.alarms(b).sortedWith(compareBy<String>{!it.startsWith("保护·")}.thenBy{it})
+        val flags=UnifiedBatteryStatus.reported(b).sortedWith(compareBy<String>{!it.startsWith("保护·")}.thenBy{it})
         return flags.map{HomeNotice(it,"BMS 当前状态",if(it.startsWith("保护·"))MetricTone.RED else MetricTone.ORANGE)}+
+            (if(UnifiedBatteryStatus.low(b)&&Reminder.SOC !in reminders)listOf(HomeNotice("低电量提示","BMS 原始电量 ${b.soc}% · 车机相同口径",MetricTone.ORANGE))else emptyList())+
             reminders.sortedBy{it.ordinal}.map{r->
                 val value=when(r){Reminder.DELTA->"${b.delta} mV";Reminder.TEMP->"${(b.temperatures+listOf(b.mos,b.balanceTemp)).maxOrNull()?:b.mos} °C";Reminder.SOC->"${b.soc}%"}
                 HomeNotice(r.label,"当前 $value · 自定义提醒",MetricTone.ORANGE)
@@ -83,7 +84,7 @@ internal data class HomeData(
     val battery:Battery?=null,val snapshot:OfflineBattery?=null,val display:BatteryDisplay?=null,val range:Double?=null,
     val speed:Double?=null,val speedEstimated:Boolean=false,val prefs:RidePreferences=RidePreferences(),
     val trip:SessionRecord?=null,val liveCharge:SessionRecord?=null,val history:SessionHistory=SessionHistory(),
-    val rows:List<SessionRecord> = emptyList(),val bills:Map<String,ChargeBill> = emptyMap(),val links:Map<String,ChargeLink> = emptyMap(),val unread:Int=0
+    val rows:List<SessionRecord> = emptyList(),val bills:Map<String,ChargeBill> = emptyMap(),val links:Map<String,ChargeLink> = emptyMap(),val unread:Int=0,val notices:List<NoticeEntry> = emptyList()
 )
 @Composable internal fun HomeOverview(data:HomeData,onDevices:()->Unit,onBattery:()->Unit,onEnergy:()->Unit,onCharge:()->Unit,onRide:()->Unit,
     onAlarms:()->Unit,onInstrument:()->Unit,onOverlay:()->Unit,onNotices:()->Unit=onAlarms){
@@ -181,6 +182,7 @@ internal data class HomeData(
     val p=data.prefs
     val liveBadge=DevicePresentation.bms(data.d.status,data.d.active,live)
     val current=remember(b,data.d.reminders){HomePresentation.active(b,data.d.reminders)}
+    val extraNotices=remember(data.notices,data.pack){data.notices.filter{it.pack==data.pack&&it.open&&it.kind in setOf(NoticeKind.RANGE_LOW,NoticeKind.DEVICE_LINK)}.take(2)}
     val soc=if(display!=null)display.soc else shown?.soc?.toDouble()
     val socTone=MetricColorEngine.soc(soc,b?.soc?.toDouble(),!live||display?.offline==true,b?.protection?.let{it!=0L}==true,dynamicMetricColors())
     val tone=if(live)MetricTone.NORMAL else MetricTone.MUTED
@@ -205,11 +207,17 @@ internal data class HomeData(
             if(live&&current.isEmpty())HomeSmall("当前未检测到已配置提醒或 BMS 告警",MetricTone.GREEN)
             current.take(2).forEach{HomeNoticeRow(it,onAlarms)}
             if(current.size>2)TextButton(onClick=onAlarms){Text("查看其余 ${current.size-2} 项")}
+            extraNotices.forEach{n->HomeNoticeRow(HomeNotice(n.title,n.detail,MetricTone.ORANGE),onNotices)}
             if(historyError)HomeSmall("历史事件读取或保存异常，请检查日志",MetricTone.ORANGE)
             if(historical.isNotEmpty()){
                 HomeSmall("最近历史记录 · 近7天")
                 historical.forEach{n->HomeNoticeRow(n){n.focus?.let(onEvent)?:onAlarms()}}
             }else if(data.pack!=null)HomeSmall(if(historyReady)"近7天无匹配历史提醒" else if(historyError)"历史提醒暂不可用" else "正在读取历史提醒…")
+        }
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            Button(onClick=onInstrument,modifier=Modifier.weight(1f).testTag("home-instrument")){Text("实时仪表",fontSize=13.sp)}
+            OutlinedButton(onClick=onDevices,modifier=Modifier.weight(1f)){Text("连接设备",fontSize=13.sp)}
+            OutlinedButton(onClick=onOverlay,enabled=data.d.active||data.d.overlay,modifier=Modifier.weight(1f)){Text(if(data.d.overlay)"关悬浮" else "悬浮窗",fontSize=12.sp)}
         }
         HomeCard("电池概况","home-battery",onBattery){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
@@ -308,11 +316,7 @@ internal data class HomeData(
             }
         }
         DeviceLink("查看动态续航与能量",tag="home-energy",onClick=onEnergy)
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp)){
-            Button(onClick=onInstrument,modifier=Modifier.weight(1f).testTag("home-instrument")){Text("实时仪表",fontSize=13.sp)}
-            OutlinedButton(onClick=onDevices,modifier=Modifier.weight(1f)){Text("连接设备",fontSize=13.sp)}
-        }
-        OutlinedButton(onClick=onOverlay,enabled=data.d.active||data.d.overlay,modifier=Modifier.fillMaxWidth()){Text(if(data.d.overlay)"关闭悬浮窗" else "开启悬浮窗",fontSize=13.sp)}
+
         if(data.d.overlayStatus.isNotEmpty())HomeSmall(data.d.overlayStatus)
     }
 }

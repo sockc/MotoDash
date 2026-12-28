@@ -33,7 +33,7 @@ object SurfaceThemePreview {
             4->base.copy(speed=null,power=null,current=null,voltage=null,soc=null,rawSoc=null,range=null,dynamicRange=null,delta=null,temp=null,state="waiting")
             5->base.copy(speed=72.0,speedEstimated=true)
             6->base.copy(speed=null)
-            7->base.copy(speed=0.0,power=-2.5,current=-31.9,gtChargeSession=true)
+            7->base.copy(speed=0.0,power=-2.5,current=-31.9,gtChargeSession=true,gtExternalCharge=true)
             8->base.copy(state="protection",protectionBits=1L shl 8,temp=75,delta=140,tempReminder=true)
             else->base
         }

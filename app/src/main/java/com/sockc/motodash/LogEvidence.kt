@@ -1,5 +1,20 @@
 package com.sockc.motodash
 
+/** Two labels may describe one physical sample. Missing optional evidence can be filled by
+ * an identical measurement, but conflicting observed numbers are never reconciled. */
+internal object PhysicalSample {
+    fun legacyReferenceOnly(p:BatteryLogPoint)=p.event=="自定义低续航提醒"&&p.ahChange==null&&p.integratedAh==null&&p.speed==null&&p.source.isBlank()
+    private fun core(p:BatteryLogPoint)=p.copy(event="",speed=null,source="",cumIn=null,cumOut=null,ahChange=null,integratedAh=null)
+    fun merge(a:BatteryLogPoint,b:BatteryLogPoint):BatteryLogPoint?{
+        if(core(a)!=core(b))return null
+        fun conflict(x:Double?,y:Double?)=x!=null&&y!=null&&x!=y
+        if(conflict(a.speed,b.speed)||conflict(a.cumIn,b.cumIn)||conflict(a.cumOut,b.cumOut)||conflict(a.ahChange,b.ahChange)||conflict(a.integratedAh,b.integratedAh))return null
+        if(a.source.isNotBlank()&&b.source.isNotBlank()&&a.source!=b.source)return null
+        return a.copy(speed=a.speed?:b.speed,source=a.source.ifBlank{b.source},cumIn=a.cumIn?:b.cumIn,cumOut=a.cumOut?:b.cumOut,
+            ahChange=a.ahChange?:b.ahChange,integratedAh=a.integratedAh?:b.integratedAh)
+    }
+}
+
 /** Read-only archival evidence. A timestamp bucket represents one physical reading,
  * not one reading per event label. Conflicting copies are rejected, never averaged. */
 internal data class CanonicalLogSample(val point:BatteryLogPoint,val breakBefore:Boolean,val counterBreak:Boolean)
@@ -13,12 +28,16 @@ internal class CanonicalLogStream(private val emit:(CanonicalLogSample)->Unit){
     var duplicates=0;private set
     var conflicts=0;private set
     fun accept(p:BatteryLogPoint){
+        // RC5 stored a low-range notification at UI/tick wall time, not proven acquisition time.
+        // Keep that original row for the event inspector, but never integrate it as a second sample.
+        if(PhysicalSample.legacyReferenceOnly(p))return
         if(p.at<lastAt){pendingBreak=true;return}
         if(point?.at!=p.at)flush()
         if(point==null){point=p;lastAt=p.at}
         else {
             duplicates++
-            if(point!!.copy(event="")!=p.copy(event=""))conflict=true
+            val merged=PhysicalSample.merge(point!!,p)
+            if(merged==null)conflict=true else point=merged
         }
         reconnect=reconnect||p.event=="连接/恢复"
         reset=reset||p.event.startsWith("BMS 累计计数器重置")

@@ -18,7 +18,7 @@ internal object ConfigBackup{
     private val strings=setOf("metric_order","metric_hidden","phone_theme","aa_surface_theme","gps_mode","speed_mode","record_mode","electricity_price","aa_dashboard_theme","aa_curve_primary","aa_curve_secondary","aa_curve_wide_fields","aa_curve_compact_fields","aa_curve_top_fields","aa_gauge_palette")
     private val fields=Regex("aa_(theme_(GT|CYBER|RACE|MINIMAL)_)?(compact_metrics|wide_primary_metrics|wide_metrics|top_metrics|bottom_metric|styled_wide|styled_compact)")
     private val pages=Regex("aa_(views|view)_(DASH(_v18)?|RANGE|TRIP|BATTERY)")
-    private val pack=Regex("pack_[a-f0-9]{64}_(nominal_v|rated_ah|reserve|alerts|alert_delta|alert_temp|alert_soc)")
+    private val pack=Regex("pack_[a-f0-9]{64}_(nominal_v|rated_ah|reserve|alerts|alert_delta|alert_temp|alert_soc|notice_correction_mah|notice_correction_soc)")
     private val channel=Regex("ant_channel_[a-f0-9]{64}")
     private val wallpapers=listOf("aa_wall_day.jpg","aa_wall_night.jpg")
     private fun type(key:String):String?{

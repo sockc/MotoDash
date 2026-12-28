@@ -15,6 +15,10 @@ internal object UnifiedEnergy {
             display.range(recent.consumption,prefs),bands,bands.map{(n,b)->n to display.range(b.referenceConsumption,prefs)},
             bands.filterValues{it.referenceConsumption!=null&&it.consumption==null}.keys)
     }
+    fun historical(rows:List<SessionRecord>,active:SessionRecord?,pack:String?):Double?=
+        SessionStats.recentConsumption(SessionStats.combined(rows,active),pack)
+    fun overall(profile:RangeProfile?,rows:List<SessionRecord>,active:SessionRecord?,pack:String?)=
+        DynamicRange.overall(profile,historical(rows,active,pack))
     fun pack(d:Dashboard)=d.pack?:d.chosen?.let(SessionStore::pack)
     fun live(d:Dashboard,pack:String?,now:Long)=d.battery?.takeIf{d.active&&d.pack==pack&&d.batteryAt>0&&now-d.batteryAt in 0L..2999L}
 }

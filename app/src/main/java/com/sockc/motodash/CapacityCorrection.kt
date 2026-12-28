@@ -108,15 +108,20 @@ internal class CorrectionContextIndex(rows:List<SessionRecord>){
         })
     }
 }
-internal data class CorrectionTotals(val groups:Int,val steps:Int,val up:Double,val down:Double,val unknown:Int,val socOnly:Int,val byState:Map<CorrectionState,Double>){
+internal data class CorrectionSlice(val count:Int,val up:Double,val down:Double){val net get()=up-down}
+internal data class CorrectionTotals(val groups:Int,val steps:Int,val up:Double,val down:Double,val unknown:Int,val socOnly:Int,val counterEvents:Int,val byState:Map<CorrectionState,CorrectionSlice>,val byDay:Map<java.time.LocalDate,CorrectionSlice>){
     val net get()=up-down
     companion object{
         fun from(rows:List<BatteryAnomaly>):CorrectionTotals{
-            val jumps=rows.flatMap{it.jumps}
+            val jumps=rows.flatMap{it.selectedJumps}
             val measured=jumps.mapNotNull{j->j.correctionAh?.let{j to it}}
-            return CorrectionTotals(rows.count{it.kind==BatteryAnomalyKind.CALIBRATION},measured.size,measured.sumOf{it.second.coerceAtLeast(0.0)},
-                measured.sumOf{(-it.second).coerceAtLeast(0.0)},jumps.count{it.classification==CorrectionClass.UNKNOWN||it.classification==CorrectionClass.COUNTER_RESET},
-                jumps.count{it.classification==CorrectionClass.SOC_ONLY},measured.groupBy{it.first.context.state}.mapValues{it.value.sumOf{entry->entry.second}})
+            fun slice(list:List<Pair<BatteryJump,Double>>)=CorrectionSlice(list.size,list.sumOf{it.second.coerceAtLeast(0.0)},list.sumOf{(-it.second).coerceAtLeast(0.0)})
+            val total=slice(measured)
+            return CorrectionTotals(rows.count{a->a.kind==BatteryAnomalyKind.CALIBRATION&&a.selectedJumps.isNotEmpty()},measured.size,total.up,total.down,
+                jumps.count{it.classification==CorrectionClass.UNKNOWN},jumps.count{it.classification==CorrectionClass.SOC_ONLY},
+                rows.count{it.kind==BatteryAnomalyKind.COUNTER}+jumps.count{it.classification==CorrectionClass.COUNTER_RESET},
+                measured.groupBy{it.first.context.state}.mapValues{slice(it.value)},
+                measured.groupBy{java.time.Instant.ofEpochMilli(it.first.after.at).atZone(java.time.ZoneId.systemDefault()).toLocalDate()}.mapValues{slice(it.value)})
         }
     }
 }

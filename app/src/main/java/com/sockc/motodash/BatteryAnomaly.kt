@@ -11,13 +11,15 @@ internal data class BatteryJump(val before:BatteryLogPoint?,val after:BatteryLog
     val correctionAh:Double? get()=if(likelyCalibration)CapacityCorrection.residual(before,after) else null
 }
 internal enum class BatteryAnomalyKind{CALIBRATION,JUMP,BMS,COUNTER,OTHER}
-internal data class BatteryAnomaly(val kind:BatteryAnomalyKind,val point:BatteryLogPoint,val jumps:List<BatteryJump> = emptyList()){
+internal data class BatteryAnomaly(val kind:BatteryAnomalyKind,val point:BatteryLogPoint,val jumps:List<BatteryJump> = emptyList(),val selection:HistoryWindow?=null){
     val start:Long get()=jumps.firstOrNull()?.let{it.before?.at?:it.after.at}?:point.at
     val end:Long get()=jumps.lastOrNull()?.after?.at?:point.at
     val changeAh:Double? get()=if(jumps.isEmpty())null else if(jumps.size==1)jumps[0].changeAh
         else jumps.first().before?.let{jumps.last().after.remaining-it.remaining}
     val startSoc:Int? get()=jumps.firstOrNull()?.before?.soc
     val endSoc:Int? get()=jumps.lastOrNull()?.after?.soc
+    val selectedJumps get()=selection?.let{w->jumps.filter{it.after.at in w.from..w.to}}?:jumps
+    val eventDeltaAh:Double? get()=jumps.mapNotNull{it.changeAh}.takeIf{it.isNotEmpty()&&it.size==jumps.size}?.sum()
     val correctionAh:Double? get()=jumps.mapNotNull{it.correctionAh}.takeIf{it.isNotEmpty()&&it.size==jumps.size}?.sum()
     val integratedAh:Double? get()=jumps.mapNotNull{it.integratedAh}.takeIf{it.isNotEmpty()&&it.size==jumps.size}?.sum()
     val context get()=jumps.lastOrNull()?.context
@@ -38,19 +40,24 @@ internal class BatteryAnomalyBuilder(private val window:HistoryWindow,private va
     private fun samePhysical(a:BatteryLogPoint,b:BatteryLogPoint)=a.voltage==b.voltage&&a.current==b.current&&a.power==b.power&&a.soc==b.soc&&a.remaining==b.remaining&&a.cumIn==b.cumIn&&a.cumOut==b.cumOut
     private fun jumpLabel(p:BatteryLogPoint)=p.event in setOf("SOC/Ah 跳变","SOC 跳变","Ah 异常")
     fun accept(p:BatteryLogPoint){
+        if(PhysicalSample.legacyReferenceOnly(p))return
         if(bucket.isNotEmpty()&&bucket.first().at!=p.at)flush()
         bucket+=p
     }
     private fun flush(){
         if(bucket.isEmpty())return
-        val physical=bucket.firstOrNull{jumpLabel(it)}?:bucket.first()
-        val conflict=bucket.any{!samePhysical(physical,it)}
+        val preferred=bucket.firstOrNull{jumpLabel(it)}?:bucket.first()
+        var merged:BatteryLogPoint?=preferred
+        bucket.forEach{row->merged=merged?.let{PhysicalSample.merge(it,row)}}
+        val conflict=merged==null
+        val physical=merged?:preferred
         val reconnect=bucket.any{it.event=="连接/恢复"}
         val old=previous
         if(conflict||reconnect||old==null||!continuity(old,physical))active=null
         val before=old?.takeIf{!conflict&&!reconnect&&physical.at-it.at in 1..2500L}
         if(physical.at in window.from..window.to){
-            val jump=bucket.filter{jumpLabel(it)}.minByOrNull{if(it.event=="SOC/Ah 跳变")0 else if(it.event=="SOC 跳变")1 else 2}
+            val rawJump=bucket.filter{jumpLabel(it)}.minByOrNull{if(it.event=="SOC/Ah 跳变")0 else if(it.event=="SOC 跳变")1 else 2}
+            val jump=rawJump?.let{if(conflict)it else physical.copy(event=it.event)}
             if(jump!=null){
                 val classification=CapacityCorrection.classify(before,jump)
                 val calibration=classification==CorrectionClass.CAPACITY

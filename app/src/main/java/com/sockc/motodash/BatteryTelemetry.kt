@@ -21,6 +21,8 @@ class BatteryLogSampler{
     private var alarms:Set<String>?=null
     private val chargeStop=ChargeStopObservation()
     fun reset(){pack=null;previous=null;previousAt=0;savedAt=0;recent.clear();eventUntil=0;alarms=null;chargeStop.reset()}
+    /** The already observed physical reading, including its original timestamp and integral fields. */
+    internal fun observedPoint(key:String,elapsed:Long):BatteryLogPoint?=previous?.takeIf{pack==key&&previousAt==elapsed}
     fun step(key:String,elapsed:Long,wall:Long,b:Battery,speed:SpeedReading?,riding:Boolean):List<BatteryLogPoint>{
         if(pack!=key||elapsed<previousAt||elapsed-previousAt>2500){reset();pack=key}
         if(previous!=null&&elapsed<=previousAt)return emptyList()

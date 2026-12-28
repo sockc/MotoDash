@@ -42,7 +42,11 @@ private class BatteryScreen(context:CarContext):Screen(context){
     private val grid=context.getSharedPreferences("motodash",android.content.Context.MODE_PRIVATE).getBoolean("aa_grid",true)
     private fun sample():CarBatteryView{
         val d=MonitorService.data.value
-        return CarBatteryView.sample(d,SystemClock.elapsedRealtime(),SessionStore.state.value.rows,RidePreferences.read(carContext,d.pack))
+        val now=SystemClock.elapsedRealtime();val pack=UnifiedEnergy.pack(d)
+        val b=UnifiedEnergy.live(d,pack,now)
+        val rawAt=b?.let{System.currentTimeMillis()-(now-d.batteryAt).coerceAtLeast(0)}
+        val selected=BatteryEngineStore.display(carContext,pack,b,rawAt,b!=null)
+        return CarBatteryView.sample(d,now,SessionStore.state.value.rows,RidePreferences.read(carContext,pack),selected,RangeLearningStore.prediction(carContext,pack,System.currentTimeMillis()))
     }
     private val refresh=object:Runnable{
         override fun run(){

@@ -6,16 +6,16 @@ import kotlin.random.Random
 /** Presentation only. No transport, session or control changes. */
 internal enum class GtInputMode { UNKNOWN, REGEN, CHARGING }
 internal enum class GtLamp { VEHICLE, GPS, BMS, SPEED, REGEN, CHARGE, TEMP, WARNING }
-internal fun gtInputMode(power:Double?,speed:Double?,externalSession:Boolean):GtInputMode=when{
+internal fun gtInputMode(power:Double?,speed:Double?,chargeSession:Boolean,chargerReported:Boolean=false):GtInputMode=when{
     power==null||!power.isFinite()||power>=-.02->GtInputMode.UNKNOWN
-    externalSession&&(speed==null||speed<2.0)->GtInputMode.CHARGING
-    speed!=null&&speed.isFinite()&&speed>=2.0&&!externalSession->GtInputMode.REGEN
+    chargeSession&&chargerReported&&(speed==null||speed<2.0)->GtInputMode.CHARGING
+    speed!=null&&speed.isFinite()&&speed>=2.0&&!chargeSession->GtInputMode.REGEN
     else->GtInputMode.UNKNOWN
 }
 internal object GtIndicators{
     fun tones(v:WebDashboardSnapshot,o:SurfaceOptions):Map<GtLamp,MetricTone>{
         val live=v.power!=null&&v.power.isFinite()
-        val mode=gtInputMode(v.power,v.speed,v.gtChargeSession)
+        val mode=gtInputMode(v.power,v.speed.takeUnless{v.speedEstimated},v.gtChargeSession,v.gtExternalCharge)
         val t=MetricColorEngine.surface(SurfaceMetric.TEMP,v,o)
         val d=MetricColorEngine.surface(SurfaceMetric.DELTA,v,o)
         val mos=MetricColorEngine.surface(SurfaceMetric.MOS,v,o)

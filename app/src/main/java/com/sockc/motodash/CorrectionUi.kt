@@ -23,13 +23,13 @@ import java.time.LocalDate
         Text(a.context?.state?.label?:"状态未知",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
         Text((before?.soc?.let{"$it%"}?:"—")+" → ${after.soc}% · "+homeNum(before?.remaining,3)+" → "+homeNum(after.remaining,3)+" Ah",fontSize=14.sp,fontWeight=FontWeight.Medium)
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            CorrectionMetric("观测容量变化",signed(a.changeAh),Modifier.weight(1f))
+            CorrectionMetric("跳变点变化合计",signed(a.eventDeltaAh),Modifier.weight(1f))
             CorrectionMetric("事件电流积分",signed(a.integratedAh),Modifier.weight(1f))
             CorrectionMetric("疑似修正量",signed(a.correctionAh),Modifier.weight(1f))
         }
-        Text("${a.jumps.size} 个原始事件 · "+homeTime(a.start)+" → "+homeTime(a.end),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("${a.jumps.size} 个原始事件 · "+homeTime(a.start)+" → "+homeTime(a.end)+(if(a.selectedJumps.size!=a.jumps.size)" · 本范围 ${a.selectedJumps.size} 次" else ""),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
         a.context?.session?.let{r->Text("关联 "+(if(r.kind==SessionKind.RIDE)"骑行" else "充入")+"会话 · "+homeTime(r.start)+" · "+r.id.takeLast(8),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)}
-        Text(if(a.kind==BatteryAnomalyKind.CALIBRATION)"容量差与电流积分、累计计数对账不一致，疑似 BMS 估算修正；不是额外实测充放电。"
+        Text(if(a.kind==BatteryAnomalyKind.CALIBRATION)"电流积分与累计计数相互印证，BMS 剩余容量变化不一致，疑似估算修正；首末容量差可能另含正常充放电。"
         else when(a.classification){
             CorrectionClass.SOC_ONLY->"百分比变化，剩余 Ah 基本不变；不计容量修正量。"
             CorrectionClass.CONSISTENT->"相邻有效积分与容量变化基本相符；不计修正。"
@@ -77,14 +77,21 @@ private fun signed(n:Double?):String=if(n==null||!n.isFinite())"—" else (if(n>
                     CorrectionMetric("向上修正",signed(totals.up),Modifier.weight(1f))
                     CorrectionMetric("向下修正",signed(-totals.down),Modifier.weight(1f))
                 }
-                Text("SOC 单独变化 ${totals.socOnly} 次 · 证据不足/计数异常 ${totals.unknown} 次（不计修正量）",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("SOC 单独变化 ${totals.socOnly} 次 · 证据不足 ${totals.unknown} 次 · 计数异常 ${totals.counterEvents} 次（不计修正量）",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 if(totals.byState.isNotEmpty()){
                     Text("按发生状态",fontWeight=FontWeight.Medium,fontSize=13.sp)
-                    totals.byState.entries.sortedBy{it.key.ordinal}.forEach{(state,net)->
-                        Row(Modifier.fillMaxWidth()){
-                            Text(state.label,fontSize=12.sp,modifier=Modifier.weight(1f))
-                            Text(signed(net),fontSize=12.sp)
+                    totals.byState.entries.sortedBy{it.key.ordinal}.forEach{(state,v)->
+                        Column(Modifier.fillMaxWidth()){
+                            Text(state.label+" · ${v.count} 次",fontSize=12.sp)
+                            Text("向上 "+signed(v.up)+" · 向下 "+signed(-v.down)+" · 净 "+signed(v.net),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                    }
+                    DeviceDisclosure("每日修正趋势","${totals.byDay.size} 天"){
+                        totals.byDay.entries.sortedByDescending{it.key}.forEach{(day,v)->
+                            Text("$day · ${v.count} 次",fontSize=12.sp,fontWeight=FontWeight.Medium)
+                            Text("向上 "+signed(v.up)+" · 向下 "+signed(-v.down)+" · 净 "+signed(v.net),fontSize=11.sp)
+                        }
+                        Text("仅显示有有效修正证据的日期；不把无采样日填成零。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 val corrections=rows.filter{it.kind==BatteryAnomalyKind.CALIBRATION}

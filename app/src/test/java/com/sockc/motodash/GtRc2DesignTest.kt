@@ -30,7 +30,10 @@ class GtRc2DesignTest {
     }
     @Test fun powerSourceNeverAssumesNegativeIsCharger(){
         assertEquals(GtInputMode.REGEN,gtInputMode(-1.3,22.0,false))
-        assertEquals(GtInputMode.CHARGING,gtInputMode(-2.5,0.0,true))
+        assertEquals(GtInputMode.UNKNOWN,gtInputMode(-2.5,0.0,true))
+        assertEquals(GtInputMode.UNKNOWN,gtInputMode(-2.5,null,true))
+        assertEquals(GtInputMode.CHARGING,gtInputMode(-2.5,0.0,true,true))
+        assertEquals(GtInputMode.UNKNOWN,gtInputMode(-2.5,30.0,true,true))
         assertEquals(GtInputMode.UNKNOWN,gtInputMode(-1.3,null,false))
         assertEquals(GtInputMode.UNKNOWN,gtInputMode(-1.3,0.0,false))
         assertEquals(GtInputMode.UNKNOWN,gtInputMode(2.0,40.0,true))

@@ -381,7 +381,7 @@ class SurfaceDashboardRenderer{
                 paint.style=Paint.Style.FILL;paint.color=if(frac*12>i)color else track;c.drawPath(path,paint)
             }
         }
-        val gtMode=gtInputMode(v.power,v.speed,v.gtChargeSession)
+        val gtMode=gtInputMode(v.power,v.speed.takeUnless{v.speedEstimated},v.gtChargeSession,v.gtExternalCharge)
         val gtLamps=if(o.theme==SurfaceView.GT)GtIndicators.tones(v,o)else emptyMap()
         fun lamp(kind:GtLamp,cx:Float,cy:Float,size:Float){
             if(size<2f)return
@@ -439,7 +439,7 @@ class SurfaceDashboardRenderer{
                 paint.color=green;paint.alpha=if(indicator.available)75 else 28;paint.strokeWidth=rad*.035f
                 c.drawArc(oval,150f,GtCompactDial.REGEN_SWEEP,false,paint);paint.alpha=255
             }
-            paint.color=gtDecor.color(o.gtAccentMode,if(speed)0 else 1,now,day);paint.strokeWidth=maxOf(1.8f,rad*.028f)
+            paint.color=gtDecor.color(o.gtAccentMode,if(speed)0 else 1,if(v.speed==null&&v.power==null)0L else now,day);paint.strokeWidth=maxOf(1.8f,rad*.028f)
             c.drawArc(outer,150f,240f,false,paint)
             if(indicator.available&&abs(indicator.sweep)>.01f){
                 if(!day){paint.color=accent;paint.alpha=26;paint.strokeWidth=rad*.23f;c.drawArc(oval,indicator.start,indicator.sweep,false,paint);paint.alpha=255}
@@ -475,7 +475,8 @@ class SurfaceDashboardRenderer{
             val numberColor=if(!indicator.available)p.muted else if(!speed&&v.power?.let{it<0}==true)accent else if(o.dynamicColors||speed&&v.speedEstimated){if(speed)speedColor else powerColor}else if(speed)p.ink else accent
             val size=rad*(if(full){if(speed).70f else .51f}else{if(speed).91f else .64f})
             val numberY=maxOf(cy+rad*(if(full).17f else .23f),safeTop+size*.79f)
-            val unit=if(speed)"km/h"else when(gtMode){GtInputMode.CHARGING->"kW · 充电";GtInputMode.REGEN->"kW · 回收";else->if(v.power?.let{it<0}==true)"kW · 充入"else "kW"}
+            val over=if(speed)v.speed?.let{it>o.speedLimit}==true else v.power?.let{if(it<0)abs(it)>o.gtRegenLimit else it>o.powerLimit}==true
+            val unit=(if(speed)"km/h"else when(gtMode){GtInputMode.CHARGING->"kW · 充电";GtInputMode.REGEN->"kW · 回收";else->if(v.power?.let{it<0}==true)"kW · 充入"else "kW"})+(if(over)" ↑" else "")
             val unitY=maxOf(cy+rad*(if(full).44f else .50f),numberY+rad*.21f)
             text(value,cx,numberY,size,rad*(if(full)1.24f else 1.50f),numberColor,true,true)
             text(unit,cx,unitY,rad*.17f,rad*1.34f,p.muted)

@@ -178,7 +178,7 @@ class MainActivity:ComponentActivity(){
         val vehicle=action.startsWith("vehicle.")
         val target=if(vehicle)VehicleProbeService::class.java else MonitorService::class.java
         val i=Intent(this,target).setAction(action).putExtra("address",address).putExtra("characteristic",address).putExtra("ant_channel",channel?.name)
-        val needsForeground=if(vehicle)action==VehicleProbeService.SCAN||action==VehicleProbeService.CONNECT
+        val needsForeground=if(vehicle)action==VehicleProbeService.SCAN||action==VehicleProbeService.CONNECT||action==VehicleProbeService.CONNECT_SAVED
             else action !in listOf(MonitorService.STOP,MonitorService.RESET,MonitorService.LOG_READ,MonitorService.LOG_STOP,MonitorService.OVERLAY_ON,MonitorService.OVERLAY_OFF)
         if(needsForeground)startForegroundService(i) else startService(i)
     }
@@ -224,7 +224,7 @@ class MainActivity:ComponentActivity(){
                     {start(MonitorService.SCAN)},{addr,channel->start(MonitorService.CONNECT,addr,channel)},
                     {send(MonitorService.STOP)},{send(MonitorService.RESET)},
                     {index,count->send(MonitorService.LOG_READ,index.toString()+":"+count)},{send(MonitorService.LOG_STOP)},
-                    {action,arg->if(action==VehicleProbeService.SCAN||action==VehicleProbeService.CONNECT)start(action,arg) else send(action,arg)},
+                    {action,arg->if(action==VehicleProbeService.SCAN||action==VehicleProbeService.CONNECT||action==VehicleProbeService.CONNECT_SAVED)start(action,arg) else send(action,arg)},
                     {runCatching{startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/sockc/MotoDash/releases/latest")))}})
             }
         }
@@ -609,7 +609,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         }
         "数据管理与备份"->RideSettings(prefs,updatePrefs,pack,stopped,demo,"backup")
         "通知与提醒"->{
-            NoticeSettingsPanel()
+            NoticeSettingsPanel(pack)
             DetailDisclosure("电池提醒阈值 · 当前电池"){RideSettings(prefs,updatePrefs,pack,stopped,demo,"alerts")}
         }
         "定位与行程记录"->{
@@ -756,14 +756,14 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     val badge=DevicePresentation.vehicle(v.status,v.connected,v.discovering,v.pending)
     val scanning=v.status.contains("扫描小牛蓝牙")
     val savedAddress=prefs.getString(VehicleProbeService.SAVED_ADDRESS,null)
-    val previous=v.devices.firstOrNull{it.address==savedAddress}
     DeviceCard("vehicle","原车车辆",badge,v.selectedName?:prefs.getString(VehicleProbeService.SAVED_NAME,null)?:"未选择车辆"){
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
             if(v.active)OutlinedButton(onClick={action(VehicleProbeService.STOP,null)},modifier=Modifier.weight(1f)){Text("断开小牛",fontSize=13.sp)}
-            else if(previous!=null)Button(onClick={action(VehicleProbeService.CONNECT,previous.address)},modifier=Modifier.weight(1f)){Text("连接上次车辆",fontSize=13.sp)}
-            if(!v.active&&previous==null)Button(onClick={action(VehicleProbeService.SCAN,null)},modifier=Modifier.weight(1f)){Text("扫描并连接",fontSize=13.sp)}
+            else if(savedAddress!=null)Button(onClick={action(VehicleProbeService.CONNECT_SAVED,null)},modifier=Modifier.weight(1f)){Text("连接上次车辆",fontSize=13.sp)}
+            if(!v.active&&savedAddress==null)Button(onClick={action(VehicleProbeService.SCAN,null)},modifier=Modifier.weight(1f)){Text("扫描并连接",fontSize=13.sp)}
             else OutlinedButton(onClick={action(VehicleProbeService.SCAN,null)},enabled=!scanning,modifier=Modifier.weight(1f)){Text(if(scanning)"扫描中…" else "扫描小牛车辆",fontSize=13.sp)}
         }
+        if(v.active&&!v.connected&&!v.discovering&&!scanning&&savedAddress!=null&&!DevicePresentation.vehicleScanResults(v.status))TextButton(onClick={action(VehicleProbeService.CONNECT_SAVED,null)}){Text("重连已保存车辆")}
         if(DevicePresentation.vehicleScanResults(v.status))v.devices.forEach{d->
             OutlinedButton(onClick={action(VehicleProbeService.CONNECT,d.address)},enabled=!v.discovering,modifier=Modifier.fillMaxWidth()){
                 Text(d.name+" · "+d.rssi+" dBm"+if(d.address==v.selectedAddress)" · 当前选择" else "",fontSize=12.sp)
@@ -869,7 +869,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     val cachedBattery=offline?.takeIf{b==null&&it.first==pack}?.second
     val learning by RangeLearningStore.state.collectAsState()
     val rangeProfile=remember(learning,pack){RangeLearningStore.prediction(context,pack,System.currentTimeMillis())}
-    val consumption=DynamicRange.overall(rangeProfile,SessionStats.recentConsumption(combined,pack)).consumption
+    val consumption=UnifiedEnergy.overall(rangeProfile,sessions.rows,d.session,pack).consumption
     val trip=d.tripLive?.takeIf{it.pack==pack}
     val engineStates by BatteryEngineStore.state.collectAsState()
     val engineMode by BatteryEngineStore.modeRevision.collectAsState()
@@ -909,8 +909,8 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     LaunchedEffect(noticeRequest){
         val id=noticeRequest
         if(id!=null){
-            NoticeCenter.load(context);full=false;instrument=false;tab=0;noticeOpen=true
-            NoticeCenter.state.value.rows.firstOrNull{it.id==id}?.let{openNotice(it)}
+            NoticeCenter.load(context);full=false;instrument=false;tab=0;noticeOpen=true;noticeDetail=null
+            NoticeCenter.resolveNotice(id)?.let{openNotice(it)}
             NoticeRouter.requested.value=null
         }
     }
@@ -923,6 +923,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     val scroll=rememberScrollState()
     LaunchedEffect(tab,settingsPage,instrument){scroll.scrollTo(0)}
     if(noticeOpen){
+        LaunchedEffect(Unit){withContext(Dispatchers.IO){NoticeCenter.reconcileHistorical(context)}}
         NoticeInbox(noticeState,pack.takeIf{b!=null},{noticeOpen=false;noticeDetail=null},{openNotice(it)},
             {NoticeCenter.allRead(context)},{noticeOpen=false;noticeDetail=null;batteryTab=4;logTab=1;tab=1},
             {noticeOpen=false;noticeDetail=null;settingsFromNotice=true;settingsPage="通知与提醒";tab=4})
@@ -1002,7 +1003,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                         ChargingPanel(b,speed,session=liveCharge,onOpen={batteryTab=1;tab=1},selected=selectedBattery)
                     }else{
                         val all=remember(combined,trip){(listOfNotNull(trip)+combined).distinctBy{it.id}}
-                        HomeOverview(HomeData(d,vehicle,vehicleName,pack,b,cachedBattery,selectedBattery,m.range,speed,speedEstimated,prefs,trip,liveCharge,sessions,all,bills,links,noticeState.unread),
+                        HomeOverview(HomeData(d,vehicle,vehicleName,pack,b,cachedBattery,selectedBattery,m.range,speed,speedEstimated,prefs,trip,liveCharge,sessions,all,bills,links,noticeState.unread,noticeState.rows),
                             onDevices={tab=3},onBattery={batteryTab=0;tab=1},onEnergy={batteryTab=2;tab=1},
                             onCharge={batteryTab=1;tab=1},onRide={historyTab=true;tab=2},
                             onAlarms={batteryTab=4;logTab=1;tab=1},onInstrument={instrument=true},onOverlay=onOverlay,onNotices={noticeOpen=true})
@@ -1257,7 +1258,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                     if(record==null)Text(if(failed)"会话读取失败" else if(fullRows==null)"读取原始会话…" else "对应会话已不可用；不跳转到其他记录。",color=muted)
                     else{
                         Text(formatBatteryTime(record.start)+" → "+formatBatteryTime(record.end),fontSize=12.sp)
-                        if(record.kind==SessionKind.CHARGE)ChargeSessionEvidence(record,raw,record.id in bills,false)
+                        if(record.kind==SessionKind.CHARGE)ChargeSessionEvidence(record,raw,record.id in bills,MonitorService.data.value.session?.id?.let{it in ChargeContinuity.rawIds(record)}==true)
                         SessionDetail(record,raw)
                     }
                 }
@@ -1665,7 +1666,7 @@ private data class AnomalyListItem(val anomaly:BatteryAnomaly?=null,val alarm:Al
             match&&(query.isBlank()||raw.any{eventMatches(pack,it.at,it.event,query)}||item.alarm?.let{eventMatches(pack,it.at,it.kind.name,query)||it.kind.label.contains(query,true)}==true)
         }
         if(anomalies!=null||items.isNotEmpty()){
-            Text("事件 ${items.size} 组 · SOC/Ah 跳变 ${anomalies.orEmpty().sumOf{it.jumps.size}} 次 · 疑似修正 ${items.count{it.category==1}} 组",fontSize=13.sp,fontWeight=FontWeight.SemiBold)
+            Text("事件 ${items.size} 组 · SOC/Ah 跳变 ${anomalies.orEmpty().sumOf{it.selectedJumps.size}} 次 · 疑似修正 ${items.count{it.category==1}} 组",fontSize=13.sp,fontWeight=FontWeight.SemiBold)
             if(filtered.isEmpty())Text("该时间和分类暂无已记录事件",color=muted)
             val pages=((filtered.size+19)/20).coerceAtLeast(1)
             val safePage=eventPage.coerceIn(0,pages-1)
@@ -2765,13 +2766,17 @@ private fun chargeDuration(sec:Double):String{
     val jumps=events?.filter{it.jumps.isNotEmpty()}
     val stops=events.orEmpty().filter{it.point.event.startsWith("BMS 充入停止")}
     if(stops.isNotEmpty())Text("低 SOC 充入停止观察 "+stops.size+" 次 · 原因未知（非故障判定）",fontSize=12.sp,color=amber)
-    if(jumps!=null&&jumps.isNotEmpty())Text("SOC/Ah 跳变 "+jumps.sumOf{it.jumps.size}+" 次（含结束后最多5分钟观察窗；不计入充入量）",color=amber,fontSize=12.sp)
+    if(jumps!=null&&jumps.isNotEmpty())Text("SOC/Ah 跳变 "+jumps.sumOf{it.selectedJumps.size}+" 次（含结束后最多5分钟观察窗；不计入充入量）",color=amber,fontSize=12.sp)
     if(confirmed&&r.evidence?.chargeProof?.let{it.phase==ChargePhase.COMPLETE&&!it.inferred&&it.gaps==0}!=false&&r.endSoc-r.startSoc>=50&&d.missingSeconds<=d.wallSeconds*.02&&r.evidence?.firstV!=null&&jumps!=null&&jumps.isEmpty()&&r.evidence?.socJumps==0&&!r.gapEnd){
         val estimate=r.netAh?.let{-it}?.takeIf{it>0}?.times(100.0/(r.endSoc-r.startSoc))
         Text("SOC 外推容量（非实际满容量） "+fmt(estimate,2)+" Ah",fontSize=12.sp)
     }else Text("容量外推：证据不足或存在跳变 / 缺失，不将剩余Ah变化作为真实容量。",fontSize=11.sp,color=muted)
     if(jumps!=null&&jumps.isNotEmpty())DetailDisclosure("SOC/Ah 校准证据"){
-        jumps.forEach{a->Text(formatBatteryTime(a.end)+" · "+(if(a.kind==BatteryAnomalyKind.CALIBRATION)"疑似校准" else "跳变")+" · "+fmt(a.changeAh,3)+" Ah · "+SharedEvidence.ids(r.pack,a).joinToString(" / "),fontSize=12.sp)}
+        jumps.forEach{a->
+            val steps=a.selectedJumps
+            val sum=steps.mapNotNull{it.correctionAh}.takeIf{it.isNotEmpty()&&it.size==steps.size}?.sum()
+            Text(formatBatteryTime(steps.lastOrNull()?.after?.at?:a.end)+" · "+a.title+" · 本范围疑似修正 "+fmt(sum,3)+" Ah · "+steps.joinToString(" / "){SharedEvidence.eventId(r.pack,it.after.at,it.after.event)},fontSize=12.sp)
+        }
     }
     UiHelp("BMS 计数与积分独立展示；没有温度、计数或连接证据的间隔不补造电量/时长。未覆盖不等同于全程断线。","时间及计量说明")
 }

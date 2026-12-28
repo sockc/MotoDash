@@ -8,6 +8,8 @@ internal class NoticeObserver{
     private var lastSample=0L
     private var targetSince:Long?=null
     private var targetSession:String?=null
+    private var previousTarget:Int?=null
+    private var previousRange:Int?=null
     private var rangeSince:Long?=null
     private var rangeChecked=0L
     private var observedLink=false
@@ -15,7 +17,7 @@ internal class NoticeObserver{
     private var linkPack:String?=null
     private fun resetSamples(){lastSample=0;targetSince=null;targetSession=null;rangeSince=null;rangeChecked=0}
     fun observe(c:Context,t:Long,wall:Long,b:Battery?,sampleAt:Long,k:String?,targetPack:String?,engaged:Boolean,
-        charge:SessionRecord?,prefs:RidePreferences,range:()->Double?){
+        charge:SessionRecord?,prefs:RidePreferences,physicalPoint:BatteryLogPoint?,range:()->Double?){
         if(pack!=k){pack=k;resetSamples()}
         if(linkPack!=targetPack){linkPack=targetPack;observedLink=false;missingSince=null}
         if(targetPack!=null){
@@ -42,6 +44,7 @@ internal class NoticeObserver{
         val chargeId=charge?.id
         if(targetSession!=chargeId){targetSession=chargeId;targetSince=null}
         val target=NoticePrefs.target(c)
+        if(previousTarget!=target){targetSince=null;previousTarget=target}
         val receiving=charge!=null&&charge.pack==k&&charge.evidence?.chargeProof?.phase==ChargePhase.CHARGING&&b.current< -0.1&&b.power< -10
         if(NoticePrefs.targetEnabled(c)&&receiving&&b.soc>=target){
             if(targetSince==null)targetSince=sampleAt
@@ -54,6 +57,7 @@ internal class NoticeObserver{
         if(rangeChecked>0&&sampleAt-rangeChecked<5000)return
         rangeChecked=sampleAt
         val threshold=NoticePrefs.range(c)
+        if(previousRange!=threshold){rangeSince=null;previousRange=threshold}
         val km=range()?.takeIf{it.isFinite()&&it>=0}
         if(km==null){rangeSince=null;return}
         if(km<=threshold){
@@ -62,8 +66,10 @@ internal class NoticeObserver{
                 val key="range_low"
                 if(NoticeCenter.state.value.rows.none{it.pack==k&&it.activeKey==key&&it.open}){
                     val title="估算续航偏低";val e="自定义低续航提醒"
-                    BmsArchiveStore.saveTelemetry(c,k,listOf(BatteryLogPoint.from(wall,b,e)))
-                    NoticeCenter.record(c,NoticeEntry.of(k,wall,NoticeKind.RANGE_LOW,title,"估算 "+homeNum(km,1)+" km · 阈值 $threshold km；非保证续航。",event=e,activeKey=key))
+                    val observed=physicalPoint?.takeIf{it.at>0}
+                    // Reuse the original BMS sample identity; never synthesize a new telemetry timestamp.
+                    observed?.let{BmsArchiveStore.saveTelemetry(c,k,listOf(it.copy(event=e)))}
+                    NoticeCenter.record(c,NoticeEntry.of(k,observed?.at?:wall,NoticeKind.RANGE_LOW,title,"估算 "+homeNum(km,1)+" km · 阈值 $threshold km；非保证续航。",event=e.takeIf{observed!=null},activeKey=key))
                 }
             }
         }else{
