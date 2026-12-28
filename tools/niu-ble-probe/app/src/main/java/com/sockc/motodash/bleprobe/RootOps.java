@@ -13,6 +13,7 @@ final class RootOps {
         final String path, output, error; final int code;
         Result(String p,int c,String o,String e){path=p;code=c;output=o;error=e;}
         boolean ok(){return code==0;}
+        boolean launched(){return ok()&&Pattern.compile("(?m)^Status: ok\\s*$").matcher(output).find()&&!output.contains("Error:")&&!output.contains("Exception");}
         boolean root(){return ok()&&output.trim().equals("0");}
         String diagnostic(boolean includeOutput){
             return "su="+path+" exit="+code+(error.isEmpty()?"":" error="+clean(error))+(includeOutput&&!output.isEmpty()?" output="+clean(output):"");
@@ -48,6 +49,7 @@ final class RootOps {
         return last;
     }
     Result check(){return run("id -u",20);}
+    Result startOfficial(){return run("am start -W --user 0 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "+PKG,20);}
     Result stop(){return run("am force-stop --user 0 "+PKG,10);}
     static final class State {
         final boolean verified;final String diagnostic;
@@ -68,3 +70,4 @@ final class RootOps {
         return parseState(run(cmd,10));
     }
 }
+
