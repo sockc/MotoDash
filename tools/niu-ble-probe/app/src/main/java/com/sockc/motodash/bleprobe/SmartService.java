@@ -11,7 +11,7 @@ import java.util.ArrayDeque;
 
 @SuppressLint("MissingPermission")
 public final class SmartService extends Service {
-    static final String START="START", STOP="STOP", ARM="ARM", CANCEL="CANCEL", VERIFY="VERIFY", NIU="com.niu.cloud";
+    static final String START="START", STOP="STOP", RETRY="RETRY", CANCEL="CANCEL", VERIFY="VERIFY", NIU="com.niu.cloud";
     private static final UUID S=UUID.fromString("8ec94e30-f315-4f60-9fb8-838830daea52"), C=UUID.fromString("8ec94e31-f315-4f60-9fb8-838830daea52"), D=UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
     private static SmartService instance;
     static String snapshot(){if(instance!=null&&active)instance.publish();return report;}
@@ -20,7 +20,13 @@ public final class SmartService extends Service {
     static String saved(Context c){return c.getSharedPreferences("diag",MODE_PRIVATE).getString("latest","尚无历史报告");}
     static void restore(Context c){if(!active&&report.equals("尚未开始")){String old=saved(c);if(!old.equals("尚无历史报告"))report="上次保存快照（非当前运行）\n"+old;}}
     static boolean ownerUser(){return android.os.Process.myUid()/100000==0;}
-    static volatile boolean active=false, ready=false;
+    static volatile boolean active=false, ready=false, waiting=false, initSuggested=false, linkHasSpeed=false;
+    static long cooldown(){return instance==null?0:instance.policy.launchRemaining(SystemClock.elapsedRealtime());}
+    static boolean beginOfficial(boolean autoStop){
+        return instance!=null&&instance.armOfficial(autoStop);
+    }
+    static void launchFailed(){if(instance!=null&&active){instance.policy.cancel();instance.h.removeCallbacks(instance.expire);instance.event("正常启动入口请求失败；保留退避");}}
+    private boolean autoResume, waitingForBluetooth;
     static volatile long lastSpeed=-1;
     static volatile int latest=-1;
     private final Handler h=new Handler(Looper.getMainLooper());
@@ -32,13 +38,13 @@ public final class SmartService extends Service {
     private SmartPolicy policy=new SmartPolicy();
     private ProbeStats stats=new ProbeStats();
     private long start, end, linkStart=-1, longest, initAt=-1, officialActiveMs;
-    private int phase, connects, losses, officialLaunches, stops, token, stopVerified;
+    private int phase, connects, losses, officialLaunches, stops, token, stopVerified, btResumes, retryExhausted, initTimeouts;
     private long verifiedAt=-1, verifiedRx, verifiedValid, lastSave, lastPublish, lastVerifiedFrame=-1;
     private boolean reconnecting;
     static volatile boolean rootBusy;
     private boolean destroyed, ending;
     private final Runnable reconnect=()->connect();
-    private final Runnable expire=()->{if(policy.expire(SystemClock.elapsedRealtime()))event("官方初始化超时；未停止官方 App");};
+    private final Runnable expire=()->{if(policy.expire(SystemClock.elapsedRealtime())){initTimeouts++;event("官方初始化超时；未停止官方 App，保留退避");}};
     @Override public IBinder onBind(Intent i){return null;}
     @Override public void onCreate(){
         super.onCreate();instance=this;
@@ -49,7 +55,15 @@ public final class SmartService extends Service {
     }
     private final BroadcastReceiver btState=new BroadcastReceiver(){
         @Override public void onReceive(Context c,Intent i){
-            if(BluetoothAdapter.ACTION_STATE_CHANGED.equals(i.getAction())&&active&&!bluetoothOn())finish("蓝牙关闭；已休眠，需重新开始");
+            if(!BluetoothAdapter.ACTION_STATE_CHANGED.equals(i.getAction())||!active)return;
+            int state=i.getIntExtra(BluetoothAdapter.EXTRA_STATE,BluetoothAdapter.ERROR);
+            if((state==BluetoothAdapter.STATE_TURNING_OFF||state==BluetoothAdapter.STATE_OFF)&&!bluetoothOn()){
+                if(!autoResume){finish("蓝牙关闭；已休眠");return;}
+                if(!waitingForBluetooth||!waiting||link!=null||phase!=0)standby("蓝牙关闭 · 等待系统重新开启");
+            }else if(state==BluetoothAdapter.STATE_ON&&bluetoothOn()&&waiting&&waitingForBluetooth&&autoResume){
+                btResumes++;policy.resetRetry();waiting=false;waitingForBluetooth=false;reconnecting=true;event("蓝牙重新开启 · 自动恢复");
+                h.removeCallbacks(reconnect);h.postDelayed(reconnect,1500);
+            }
         }
     };
     private boolean bluetoothOn(){try{return adapter!=null&&adapter.isEnabled();}catch(RuntimeException e){return false;}}
@@ -59,24 +73,36 @@ public final class SmartService extends Service {
         if(START.equals(action)){
             if(active)return START_NOT_STICKY;
             startForeground(61,notification("连接原车中"));
-            start=SystemClock.elapsedRealtime();end=0;longest=0;linkStart=-1;initAt=-1;officialActiveMs=0;stopVerified=0;verifiedAt=-1;verifiedRx=verifiedValid=0;lastVerifiedFrame=-1;lastSave=lastPublish=0;reconnecting=false;phase=0;connects=losses=officialLaunches=stops=0;ending=false;
+            start=SystemClock.elapsedRealtime();end=0;longest=0;linkStart=-1;initAt=-1;officialActiveMs=0;stopVerified=0;verifiedAt=-1;verifiedRx=verifiedValid=0;lastVerifiedFrame=-1;lastSave=lastPublish=0;reconnecting=false;waiting=false;waitingForBluetooth=false;initSuggested=false;linkHasSpeed=false;btResumes=retryExhausted=initTimeouts=0;phase=0;connects=losses=officialLaunches=stops=0;ending=false;
             active=true;ready=false;latest=-1;lastSpeed=-1;stats=new ProbeStats();policy=new SmartPolicy();events.clear();
             try{
-                if(!bluetoothOn())throw new IllegalStateException();
+                autoResume=i.getBooleanExtra("autoResume",true);
+                if(adapter==null)throw new IllegalStateException();
                 device=adapter.getRemoteDevice(i.getStringExtra("address"));
                 if(device.getBondState()!=BluetoothDevice.BOND_BONDED)throw new IllegalStateException();
-                event("用户启动 · 已配对 · 无GPS");connect();
+                event("用户启动 · 已配对 · 无GPS · 蓝牙恢复="+autoResume);if(bluetoothOn())connect();else if(autoResume)standby("蓝牙关闭 · 等待系统重新开启");else finish("蓝牙关闭");
             }catch(RuntimeException e){finish("蓝牙不可用或设备未配对");}
         }else if(STOP.equals(action)){finish("用户停止");}
-        else if(ARM.equals(action)&&active&&ready&&!rootBusy){
-            officialLaunches++;initAt=SystemClock.elapsedRealtime();verifiedAt=-1;lastVerifiedFrame=-1;
-            if(i.getBooleanExtra("autoStop",false)&&rootGranted&&ownerUser()){
-                policy.arm(initAt);h.removeCallbacks(expire);h.postDelayed(expire,SmartPolicy.INIT_WAIT_MS);
-                event("用户授权启动官方；收到3帧有效速度后请求Root停止");
-            }else event("用户启动官方；手动停止模式（未授权或未选择自动停止）");
+        else if(RETRY.equals(action)&&active&&waiting&&bluetoothOn()){
+            policy.resetRetry();waiting=false;waitingForBluetooth=false;reconnecting=true;event("用户手动恢复连接");connect();
         }else if(VERIFY.equals(action)&&active){verifyOfficial();}
         else if(CANCEL.equals(action)){policy.cancel();h.removeCallbacks(expire);event(rootBusy?"已取消后续自动停止；已开始的Root操作无法撤回":"取消官方自动停止");}
         return START_NOT_STICKY;
+    }
+    private boolean armOfficial(boolean autoStop){
+        // Only called synchronously from a visible, explicitly authorized parked UI.
+        if(!active||!ready||rootBusy||SmartPolicy.fresh(SystemClock.elapsedRealtime(),lastSpeed))return false;
+        long now=SystemClock.elapsedRealtime();
+        if(!policy.reserveLaunch(now))return false;
+        officialLaunches++;initAt=now;verifiedAt=-1;lastVerifiedFrame=-1;initSuggested=false;
+        if(autoStop&&rootGranted&&ownerUser()){
+            policy.arm(now);h.removeCallbacks(expire);h.postDelayed(expire,SmartPolicy.INIT_WAIT_MS);
+            event("用户授权启动官方；收到3帧有效速度后请求Root停止");
+        }else event("用户授权启动官方；手动停止模式");
+        return true;
+    }
+    private void standby(String reason){
+        h.removeCallbacks(reconnect);h.removeCallbacks(expire);policy.cancel();close();waiting=true;waitingForBluetooth=!bluetoothOn();updateStatus(reason);
     }
     private Notification notification(String title){
         int f=PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT;
@@ -92,9 +118,12 @@ public final class SmartService extends Service {
     private void publish(){
         long now=active?SystemClock.elapsedRealtime():end;
         long continuous=linkStart<0?0:Math.max(0,now-linkStart);
-        StringBuilder b=new StringBuilder("MotoDash Smart BLE V0.2 | ").append(active?"running":"stopped").append("\n").append(status)
+        StringBuilder b=new StringBuilder("MotoDash Smart BLE V0.3 | ").append(active?"running":"stopped").append("\n").append(status)
             .append("\nelapsedMs=").append(Math.max(0,now-start)).append(" connects=").append(connects).append(" losses=").append(losses)
             .append(" longestConnectedMs=").append(Math.max(longest,continuous)).append(" officialLaunchRequests=").append(officialLaunches).append(" rootStopCommandOk=").append(stops).append(" officialLaunchToStopMs=").append(officialActiveMs)
+            .append("\nbtResumes=").append(btResumes).append(" retryExhausted=").append(retryExhausted)
+            .append(" initTimeouts=").append(initTimeouts).append(" launchCooldownMs=").append(policy.launchRemaining(now))
+            .append(" linkHasSpeed=").append(linkHasSpeed).append(" waiting=").append(waiting).append(" autoResume=").append(autoResume)
             .append("\nroot=").append(rootInfo).append(" stopVerified=").append(stopVerified)
             .append(" lastVerifiedStopMs=").append(verifiedAt<0?-1:verifiedAt-start)
             .append(" sinceVerifiedStopMs=").append(verifiedAt<0?-1:Math.max(0,now-verifiedAt))
@@ -109,8 +138,8 @@ public final class SmartService extends Service {
         getSharedPreferences("diag",MODE_PRIVATE).edit().putString("latest",report).apply();
     }
     private void connect(){
-        if(!active)return;
-        if(!bluetoothOn()){finish("蓝牙关闭；已休眠");return;}
+        if(!active||link!=null||phase!=0||waiting)return;
+        if(!bluetoothOn()){if(autoResume)standby("蓝牙关闭 · 等待系统重新开启");else finish("蓝牙关闭；已休眠");return;}
         phase=1;connects++;updateStatus("连接原车中");
         try{link=device.connectGatt(this,false,callback,BluetoothDevice.TRANSPORT_LE);if(link==null){lost("连接未启动");return;}deadline(link,1);}
         catch(RuntimeException e){lost("连接异常");}
@@ -118,7 +147,7 @@ public final class SmartService extends Service {
     private boolean live(BluetoothGatt g){return active&&g==link;}
     private void deadline(BluetoothGatt g,int p){h.postDelayed(()->{if(live(g)&&phase==p)lost("GATT 超时 phase="+p);},10000);}
     private void close(){
-        ready=false;latest=-1;lastSpeed=-1;phase=0;
+        ready=false;initSuggested=false;linkHasSpeed=false;latest=-1;lastSpeed=-1;phase=0;
         if(linkStart>=0){longest=Math.max(longest,SystemClock.elapsedRealtime()-linkStart);linkStart=-1;}
         BluetoothGatt old=link;link=null;target=null;
         if(old!=null){try{old.disconnect();}catch(RuntimeException ignored){}try{old.close();}catch(RuntimeException ignored){}}
@@ -127,7 +156,8 @@ public final class SmartService extends Service {
         if(!active)return;
         losses++;reconnecting=true;close();policy.cancel();h.removeCallbacks(expire);
         long delay=policy.nextRetry();
-        if(!bluetoothOn()||delay<0){finish("重连预算用尽或蓝牙关闭："+reason);return;}
+        if(!bluetoothOn()){if(autoResume)standby("蓝牙关闭 · 等待系统重新开启");else finish("蓝牙关闭");return;}
+        if(delay<0){retryExhausted++;standby("重连预算用尽 · 等待手动恢复或蓝牙重启");return;}
         updateStatus(reason+"；"+delay/1000+"秒后标准重连");h.removeCallbacks(reconnect);h.postDelayed(reconnect,delay);
     }
     private final BluetoothGattCallback callback=new BluetoothGattCallback(){
@@ -156,7 +186,7 @@ public final class SmartService extends Service {
             if(!live(g)||phase!=3||d.getCharacteristic()!=target||!D.equals(d.getUuid()))return;
             if(code!=0){lost("CCCD status="+code);return;}
             phase=4;ready=true;long at=stats.valid;updateStatus("已订阅 · 等待原车数据");
-            h.postDelayed(()->{if(live(g)&&stats.valid==at)updateStatus(reconnecting?"重连成功 · 暂无速度帧；停车后可按需初始化官方":"已订阅 · 暂无速度帧；静默不重连，可停车初始化官方");},20000);
+            h.postDelayed(()->{if(live(g)&&stats.valid==at){initSuggested=true;updateStatus(reconnecting?"重连成功 · 暂无速度帧；停车后可按需初始化官方":"已订阅 · 暂无速度帧；静默不重连，可停车初始化官方");}},20000);
         });}
         @Override public void onCharacteristicChanged(BluetoothGatt g,BluetoothGattCharacteristic c,byte[] v){capture(g,c,v);}
         @Override public void onCharacteristicChanged(BluetoothGatt g,BluetoothGattCharacteristic c){if(Build.VERSION.SDK_INT<33)capture(g,c,c.getValue());}
@@ -168,7 +198,7 @@ public final class SmartService extends Service {
             if(!live(g)||phase!=4)return;
             long old=stats.valid;stats.receive(copy,when-start);
             if(stats.valid>old){
-                boolean wasFresh=SmartPolicy.fresh(when,lastSpeed);lastSpeed=when;latest=(copy[8]&255)-0x33;
+                linkHasSpeed=true;initSuggested=false;boolean wasFresh=SmartPolicy.fresh(when,lastSpeed);lastSpeed=when;latest=(copy[8]&255)-0x33;
                 if(verifiedAt>=0&&when>=verifiedAt)lastVerifiedFrame=when;
                 if(!wasFresh)updateStatus("收到原车速度帧 · 静默不会重连");
                 reconnecting=false;
@@ -185,10 +215,11 @@ public final class SmartService extends Service {
         new Thread(()->{
             RootOps ops=new RootOps(getCacheDir());
             RootOps.Result r=ops.stop();
+            long commandDone=SystemClock.elapsedRealtime();
             RootOps.State state=r.ok()?ops.verify():new RootOps.State(false,"停止命令失败，未核验");
             new Handler(Looper.getMainLooper()).post(()->{rootBusy=false;if(!active||token!=run||destroyed)return;
                 event("停止命令 "+r.diagnostic(true));
-                if(r.ok()){stops++;if(launched>=0)officialActiveMs+=Math.max(0,SystemClock.elapsedRealtime()-launched);}
+                if(r.ok()){stops++;if(launched>=0)officialActiveMs+=Math.max(0,commandDone-launched);}
                 markVerified(state);
             });
         },"official-stop").start();
@@ -209,7 +240,7 @@ public final class SmartService extends Service {
     }
     private void finish(String reason){
         if(ending)return;ending=true;
-        policy.cancel();h.removeCallbacksAndMessages(null);close();end=SystemClock.elapsedRealtime();active=false;token++;
+        policy.cancel();h.removeCallbacksAndMessages(null);close();end=SystemClock.elapsedRealtime();active=false;waiting=false;token++;
         status=reason;event(reason);stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();
     }
     @Override public void onDestroy(){
