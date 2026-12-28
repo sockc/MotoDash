@@ -81,6 +81,7 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
     private fun now()=SystemClock.elapsedRealtime()
     private data class Screen(val interactive:Boolean,val device:Boolean,val keyguard:Boolean){
         fun action()=SmartPolicy.screenStop(interactive,device,keyguard)
+        fun retainsOwnership()=SmartPolicy.mayRetainOwnership(device,keyguard)
     }
     private fun screen():Screen {
         val p=c.getSystemService(PowerManager::class.java)
@@ -260,7 +261,7 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
             val currentlyMoving=MonitorService.gpsReference.value?.let{it.fresh(now())&&it.kmh>=2}==true
             val result=if(before?.verified==true&&eligible(g,l,e)&&launchAllowed&&!hasSpeed&&!currentlyMoving&&screen().action()==SmartPolicy.ScreenStop.ALLOW&&screenEpoch==se)
                 root.startOfficial(entry.component,entry.category) else null
-            val identity=if(result?.coldLaunched()==true&&eligible(g,l,e)&&screenEpoch==se&&screen().action()==SmartPolicy.ScreenStop.ALLOW)
+            val identity=if(result?.coldLaunched()==true&&eligible(g,l,e)&&screen().retainsOwnership())
                 root.captureIdentity() else null
             resultHandler.post{
                 NiuAutoSession.rootBusy.set(false)
@@ -270,7 +271,7 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
                 event("Smart BLE · "+result.launchDiagnostic())
                 if(!result.coldLaunched()||identity==null){NiuAutoSession.holdUntil(0);releaseWake();log("官方冷启动/进程归属未确认 · 不执行停止");return@post}
                 if(screen().action()==SmartPolicy.ScreenStop.CANCEL){NiuAutoSession.holdUntil(0);releaseWake();log("已解锁 · 不自动停止官方");return@post}
-                if(screenEpoch!=se){NiuAutoSession.holdUntil(0);releaseWake();log("启动核验期间屏幕变化 · 不执行停止");return@post}
+                if(!screen().retainsOwnership()){NiuAutoSession.holdUntil(0);releaseWake();log("启动核验期间锁定状态无法确认 · 不执行停止");return@post}
                 launchIdentity=identity;armGrant=g;armedAt=now();g.policy.arm(armedAt)
                 keepCleanupAwake(g)
                 NiuAutoSession.holdUntil(minOf(g.started+SmartPolicy.SESSION_MS,armedAt+g.policy.stopWindowMs()))
@@ -370,9 +371,10 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
                 }
                 clearArm()
                 if(checked?.verified==true){
-                    verifiedLink=l;verifiedAt=now();postSpeed=0;postOther=0;lastUi=0
-                    NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(verified=true,postSpeed=0,postOther=0,postState="WAITING_SILENT")
-                    h.removeCallbacks(postReview);h.postDelayed(postReview,SmartPolicy.POST_VERIFY_MS)
+                    val locked=screen().retainsOwnership()
+                    verifiedLink=if(locked)l else null;verifiedAt=now();postSpeed=0;postOther=0;lastUi=0
+                    NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(verified=true,postSpeed=0,postOther=0,postState=if(locked)"WAITING_SILENT" else "USER_RESUMED")
+                    h.removeCallbacks(postReview);if(locked)h.postDelayed(postReview,SmartPolicy.POST_VERIFY_MS)
                     log("已核验官方停止 · 同链路被动等待后续数据 · "+checked.diagnostic)
                 }else log("停止未核实/进程归属变化 · 不重复执行 · "+(checked?.diagnostic?:result?.diagnostic(false)?:"条件已变化"))
             }

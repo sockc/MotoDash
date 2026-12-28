@@ -30,6 +30,8 @@ final class SmartPolicy {
     static final int MAX_AUTO_LAUNCHES=3;
     static final int MAX_REVIEWS=8, MAX_WAKE_WINDOWS=3;
     static final long COLD_WAKE_MS=95000;
+    // A real locked-but-lit screen can retain ownership while all stop commands remain paused.
+    static boolean mayRetainOwnership(boolean deviceLocked,boolean keyguardLocked){return deviceLocked||keyguardLocked;}
     static boolean lockEligible(boolean interactive,boolean deviceLocked,boolean keyguardLocked){
         return !interactive&&(deviceLocked||keyguardLocked);
     }

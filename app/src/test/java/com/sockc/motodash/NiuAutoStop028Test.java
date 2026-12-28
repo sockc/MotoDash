@@ -31,6 +31,10 @@ public class NiuAutoStop028Test {
     }
     @Test public void timeoutIsBoundedAndExperimentalOnly(){
         SmartPolicy stable=new SmartPolicy(false), smart=new SmartPolicy(true);
+        assertTrue(SmartPolicy.mayRetainOwnership(false,true));
+        assertTrue(SmartPolicy.mayRetainOwnership(true,false));
+        assertFalse(SmartPolicy.mayRetainOwnership(false,false));
+        assertEquals(SmartPolicy.ScreenStop.PAUSE,SmartPolicy.screenStop(true,true,true));
         assertFalse(stable.cleanupDue(300000));
         assertFalse(smart.cleanupDue(299999));
         assertTrue(smart.cleanupDue(300000));
