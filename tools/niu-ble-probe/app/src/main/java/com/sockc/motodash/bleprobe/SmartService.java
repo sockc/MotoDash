@@ -39,42 +39,97 @@ public final class SmartService extends Service {
     }
     private final Runnable autoEnd=()->endAuto("无人值守授权到期，保留被动监听");
     private boolean autoSession(){return active&&unattended&&SmartPolicy.sessionEligible(SystemClock.elapsedRealtime()-start);}
-    private boolean lockedScreen(){
+    private static final class ScreenState {
+        final boolean interactive, deviceLocked, keyguardLocked, secure;
+        ScreenState(boolean i,boolean d,boolean k,boolean s){interactive=i;deviceLocked=d;keyguardLocked=k;secure=s;}
+        boolean eligible(){return SmartPolicy.lockEligible(interactive,deviceLocked,keyguardLocked);}
+        String detail(){return "interactive="+interactive+" deviceLocked="+deviceLocked+" keyguardLocked="+keyguardLocked+" secure="+secure;}
+    }
+    private ScreenState screenState(){
         KeyguardManager km=getSystemService(KeyguardManager.class);
         PowerManager pm=getSystemService(PowerManager.class);
-        return km!=null&&pm!=null&&km.isDeviceLocked()&&!pm.isInteractive();
+        return new ScreenState(pm==null||pm.isInteractive(),km!=null&&km.isDeviceLocked(),km!=null&&km.isKeyguardLocked(),km!=null&&km.isDeviceSecure());
+    }
+    private boolean lockedScreen(){return screenState().eligible();}
+    private int reviewCount, totalReviews, screenOffs, screenOns, wakeWindows;
+    private long reviewDueElapsed=-1, reviewDueUptime=-1;
+    private String reviewReason="—", lastReview="—";
+    private PowerManager.WakeLock coldWake;
+    private void acquireColdWake(){
+        if(!autoSession()||wakeWindows>=SmartPolicy.MAX_WAKE_WINDOWS)return;
+        PowerManager pm=getSystemService(PowerManager.class);
+        if(pm==null)return;
+        try{
+            coldWake=pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"MotoDash:ColdInit");
+            coldWake.setReferenceCounted(false);
+            coldWake.acquire(SmartPolicy.COLD_WAKE_MS);wakeWindows++;
+            event("冷启动CPU限时保活 "+SmartPolicy.COLD_WAKE_MS+"ms（不亮屏）");
+        }catch(RuntimeException e){coldWake=null;event("限时CPU保活不可用 "+e.getClass().getSimpleName());}
+    }
+    private void releaseColdWake(){
+        if(coldWake!=null){try{if(coldWake.isHeld())coldWake.release();}catch(RuntimeException ignored){}coldWake=null;}
+    }
+    private void cancelReview(){
+        h.removeCallbacks(autoInit);reviewDueElapsed=reviewDueUptime=-1;releaseColdWake();
+    }
+    private void scheduleReview(String reason,long delay){
+        if(!autoSession()||!ready||!initSuggested||linkHasSpeed||autoAttemptedOnLink||reviewCount>=SmartPolicy.MAX_REVIEWS)return;
+        long now=SystemClock.elapsedRealtime();
+        if(reviewDueElapsed>=0&&reviewDueElapsed<=now+delay)return;
+        h.removeCallbacks(autoInit);reviewReason=reason;reviewDueElapsed=now+delay;reviewDueUptime=SystemClock.uptimeMillis()+delay;
+        h.postDelayed(autoInit,delay);
     }
     private void endAuto(String reason){
-        unattended=false;autoEpoch++;h.removeCallbacks(autoInit);h.removeCallbacks(slowReconnect);h.removeCallbacks(autoEnd);
+        unattended=false;autoEpoch++;cancelReview();h.removeCallbacks(slowReconnect);h.removeCallbacks(autoEnd);
         if(autoArmed){autoArmed=false;policy.cancel();h.removeCallbacks(expire);}
         event(reason);
     }
     private void tryAutoInit(){
-        if(!autoSession()||!ready||!initSuggested||linkHasSpeed||autoAttemptedOnLink||!lockedScreen()||!rootGranted||!ownerUser())return;
-        if(!policy.autoAvailable()){autoAttemptedOnLink=true;event("锁屏自动初始化预算已用尽");return;}
-        if(rootBusy||policy.armed)return;
-        long remaining=policy.launchRemaining(SystemClock.elapsedRealtime());
-        if(remaining>0){h.removeCallbacks(autoInit);h.postDelayed(autoInit,remaining+50);return;}
+        if(!autoSession()||!ready||!initSuggested||linkHasSpeed||autoAttemptedOnLink||reviewCount>=SmartPolicy.MAX_REVIEWS){cancelReview();return;}
         long now=SystemClock.elapsedRealtime();
-        if(!policy.reserveAutoLaunch(now))return;
+        long elapsedLate=reviewDueElapsed<0?0:Math.max(0,now-reviewDueElapsed);
+        long uptimeLate=reviewDueUptime<0?0:Math.max(0,SystemClock.uptimeMillis()-reviewDueUptime);
+        String trigger=reviewReason;reviewDueElapsed=reviewDueUptime=-1;
+        reviewCount++;totalReviews++;
+        ScreenState screen=screenState();
+        String reason;
+        long remaining=policy.launchRemaining(now);
+        if(!policy.autoAvailable())reason="次数预算用尽";
+        else if(!screen.eligible())reason=screen.interactive?"屏幕交互中":"熄屏但系统未报告锁定";
+        else if(!rootGranted||!ownerUser())reason="Root或主用户条件不满足";
+        else if(rootBusy||policy.armed)reason="已有官方操作";
+        else if(remaining>0)reason="初始化退避 "+remaining+"ms";
+        else reason="允许启动前核验";
+        lastReview=reason;
+        event("锁屏复核 "+reviewCount+"/"+SmartPolicy.MAX_REVIEWS+" trigger="+trigger+" elapsedLateMs="+elapsedLate+" uptimeLateMs="+uptimeLate+" "+screen.detail()+" result="+reason);
+        if(!policy.autoAvailable()){autoAttemptedOnLink=true;cancelReview();return;}
+        if(!screen.eligible()||!rootGranted||!ownerUser()||rootBusy||policy.armed||remaining>0){
+            long next=SmartPolicy.reviewDelay(reviewCount);
+            if(next>=0)scheduleReview("定时复核",Math.max(next,remaining));
+            else{cancelReview();event("本链路锁屏复核已结束；等待手动操作或真实断链");}
+            return;
+        }
+        if(!policy.reserveAutoLaunch(now)){cancelReview();return;}
+        h.removeCallbacks(autoInit);
         autoAttemptedOnLink=true;rootBusy=true;final int epoch=autoEpoch;final int run=token;final BluetoothGatt g=link;
-        event("锁屏初始化检查：屏幕熄灭且设备锁定；先核验官方停止");
+        event("锁屏初始化检查：先核验官方停止");
         new Thread(()->{
             RootOps ops=new RootOps(getCacheDir());
             RootOps.State before=ops.verify();
             RootOps.Result r=null;
+            ScreenState preLaunch=screenState();
             long requested=SystemClock.elapsedRealtime();
             if(before.verified&&autoSession()&&token==run&&autoEpoch==epoch&&link==g&&lockedScreen()&&!linkHasSpeed){r=ops.startOfficial();}
             final RootOps.Result result=r;final long requestTime=requested;
             new Handler(Looper.getMainLooper()).post(()->{
                 rootBusy=false;
                 if(!active||destroyed||token!=run)return;
-                event("初始化前核验 "+before.diagnostic);
-                if(result==null){autoSkipped++;event("未启动官方：状态不满足或授权已取消");return;}
+                event("初始化前核验 "+before.diagnostic+" "+preLaunch.detail());
+                if(result==null){if(link==g)releaseColdWake();autoSkipped++;event("未启动官方：状态不满足或授权已取消");return;}
                 officialLaunches++;event("锁屏正常启动结果 "+result.diagnostic(true)+" locked="+lockedScreen());
-                if(!result.launched()){event("启动未确认，保留官方状态；本链路不再尝试");return;}
+                if(!result.launched()){if(link==g)releaseColdWake();event("启动未确认，保留官方状态；本链路不再尝试");return;}
                 autoStarted++;initAt=requestTime;verifiedAt=-1;lastVerifiedFrame=-1;
-                if(!autoSession()||autoEpoch!=epoch||link!=g||!lockedScreen()){event("锁屏或链路条件已变化，不自动停止官方");return;}
+                if(!autoSession()||autoEpoch!=epoch||link!=g||!lockedScreen()){if(link==g)releaseColdWake();event("锁屏或链路条件已变化，不自动停止官方");return;}
                 autoArmed=true;policy.arm(SystemClock.elapsedRealtime());h.removeCallbacks(expire);h.postDelayed(expire,SmartPolicy.INIT_WAIT_MS);
                 event("锁屏启动已确认，等待后续3帧有效速度再停止");
             });
@@ -99,7 +154,7 @@ public final class SmartService extends Service {
     static volatile boolean rootBusy;
     private boolean destroyed, ending;
     private final Runnable reconnect=()->connect();
-    private final Runnable expire=()->{if(policy.expire(SystemClock.elapsedRealtime())){autoArmed=false;initTimeouts++;event("官方初始化超时；未停止官方 App，保留退避");}};
+    private final Runnable expire=()->{if(policy.expire(SystemClock.elapsedRealtime())){autoArmed=false;releaseColdWake();initTimeouts++;event("官方初始化超时；未停止官方 App，保留退避");}};
     @Override public IBinder onBind(Intent i){return null;}
     @Override public void onCreate(){
         super.onCreate();instance=this;
@@ -112,10 +167,10 @@ public final class SmartService extends Service {
     private final BroadcastReceiver btState=new BroadcastReceiver(){
         @Override public void onReceive(Context c,Intent i){
             if(!active)return;
-            if(Intent.ACTION_SCREEN_OFF.equals(i.getAction())){h.removeCallbacks(autoInit);h.postDelayed(autoInit,3000);return;}
+            if(Intent.ACTION_SCREEN_OFF.equals(i.getAction())){screenOffs++;if(unattended){event("SCREEN_OFF "+screenState().detail());scheduleReview("SCREEN_OFF",3000);}return;}
             if(Intent.ACTION_SCREEN_ON.equals(i.getAction())){
-                h.removeCallbacks(autoInit);autoEpoch++;
-                if(autoArmed){autoArmed=false;policy.cancel();h.removeCallbacks(expire);event("屏幕亮起，取消锁屏自动停止");}
+                screenOns++;autoEpoch++;if(unattended)event("SCREEN_ON "+screenState().detail());
+                if(autoArmed){autoArmed=false;releaseColdWake();policy.cancel();h.removeCallbacks(expire);event("屏幕亮起，取消锁屏自动停止");}
                 return;
             }
             if(!BluetoothAdapter.ACTION_STATE_CHANGED.equals(i.getAction()))return;
@@ -140,9 +195,9 @@ public final class SmartService extends Service {
             active=true;ready=false;latest=-1;lastSpeed=-1;stats=new ProbeStats();policy=new SmartPolicy();events.clear();
             try{
                 unattended=i.getBooleanExtra("unattended",false)&&rootGranted&&ownerUser();
-                autoStarted=autoSkipped=autoStopVerified=0;autoEpoch++;autoArmed=false;
+                autoStarted=autoSkipped=autoStopVerified=0;reviewCount=totalReviews=screenOffs=screenOns=wakeWindows=0;lastReview="—";autoEpoch++;autoArmed=false;
                 autoResume=unattended||i.getBooleanExtra("autoResume",true);
-                if(unattended){h.postDelayed(autoEnd,SmartPolicy.SESSION_MS);event("锁屏无人值守已授权 · 最多4小时 · 最多3次初始化");}
+                if(unattended){h.postDelayed(autoEnd,SmartPolicy.SESSION_MS);event("锁屏无人值守已授权 · 最多4小时 · 最多3次初始化 "+screenState().detail());}
                 if(adapter==null)throw new IllegalStateException();
                 device=adapter.getRemoteDevice(i.getStringExtra("address"));
                 if(device.getBondState()!=BluetoothDevice.BOND_BONDED)throw new IllegalStateException();
@@ -160,7 +215,7 @@ public final class SmartService extends Service {
         if(!active||!ready||rootBusy||SmartPolicy.fresh(SystemClock.elapsedRealtime(),lastSpeed))return false;
         long now=SystemClock.elapsedRealtime();
         if(!policy.reserveLaunch(now))return false;
-        autoArmed=false;officialLaunches++;initAt=now;verifiedAt=-1;lastVerifiedFrame=-1;initSuggested=false;
+        cancelReview();autoArmed=false;officialLaunches++;initAt=now;verifiedAt=-1;lastVerifiedFrame=-1;initSuggested=false;
         if(autoStop&&rootGranted&&ownerUser()){
             policy.arm(now);h.removeCallbacks(expire);h.postDelayed(expire,SmartPolicy.INIT_WAIT_MS);
             event("用户授权启动官方；收到3帧有效速度后请求Root停止");
@@ -184,13 +239,15 @@ public final class SmartService extends Service {
     private void publish(){
         long now=active?SystemClock.elapsedRealtime():end;
         long continuous=linkStart<0?0:Math.max(0,now-linkStart);
-        StringBuilder b=new StringBuilder("MotoDash Smart BLE V0.4 | ").append(active?"running":"stopped").append("\n").append(status)
+        StringBuilder b=new StringBuilder("MotoDash Smart BLE V0.5 | ").append(active?"running":"stopped").append("\n").append(status)
             .append("\nelapsedMs=").append(Math.max(0,now-start)).append(" connects=").append(connects).append(" losses=").append(losses)
             .append(" longestConnectedMs=").append(Math.max(longest,continuous)).append(" officialLaunchRequests=").append(officialLaunches).append(" rootStopCommandOk=").append(stops).append(" officialLaunchToStopMs=").append(officialActiveMs)
             .append("\nbtResumes=").append(btResumes).append(" retryExhausted=").append(retryExhausted)
             .append(" initTimeouts=").append(initTimeouts).append(" launchCooldownMs=").append(policy.launchRemaining(now))
             .append(" linkHasSpeed=").append(linkHasSpeed).append(" waiting=").append(waiting).append(" autoResume=").append(autoResume)
             .append("\nunattended=").append(unattended).append(" lockedScreen=").append(lockedScreen()).append(" autoAttempts=").append(policy.automaticLaunches()).append(" autoStarted=").append(autoStarted).append(" autoSkipped=").append(autoSkipped).append(" autoStopVerified=").append(autoStopVerified)
+            .append("\nlockReview=").append(totalReviews).append(" linkReviews=").append(reviewCount).append(" screenOffs=").append(screenOffs).append(" screenOns=").append(screenOns).append(" wakeWindows=").append(wakeWindows).append(" lastReview=").append(lastReview)
+            .append("\ncurrentScreen=").append(screenState().detail())
             .append("\nroot=").append(rootInfo).append(" stopVerified=").append(stopVerified)
             .append(" lastVerifiedStopMs=").append(verifiedAt<0?-1:verifiedAt-start)
             .append(" sinceVerifiedStopMs=").append(verifiedAt<0?-1:Math.max(0,now-verifiedAt))
@@ -214,7 +271,7 @@ public final class SmartService extends Service {
     private boolean live(BluetoothGatt g){return active&&g==link;}
     private void deadline(BluetoothGatt g,int p){h.postDelayed(()->{if(live(g)&&phase==p)lost("GATT 超时 phase="+p);},10000);}
     private void close(){
-        autoEpoch++;autoArmed=false;autoAttemptedOnLink=false;h.removeCallbacks(autoInit);ready=false;initSuggested=false;linkHasSpeed=false;latest=-1;lastSpeed=-1;phase=0;
+        autoEpoch++;autoArmed=false;autoAttemptedOnLink=false;reviewCount=0;cancelReview();ready=false;initSuggested=false;linkHasSpeed=false;latest=-1;lastSpeed=-1;phase=0;
         if(linkStart>=0){longest=Math.max(longest,SystemClock.elapsedRealtime()-linkStart);linkStart=-1;}
         BluetoothGatt old=link;link=null;target=null;
         if(old!=null){try{old.disconnect();}catch(RuntimeException ignored){}try{old.close();}catch(RuntimeException ignored){}}
@@ -258,7 +315,15 @@ public final class SmartService extends Service {
             if(!live(g)||phase!=3||d.getCharacteristic()!=target||!D.equals(d.getUuid()))return;
             if(code!=0){lost("CCCD status="+code);return;}
             phase=4;ready=true;long at=stats.valid;updateStatus("已订阅 · 等待原车数据");
-            h.postDelayed(()->{if(live(g)&&stats.valid==at){initSuggested=true;updateStatus(reconnecting?"重连成功 · 暂无速度帧；停车后可按需初始化官方":"已订阅 · 暂无速度帧；静默不重连，可停车初始化官方");tryAutoInit();}},20000);
+            long expectElapsed=SystemClock.elapsedRealtime()+20000, expectUptime=SystemClock.uptimeMillis()+20000;
+            if(autoSession())acquireColdWake();
+            h.postDelayed(()->{if(live(g)&&stats.valid==at){
+                initSuggested=true;updateStatus(reconnecting?"重连成功 · 暂无速度帧；停车后可按需初始化官方":"已订阅 · 暂无速度帧；静默不重连，可停车初始化官方");
+                if(autoSession()){
+                    event("20秒检查 elapsedLateMs="+Math.max(0,SystemClock.elapsedRealtime()-expectElapsed)+" uptimeLateMs="+Math.max(0,SystemClock.uptimeMillis()-expectUptime)+" "+screenState().detail());
+                    scheduleReview("订阅20秒",0);
+                }
+            }},20000);
         });}
         @Override public void onCharacteristicChanged(BluetoothGatt g,BluetoothGattCharacteristic c,byte[] v){capture(g,c,v);}
         @Override public void onCharacteristicChanged(BluetoothGatt g,BluetoothGattCharacteristic c){if(Build.VERSION.SDK_INT<33)capture(g,c,c.getValue());}
@@ -270,7 +335,7 @@ public final class SmartService extends Service {
             if(!live(g)||phase!=4)return;
             long old=stats.valid;stats.receive(copy,when-start);
             if(stats.valid>old){
-                linkHasSpeed=true;sessionHadSpeed=true;initSuggested=false;boolean wasFresh=SmartPolicy.fresh(when,lastSpeed);lastSpeed=when;latest=(copy[8]&255)-0x33;
+                if(!linkHasSpeed)cancelReview();linkHasSpeed=true;sessionHadSpeed=true;initSuggested=false;boolean wasFresh=SmartPolicy.fresh(when,lastSpeed);lastSpeed=when;latest=(copy[8]&255)-0x33;
                 if(verifiedAt>=0&&when>=verifiedAt)lastVerifiedFrame=when;
                 if(!wasFresh)updateStatus("收到原车速度帧 · 静默不会重连");
                 reconnecting=false;
