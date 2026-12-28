@@ -27,7 +27,7 @@ public final class ProbeActivity extends Activity {
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(16,24,16,12);
-        TextView title=new TextView(this);title.setText("MotoDash Smart BLE V0.4");title.setTextSize(23);root.addView(title);
+        TextView title=new TextView(this);title.setText("MotoDash Smart BLE V0.5");title.setTextSize(23);root.addView(title);
         TextView info=new TextView(this);info.setText("独立测试 · 标准BLE · 无GPS\n锁屏保持监听；只在链路断开时有限重连。停车一键启动可按需初始化；另可授权锁屏无人值守实验（非默认）。");root.addView(info);
         SmartService.restore(this);prefs=getSharedPreferences("settings",MODE_PRIVATE);
         picker=new Spinner(this);root.addView(picker);
@@ -100,7 +100,7 @@ public final class ProbeActivity extends Activity {
     private void confirmUnattended(){
         if(!SmartService.rootGranted){Toast.makeText(this,"请先检测并授权Root",Toast.LENGTH_LONG).show();return;}
         new AlertDialog.Builder(this).setTitle("锁屏无人值守（最多4小时）")
-          .setMessage("请停车确认。仅在屏幕熄灭且设备锁定、订阅后20秒无速度、官方已核验停止时，通过Root请求正常启动官方App，收到后续3帧有效速度才自动停止。最多3次；不解锁、不修改锁屏、不发送车辆指令。亮屏取消自动操作；可随时取消授权或停止监听。")
+          .setMessage("请停车确认。仅在屏幕熄灭且系统锁屏或设备锁定、订阅后20秒无速度、官方已核验停止时，通过Root请求正常启动官方App，收到后续3帧有效速度才自动停止。最多3次；冷启动最多3次95秒CPU限时保活（不亮屏），首个速度帧即释放；不解锁、不修改锁屏、不发送车辆指令。亮屏取消自动操作；可随时取消授权或停止监听。")
           .setNegativeButton("取消",null).setPositiveButton("授权本次",(d,w)->begin(false,true)).show();
     }
     private void confirmParked(){
