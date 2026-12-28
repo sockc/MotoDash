@@ -122,13 +122,20 @@ internal class NiuTimedInit(
             var restoreMs=-1L
             var restoreState="NOT_ATTEMPTED"
             var actualLaunch=false
+            var proofState="NOT_ATTEMPTED"
+            var proofAttempts=0
+            var proofToken:String?=null
+            var proofObserved:String?=null
+            var stopDetail="NOT_ATTEMPTED"
             try{
                 run {
                     val entry=OfficialLaunch.resolve(c)
                     if(!entry.valid()){message="官方入口不可用";return@run}
-                    val before=root.verify()
-                    if(!before.verified){manual=true;message="官方已在运行或无法核验 · 不接管";return@run}
-                    val previous=root.foreground()
+                    val hz=try{android.system.Os.sysconf(android.system.OsConstants._SC_CLK_TCK)}catch(_:Exception){-1L}
+                    if(entry.uid !in 10000..99999||hz<=0){message="官方 UID 或系统时钟不可核验 · 不启动";return@run}
+                    val before=root.verifyTimed()
+                    if(!before.verified){manual=true;message="官方已在运行或无法核验 · 不接管 · "+before.diagnostic;return@run}
+                    val previous=root.foregroundTimed()
                     val lockedDark=locked()&&dark()
                     if(previous?.niu()==true){manual=true;message="官方已在前台 · 不接管";return@run}
                     if(previous==null&&!lockedDark){message="前台任务无法核验 · 不启动";return@run}
@@ -142,45 +149,80 @@ internal class NiuTimedInit(
                     launchMs=launchAt-launchStarted
                     if(!result.coldLaunched()){message="官方冷启动未确认 · 不停止 · "+result.diagnostic(false);return@run}
                     actualLaunch=true
-                    val identity=root.captureIdentity()
-                    if(identity==null){message="官方进程归属未确认 · 不停止";manual=true;return@run}
-                    val owned=root.foreground()?.takeIf{it.niu()}
+                    val deadline=launchAt+seconds*1000L
+                    // Restore first, even if the official process is not yet visible to ps.
+                    // Only the just-launched official physical task can be moved away from.
+                    val owned=root.foregroundTimed()?.takeIf{it.niu()}
                     var restored:RootOps.Result?=null
                     val restoreStarted=now()
-                    // No artificial delay. Only the exact original physical task and
-                    // component may be restored while our cold-launched NIU is in front.
                     if(previous!=null&&owned!=null&&NiuAutoSession.valid(g)){
-                        restored=root.restore(previous,owned,identity)
+                        restored=root.restoreTimed(previous,owned)
                         restoreMs=now()-restoreStarted
                     }
-                    val after=root.foreground()
+                    val after=root.foregroundTimed()
                     restoreState=when {
                         previous==null->"LOCKED_NO_TASK"
                         previous.exact(after)->"ORIGINAL_TASK"
                         after!=null&&!after.niu()->"OTHER_TASK"
                         restored==null->"NOT_ATTEMPTED"
-                        else->"UNCONFIRMED"
+                        else->"UNCONFIRMED_"+restored.code
                     }
                     val foreground=RootOps.TimedForeground(owned,restored,after)
                     if(foreground.fallback()!=null)restoreState="OWNED_FALLBACK"
                     if(!foreground.observe(after,locked()&&dark())){
                         message="前台恢复未确认或用户已接管 · 不自动停止";manual=true;return@run
                     }
-                    val deadline=launchAt+seconds*1000L
-                    while(now()<deadline){
+                    // Delay in process discovery is permitted, not an unlimited search.
+                    // Only a process born in this cold-launch window can be owned.
+                    // A first proof may complete after the desired stop time if root is slow,
+                    // but no new PID may be acquired outside the bounded proof window.
+                    val birthLimit=minOf(deadline+1000,launchAt+2500)
+                    val proofLimit=minOf(deadline+2000,launchAt+5000)
+                    do {
                         if(!NiuAutoSession.valid(g)){message="授权已撤销 · 不停止";return@run}
-                        val remain=deadline-now()
-                        if(remain>0)Thread.sleep(minOf(500L,remain))
-                        if(!foreground.observe(root.foreground(),locked()&&dark())){
+                        if(proofToken==null){
+                            if(proofAttempts>=5||now()>proofLimit){
+                                message="官方进程归属核验超时 · 不停止";manual=true;return@run
+                            }
+                            val proof=root.captureTimedIdentity(entry.uid)
+                            proofAttempts++
+                            proofState=proof.reason
+                            val token=proof.token
+                            if(token!=null){
+                                proofObserved=token
+                                if(!RootOps.bornDuring(token,launchStarted,minOf(now(),birthLimit),hz)){
+                                    proofState="BIRTH_OUTSIDE_WINDOW"
+                                    message="进程启动时间不属于本次冷启动 · 不停止";manual=true;return@run
+                                }
+                                proofToken=token
+                            }else if(!proof.retryable){
+                                message="官方进程归属未确认 · 不停止";manual=true;return@run
+                            }
+                        }
+                        if(!foreground.observe(root.foregroundTimed(),locked()&&dark())){
                             manual=true;message="官方前台变化或任务不明确 · 用户优先";return@run
                         }
-                    }
+                        if(proofToken!=null&&now()>=deadline)break
+                        val remain=if(proofToken==null)proofLimit-now() else deadline-now()
+                        if(remain>0)Thread.sleep(minOf(if(proofToken==null)200L else 500L,remain))
+                    }while(true)
+                    val identity=proofToken?:return@run
                     if(!NiuAutoSession.valid(g)||now()-started>seconds*1000L+40000){message="授权或执行窗口已结束 · 不停止";return@run}
                     actualMs=now()-launchAt
-                    val stopped=root.stopTimed(identity,locked()&&dark(),foreground.fallback())
+                    val stopped=root.stopTimed(identity,entry.uid,locked()&&dark(),foreground.fallback())
+                    stopDetail="exit="+stopped.code
                     if(!stopped.ok()){manual=true;message="停止保护触发 · 不重复执行 · "+stopped.diagnostic(false);return@run}
-                    verified=root.verify().verified
                     stoppedAt=now()
+                    // Force-stop is sent once. A slow Thanox/process teardown may need
+                    // bounded read-only verification, never another force-stop.
+                    for(i in 0..2){
+                        val state=root.verifyTimed()
+                        verified=state.verified
+                        stopDetail="exit=0 verify="+state.diagnostic
+                        if(verified||!NiuAutoSession.valid(g))break
+                        if(i<2)Thread.sleep(200)
+                    }
+                    if(verified)stoppedAt=now()
                     message=if(verified)"已核验定时停止 · 继续原链路监听" else "停止未核实 · 不重复停止"
                     if(!verified)manual=true
                 }
@@ -198,7 +240,8 @@ internal class NiuTimedInit(
                         postAt=stoppedAt;postSpeed=0;postOther=0;postUiAt=-1
                         NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(verified=true,postState="WAITING_SILENT")
                     }
-                    log(message+" · restore=$restoreState"+
+                    log(message+" · restore=$restoreState · proof=$proofState · proofAttempts=$proofAttempts"+
+                        (proofObserved?.let{" · pid="+it.substringBefore(':')+" startTicks="+it.substringAfter(':')}?:"")+" · stop=$stopDetail"+
                         (if(launchMs>=0)" · 启动 ${launchMs}ms" else "")+
                         (if(restoreMs>=0)" · 恢复命令 ${restoreMs}ms" else "")+
                         (if(actualMs>=0)" · 实际停止请求耗时 ${actualMs}ms / 目标 ${seconds}s" else ""))

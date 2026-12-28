@@ -8,7 +8,8 @@ import android.content.pm.PackageManager;
 /** Resolve only the normal system front-door activity; never guess an internal entry. */
 final class OfficialLaunch {
     final String component, category, detail;
-    private OfficialLaunch(String c,String cat,String d){component=c;category=cat;detail=d;}
+    final int uid;
+    private OfficialLaunch(String c,String cat,String d,int u){component=c;category=cat;detail=d;uid=u;}
     boolean valid(){return RootOps.validLauncher(component,category);}
     static OfficialLaunch resolve(Context context){
         try{
@@ -23,9 +24,9 @@ final class OfficialLaunch {
             if(!"com.niu.cloud".equals(info.packageName)||!info.exported||!info.enabled||info.applicationInfo==null||!info.applicationInfo.enabled||(info.permission!=null&&!info.permission.isEmpty()))return fail("入口非公开、已禁用或受组件权限保护");
             String component=name.flattenToString();
             if(!RootOps.validLauncher(component,category))return fail("组件名不符合白名单");
-            return new OfficialLaunch(component,category,"component="+component+" category="+category+" exported=true enabled=true");
+            return new OfficialLaunch(component,category,"component="+component+" category="+category+" exported=true enabled=true",info.applicationInfo.uid);
         }catch(PackageManager.NameNotFoundException e){return fail("正常入口不存在");}
          catch(RuntimeException e){return fail("解析失败 "+e.getClass().getSimpleName());}
     }
-    private static OfficialLaunch fail(String reason){return new OfficialLaunch(null,null,reason);}
+    private static OfficialLaunch fail(String reason){return new OfficialLaunch(null,null,reason,-1);}
 }

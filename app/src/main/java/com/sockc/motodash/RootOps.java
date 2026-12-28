@@ -121,6 +121,7 @@ final class RootOps {
             "END {if(n!=1 || seen!=1) exit 1}') || exit 61; ";
     }
     Task foreground(){return parseTask(run(foregroundScript()+"printf 'front=%s\\n' \"$front\"",5));}
+    Task foregroundTimed(){return parseTask(run(foregroundScript()+"printf 'front=%s\\n' \"$front\"",2));}
     static String timedLauncherCommand(String component,String category,Task previous){
         String base=launcherCommand(component,category);
         if(base==null||previous!=null&&(!previous.valid()||previous.niu()))return null;
@@ -130,22 +131,92 @@ final class RootOps {
     }
     Result startTimed(String component,String category,Task previous){
         String cmd=timedLauncherCommand(component,category,previous);
-        return cmd==null?new Result("none",-7,"","启动条件不可用"):run(cmd,20);
+        return cmd==null?new Result("none",-7,"","启动条件不可用"):run(
+            "x=$(dumpsys package "+PKG+" | grep -E '^ *User 0:' | grep -oE 'stopped=(true|false)' | head -n 1); "+
+            "[ \"$x\" = stopped=true ] || exit 65; "+
+            "p=$(ps -A -o NAME) || exit 42; printf '%s\\n' \"$p\" | awk '$1==\""+PKG+"\" || index($1,\""+PKG+":\")==1 {found=1} END{exit found}' || exit 65; "+
+            "p=$(pidof "+PKG+" 2>/dev/null) || p=''; [ -z \"$p\" ] || exit 65; "+cmd,20);
     }
     static String restoreCommand(Task before,Task owned,String identity){
-        if(before==null||!before.valid()||before.niu()||owned==null||!owned.valid()||!owned.niu()||!validIdentity(identity))return null;
-        // Exact old component must still exist in its original physical task. Never move a
-        // virtual-display task or relaunch a guessed launcher. Recheck ownership and foreground.
+        if(!validIdentity(identity))return null;
+        return restoreCommandInternal(before,owned,identity);
+    }
+    // The just-confirmed cold launcher and exact physical task establish UI ownership;
+    // process ownership is independently required for force-stop, not for returning UI.
+    static String restoreTimedCommand(Task before,Task owned){
+        return restoreCommandInternal(before,owned,null);
+    }
+    private static String restoreCommandInternal(Task before,Task owned,String identity){
+        if(before==null||!before.valid()||before.niu()||owned==null||!owned.valid()||!owned.niu())return null;
         return foregroundScript()+"case \"$front\" in "+PKG+"/*:"+owned.id+") ;; *) exit 64;; esac; "+
             "dumpsys activity activities | awk -v p='"+before.component+"' -v t='t"+before.id+"' '"+
             "/^[[:space:]]*Display #[0-9]+/ {d=$2} d==\"#0\" && /ActivityRecord/ {for(i=1;i<NF;i++) if($i==\"u0\"){x=$(i+1); y=$(i+2);sub(/}.*/, \"\",y);if(x==p&&y==t)found=1}} END{exit !found}' || exit 62; "+
-            identityCommand()+"[ \"$identity\" = '"+identity+"' ] || exit 57; "+
+            (identity==null?"":identityCommand()+"[ \"$identity\" = '"+identity+"' ] || exit 57; ")+
             foregroundScript()+"case \"$front\" in "+PKG+"/*:"+owned.id+") ;; *) exit 64;; esac; "+
             "am start -W --user 0 --display 0 --activity-reorder-to-front --activity-no-animation -n '"+before.component+"'";
     }
     Result restore(Task before,Task owned,String identity){
         String cmd=restoreCommand(before,owned,identity);
         return cmd==null?new Result("none",-8,"","task unavailable"):run(cmd,5);
+    }
+    Result restoreTimed(Task before,Task owned){
+        String cmd=restoreTimedCommand(before,owned);
+        return cmd==null?new Result("none",-8,"","task unavailable"):run(cmd,3);
+    }
+    // PID discovery can differ across OEM toybox implementations. Prefer pidof, then
+    // exact ps ARGS/NAME. Never accept a candidate without exact proc cmdline and UID.
+    static String timedIdentityCommand(int uid){
+        if(uid<10000||uid>=100000)return null;
+        return "p=$(pidof "+PKG+" 2>/dev/null) || p=''; source=pidof; "+
+            "if [ -z \"$p\" ]; then source=ps_args; p=$(ps -A -o PID,ARGS 2>/dev/null | awk '$2==\""+PKG+"\" {print $1}'); fi; "+
+            "if [ -z \"$p\" ]; then source=ps_name; p=$(ps -A -o PID,NAME 2>/dev/null | awk '$2==\""+PKG+"\" {print $1}'); fi; "+
+            "set -- $p; [ $# -gt 0 ] || exit 72; [ $# -eq 1 ] || exit 73; pid=$1; "+
+            "case \"$pid\" in ''|*[!0-9]*) exit 74;; esac; "+
+            "name=$(cat /proc/$pid/cmdline | tr '\\000' '\\n' | head -n 1); "+
+            "[ -n \"$name\" ] || exit 75; [ \"$name\" = '"+PKG+"' ] || exit 76; "+
+            "u=$(cat /proc/$pid/status | awk '$1==\"Uid:\" {print $2 \":\" $3; exit}'); "+
+            "[ -n \"$u\" ] || exit 75; [ \"$u\" = '"+uid+":"+uid+"' ] || exit 77; "+
+            "st=$(cat /proc/$pid/stat) || exit 75; case \"$st\" in \"$pid (\"*) ;; *) exit 78;; esac; "+
+            "rest=${st##*) }; set -- $rest; [ $# -ge 20 ] || exit 78; shift 19; ticks=$1; "+
+            "case \"$ticks\" in ''|*[!0-9]*) exit 78;; esac; identity=$pid:$ticks; ";
+    }
+    static final class IdentityCheck {
+        final String token,reason;
+        final boolean retryable;
+        IdentityCheck(String t,String r,boolean retry){token=t;reason=r;retryable=retry;}
+    }
+    static IdentityCheck parseTimedIdentity(Result r){
+        String t=parseIdentity(r);
+        if(t!=null){
+            Matcher source=Pattern.compile("(?m)^source=(pidof|ps_args|ps_name)$").matcher(r.output);
+            return new IdentityCheck(t,source.find()?source.group(1):"proc",false);
+        }
+        String reason;
+        switch(r.code){
+            case 72: reason="NO_PID";break;
+            case 73: reason="MULTIPLE_PID";break;
+            case 74: reason="BAD_PID";break;
+            case 75: reason="PROC_NOT_READY";break;
+            case 76: reason="CMDLINE_MISMATCH";break;
+            case 77: reason="UID_MISMATCH";break;
+            case 78: reason="STAT_INVALID";break;
+            default: reason="ROOT_OR_PARSE_"+r.code;
+        }
+        return new IdentityCheck(null,reason,r.code==72||r.code==75||r.code==78||r.code==-3);
+    }
+    IdentityCheck captureTimedIdentity(int uid){
+        String cmd=timedIdentityCommand(uid);
+        if(cmd==null)return new IdentityCheck(null,"INVALID_UID",false);
+        return parseTimedIdentity(run(cmd+"printf 'identity=%s\\nsource=%s\\n' \"$identity\" \"$source\"",2));
+    }
+    // Android elapsedRealtime and proc starttime are boot-relative; sysconf provides
+    // USER_HZ rather than assuming a kernel tick frequency. Allow two quantization ticks.
+    static boolean bornDuring(String identity,long startMs,long endMs,long hz){
+        if(!validIdentity(identity)||hz<=0||hz>100000||startMs<0||endMs<startMs||endMs>Long.MAX_VALUE/hz)return false;
+        try{
+            long ticks=Long.parseLong(identity.substring(identity.indexOf(':')+1));
+            return ticks>=Math.max(0,startMs*hz/1000-2)&&ticks<=endMs*hz/1000+2;
+        }catch(NumberFormatException e){return false;}
     }
     /** A foreground fallback is one-way: once NIU leaves the front or becomes ambiguous,
      * it cannot be reacquired by this automatic attempt. */
@@ -181,6 +252,20 @@ final class RootOps {
         String cmd=stopTimedCommand(identity,locked,fallback);
         return cmd==null?new Result("none",-8,"","ownership unavailable"):run(cmd,10);
     }
+    // New timed stop uses the same strict PID/cmdline/UID/starttime proof as capture,
+    // with an independent, last-moment foreground guard.
+    static String stopTimedCommand(String identity,int uid,boolean locked,Task fallback){
+        String proof=timedIdentityCommand(uid);
+        if(proof==null||!validIdentity(identity)||fallback!=null&&(!fallback.valid()||!fallback.niu()))return null;
+        String frontGuard="("+foregroundScript()+"case \"$front\" in "+
+            (fallback==null?"":"'"+fallback.token()+"') exit 0;; ")+PKG+"/*) exit 63;; *) exit 0;; esac)";
+        return proof+"[ \"$identity\" = '"+identity+"' ] || exit 57; "+
+            frontGuard+(locked?" || "+darkPowerScript():"")+" || exit 63; am force-stop --user 0 "+PKG;
+    }
+    Result stopTimed(String identity,int uid,boolean locked,Task fallback){
+        String cmd=stopTimedCommand(identity,uid,locked,fallback);
+        return cmd==null?new Result("none",-8,"","ownership unavailable"):run(cmd,5);
+    }
     static final class State {
         final boolean verified;final String diagnostic;
         State(boolean v,String d){verified=v;diagnostic=d;}
@@ -193,13 +278,18 @@ final class RootOps {
         if(stopped.find()||processes.find())return new State(false,"核验结果有歧义");
         return new State(flag&&count.equals("0"),"stopped="+flag+" processes="+count+" "+r.diagnostic(false));
     }
-    State verify(){
+    private static String verifyCommand(){
         // Output only the stopped flag and exact official package process count, not the package dump.
         String cmd="x=$(dumpsys package "+PKG+" | grep -E '^ *User 0:' | grep -oE 'stopped=(true|false)' | head -n 1); "+
             "[ -n \"$x\" ] || exit 41; echo \"$x\"; "+
             "p=$(ps -A -o NAME) || exit 42; printf '%s\\n' \"$p\" | awk '$1 == \""+PKG+"\" || index($1,\""+PKG+":\")==1 {n++} END {print \"processes=\" (n+0)}'";
-        return parseState(run(cmd,10));
+        return cmd;
     }
+    State verify(){return parseState(run(verifyCommand(),10));}
+    State verifyTimed(){
+        return parseState(run(verifyCommand()+"; p=$(pidof "+PKG+" 2>/dev/null) || p=''; [ \"$p\" = '' ] || exit 43",3));
+    }
+
 }
 
 

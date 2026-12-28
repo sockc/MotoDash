@@ -42,8 +42,11 @@ public class NiuTask031ShellTest {
                 "if [ \"${OLD:-YES}\" = YES ]; then echo ' Hist #0: ActivityRecord{efg u0 com.termux/.app.TermuxActivity t21409}'; fi\n"+
                 "echo 'Display #103 (activities from top to bottom):'\n"+
                 "echo '  topResumedActivity=ActivityRecord{xyz u0 com.google.android.projection.gearhead/.CarVirtualDeviceActivity t21405}'");
-            script(dir,"ps","printf 'PID NAME\\n123 com.niu.cloud\\n'");
-            script(dir,"cat","printf '123 (com.niu.cloud) S'; i=0; while [ \"$i\" -lt 18 ]; do printf ' 0'; i=$((i+1)); done; printf ' %s 0\\n' \"${TICKS:-456}\"");
+            script(dir,"pidof","case \"${PIDOF:-YES}\" in NO) exit 1;; MULTI) echo '123 124';; *) echo 123;; esac");
+            script(dir,"ps","case \"${PS_KIND:-ALL}:$*\" in NONE:*) exit 0;; NAME:*ARGS*) exit 1;; esac; printf 'PID NAME\\n123 com.niu.cloud\\n'");
+            script(dir,"cat","case \"$1\" in */cmdline) [ \"${PROC_NAME:-com.niu.cloud}\" = MISSING ] && exit 1; printf '%s\\000' \"${PROC_NAME:-com.niu.cloud}\";; "+
+                "*/status) printf 'Uid:\\t%s\\t%s\\t%s\\t%s\\n' \"${PROC_UID:-10123}\" \"${PROC_UID:-10123}\" \"${PROC_UID:-10123}\" \"${PROC_UID:-10123}\";; "+
+                "*) printf '123 (com.niu.cloud) S'; i=0; while [ \"$i\" -lt 18 ]; do printf ' 0'; i=$((i+1)); done; printf ' %s 0\\n' \"${TICKS:-456}\";; esac");
             script(dir,"am","printf '%s\\n' \"$*\" >> \"$MOCK_LOG\"; printf 'Status: ok\\nLaunchState: HOT\\n'");
             String restore=RootOps.restoreCommand(ORIGINAL,NIU,ID);
             String restoreAm="start -W --user 0 --display 0 --activity-reorder-to-front --activity-no-animation -n com.termux/.app.TermuxActivity";
@@ -68,9 +71,49 @@ public class NiuTask031ShellTest {
             assertEquals(64,run(dir,start,Map.of("FRONT","OTHER"),""));
             assertEquals(0,run(dir,start,Map.of("FRONT","TERMUX"),
                 "start -W --display 0 --activity-no-animation --user 0 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10000000 -n com.niu.cloud/com.niu.cloud.launch.WelComeActivity"));
+            // V0.32: restoration must not depend on process visibility or start ticks.
+            String restore32=RootOps.restoreTimedCommand(ORIGINAL,NIU);
+            assertEquals(0,run(dir,restore32,Map.of("TICKS","999","PIDOF","NO","PS_KIND","NONE"),restoreAm));
+            assertEquals(64,run(dir,restore32,Map.of("FRONT","OTHER"),""));
+            assertEquals(62,run(dir,restore32,Map.of("OLD","NO"),""));
+            String identity=RootOps.timedIdentityCommand(10123);
+            String capture=identity+"[ \"$identity\" = '123:456' ] || exit 99; ";
+            assertEquals(0,run(dir,capture+"[ \"$source\" = pidof ]",Map.of(),""));
+            assertEquals(0,run(dir,capture+"[ \"$source\" = ps_args ]",Map.of("PIDOF","NO"),""));
+            assertEquals(0,run(dir,capture+"[ \"$source\" = ps_name ]",Map.of("PIDOF","NO","PS_KIND","NAME"),""));
+            assertEquals(72,run(dir,capture,Map.of("PIDOF","NO","PS_KIND","NONE"),""));
+            assertEquals(73,run(dir,capture,Map.of("PIDOF","MULTI"),""));
+            assertEquals(75,run(dir,capture,Map.of("PROC_NAME","MISSING"),""));
+            assertEquals(76,run(dir,capture,Map.of("PROC_NAME","com.niu.cloud:push"),""));
+            assertEquals(77,run(dir,capture,Map.of("PROC_UID","10124"),""));
+            assertEquals(78,run(dir,capture,Map.of("TICKS","not_numeric"),""));
+            String stop32=RootOps.stopTimedCommand(ID,10123,false,null);
+            assertEquals(0,run(dir,stop32,Map.of("FRONT","TERMUX"),stopAm));
+            assertEquals(0,run(dir,stop32,Map.of("FRONT","TERMUX","PIDOF","NO","PS_KIND","NAME"),stopAm));
+            assertEquals(57,run(dir,stop32,Map.of("FRONT","TERMUX","TICKS","999"),""));
+            assertEquals(77,run(dir,stop32,Map.of("FRONT","TERMUX","PROC_UID","10124"),""));
+            assertEquals(63,run(dir,stop32,Map.of(),""));
+            assertEquals(0,run(dir,RootOps.stopTimedCommand(ID,10123,true,null),Map.of("FRONT","NONE","WAKE","Asleep"),stopAm));
+            assertEquals(63,run(dir,RootOps.stopTimedCommand(ID,10123,false,NIU),Map.of("FRONT","NEW_NIU"),""));
         }finally{
             try(var files=Files.list(dir)){for(Path p:files.collect(java.util.stream.Collectors.toList()))Files.deleteIfExists(p);}
             Files.deleteIfExists(dir);
         }
     }
+    @Test public void proofWindowAndDiagnostics(){
+        assertTrue(RootOps.bornDuring("123:456",4550,4600,100));
+        assertFalse(RootOps.bornDuring("123:456",5000,6000,100));
+        assertFalse(RootOps.bornDuring("123:456",4000,4500,100));
+        assertFalse(RootOps.bornDuring("123:456",4500,4600,-1));
+        assertFalse(RootOps.bornDuring("123:99999999999999999999",4500,4600,100));
+        RootOps.IdentityCheck missing=RootOps.parseTimedIdentity(new RootOps.Result("su",72,"",""));
+        assertTrue(missing.retryable);assertEquals("NO_PID",missing.reason);
+        RootOps.IdentityCheck wrong=RootOps.parseTimedIdentity(new RootOps.Result("su",77,"",""));
+        assertFalse(wrong.retryable);assertEquals("UID_MISMATCH",wrong.reason);
+        RootOps.IdentityCheck ok=RootOps.parseTimedIdentity(new RootOps.Result("su",0,"identity=123:456\nsource=pidof\n",""));
+        assertEquals("123:456",ok.token);assertEquals("pidof",ok.reason);
+        assertNull(RootOps.timedIdentityCommand(1012345));
+        assertNull(RootOps.stopTimedCommand("123:456",0,false,null));
+    }
+
 }
