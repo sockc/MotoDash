@@ -15,27 +15,56 @@ public final class ProbeActivity extends Activity {
     private final Handler h=new Handler(Looper.getMainLooper());
     private final ArrayList<BluetoothDevice> devices=new ArrayList<>();
     private Spinner picker;
-    private Button start, stop, launch, refresh;
+    private Button start, stop, launch, refresh, rootCheck, verify;
+    private TextView rootState;
+    private boolean checking;
     private TextView speed, log;
     private CheckBox auto;
-    private final Runnable render=new Runnable(){@Override public void run(){draw();h.postDelayed(this,500);}};
+    private final Runnable render=new Runnable(){@Override public void run(){draw();h.postDelayed(this,1000);}};
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(16,24,16,12);
-        TextView title=new TextView(this);title.setText("MotoDash Smart BLE V0.1");title.setTextSize(23);root.addView(title);
+        TextView title=new TextView(this);title.setText("MotoDash Smart BLE V0.2");title.setTextSize(23);root.addView(title);
         TextView info=new TextView(this);info.setText("独立测试 · 标准BLE · 无GPS\n锁屏保持监听；只在链路断开时有限重连。停车初始化官方，不自动弹出界面。");root.addView(info);
+        SmartService.restore(this);
         picker=new Spinner(this);root.addView(picker);
-        refresh=button(root,"刷新已配对设备",v->load());
-        start=button(root,"开始持续监听",v->begin());
+        LinearLayout row1=new LinearLayout(this);root.addView(row1);
+        refresh=small(row1,"刷新设备",v->load());start=small(row1,"开始监听",v->begin());
         speed=new TextView(this);speed.setTextSize(26);root.addView(speed);
+        rootState=new TextView(this);root.addView(rootState);
+        LinearLayout row2=new LinearLayout(this);root.addView(row2);
+        rootCheck=small(row2,"检测/授权 Root",v->checkRoot());verify=small(row2,"核验官方已停止",v->send(SmartService.VERIFY));
         auto=new CheckBox(this);auto.setText("本次启动官方后，收到有效帧时自动Root停止（默认关闭）");root.addView(auto);
         launch=button(root,"停车：启动官方 App 初始化",v->launchOfficial());
-        button(root,"取消自动停止授权",v->{if(SmartService.active)send(SmartService.CANCEL);auto.setChecked(false);});
-        stop=button(root,"停止监听并休眠",v->send(SmartService.STOP));
-        button(root,"复制脱敏报告",v->{getSystemService(android.content.ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Smart BLE",SmartService.snapshot()));});
+        LinearLayout row3=new LinearLayout(this);root.addView(row3);
+        small(row3,"取消自动停止",v->{if(SmartService.active)send(SmartService.CANCEL);auto.setChecked(false);});
+        stop=small(row3,"停止监听",v->send(SmartService.STOP));
+        LinearLayout row4=new LinearLayout(this);root.addView(row4);
+        small(row4,"复制报告",v->{getSystemService(android.content.ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Smart BLE",SmartService.snapshot()));});
+        small(row4,"官方入口检查",v->inspectOfficial());
         ScrollView sc=new ScrollView(this);log=new TextView(this);log.setTextIsSelectable(true);sc.addView(log);root.addView(sc,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);load();draw();
     }
     private Button button(LinearLayout root,String text,View.OnClickListener action){Button b=new Button(this);b.setText(text);b.setOnClickListener(action);root.addView(b);return b;}
+    private Button small(LinearLayout row,String text,View.OnClickListener action){Button b=new Button(this);b.setText(text);b.setOnClickListener(action);row.addView(b,new LinearLayout.LayoutParams(0,-2,1));return b;}
+    private void checkRoot(){
+        if(checking||SmartService.rootBusy)return;
+        if(!SmartService.ownerUser()){SmartService.rootInfo="仅支持手机主用户";draw();return;}
+        checking=true;SmartService.rootGranted=false;SmartService.rootInfo="检测中，请在停车时授权";draw();
+        new Thread(()->{
+            RootOps.Result r=new RootOps(getCacheDir()).check();
+            h.post(()->{checking=false;SmartService.rootGranted=r.root();SmartService.rootInfo=(r.root()?"已授权 ":"未授权 ")+r.diagnostic(true);draw();});
+        },"root-check").start();
+    }
+    private void inspectOfficial(){
+        StringBuilder b=new StringBuilder("仅检查系统公开入口，不启动任何服务。\n");
+        try{
+            android.content.pm.PackageInfo info=getPackageManager().getPackageInfo(SmartService.NIU,PackageManager.GET_SERVICES);
+            b.append("正常启动入口：").append(getPackageManager().getLaunchIntentForPackage(SmartService.NIU)!=null?"存在":"无").append('\n');
+            int count=0;if(info.services!=null)for(android.content.pm.ServiceInfo s:info.services)if(s.enabled&&s.exported){count++;b.append(s.name).append(s.permission==null?" · 未声明组件权限":" · 需权限").append('\n');}
+            b.append("公开服务数：").append(count).append("。公开不代表可安全初始化；不尝试未知入口。");
+        }catch(PackageManager.NameNotFoundException e){b.append("未安装官方 App");}
+        new AlertDialog.Builder(this).setTitle("官方入口检查").setMessage(b.toString()).setPositiveButton("关闭",null).setNeutralButton("复制",(d,w)->getSystemService(android.content.ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("官方入口",b.toString()))).show();
+    }
     private boolean allowed(){return Build.VERSION.SDK_INT<31||checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)==PackageManager.PERMISSION_GRANTED;}
     private void load(){
         if(SmartService.active)return;
@@ -54,10 +83,10 @@ public final class ProbeActivity extends Activity {
     }
     private void send(String action){if(SmartService.active)startService(new Intent(this,SmartService.class).setAction(action));}
     private void launchOfficial(){
-        if(!SmartService.active||!SmartService.ready)return;
+        if(!SmartService.active||!SmartService.ready||SmartService.rootBusy||checking)return;
         Intent launchIntent=getPackageManager().getLaunchIntentForPackage(SmartService.NIU);
         if(launchIntent==null){Toast.makeText(this,"未安装官方 App 或入口不可用",Toast.LENGTH_LONG).show();return;}
-        boolean opt=auto.isChecked();
+        boolean opt=auto.isChecked()&&SmartService.rootGranted;
         if(opt&&SmartPolicy.fresh(SystemClock.elapsedRealtime(),SmartService.lastSpeed)){Toast.makeText(this,"当前已有速度数据，无需重新初始化",Toast.LENGTH_LONG).show();return;}
         new AlertDialog.Builder(this).setTitle("仅停车时执行").setMessage(opt?"将打开正常官方界面；若90秒内收到至少3帧有效速度，将通过Root强行停止官方 App。官方原有后台任务也会停止。":"将打开官方 App 正常连接车辆。完成后可返回本工具，手动停止官方。")
             .setNegativeButton("取消",null).setPositiveButton("确认", (d,w)->{
@@ -69,7 +98,10 @@ public final class ProbeActivity extends Activity {
     }
     private void draw(){
         boolean running=SmartService.active;
-        start.setEnabled(!running&&!devices.isEmpty());refresh.setEnabled(!running);picker.setEnabled(!running);stop.setEnabled(running);launch.setEnabled(running&&SmartService.ready);
+        start.setEnabled(!running&&!devices.isEmpty());refresh.setEnabled(!running);picker.setEnabled(!running);stop.setEnabled(running);launch.setEnabled(running&&SmartService.ready&&!SmartService.rootBusy&&!checking);
+        rootCheck.setEnabled(!checking&&!SmartService.rootBusy);verify.setEnabled(running&&SmartService.rootGranted&&!SmartService.rootBusy&&!checking);
+        auto.setEnabled(SmartService.rootGranted&&!checking&&!SmartService.rootBusy);
+        rootState.setText("Root: "+SmartService.rootInfo);
         boolean fresh=SmartPolicy.fresh(SystemClock.elapsedRealtime(),SmartService.lastSpeed);
         speed.setText(fresh?"原车候选 "+SmartService.latest+" km/h"+(SmartService.latest>25?" · 高速未验证":""):"原车速度 —（等待新帧）");
         String report=SmartService.snapshot();if(!report.contentEquals(log.getText()))log.setText(report);
@@ -77,3 +109,4 @@ public final class ProbeActivity extends Activity {
     @Override protected void onResume(){super.onResume();h.removeCallbacks(render);h.post(render);}
     @Override protected void onPause(){h.removeCallbacks(render);super.onPause();}
 }
+
