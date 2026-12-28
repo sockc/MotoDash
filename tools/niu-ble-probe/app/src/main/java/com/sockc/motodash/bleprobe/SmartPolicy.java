@@ -8,6 +8,15 @@ final class SmartPolicy {
     private int retries, slowRetries, automaticLaunches;
     static final long SESSION_MS=4*60*60*1000L;
     static final int MAX_AUTO_LAUNCHES=3;
+    static final int MAX_REVIEWS=8, MAX_WAKE_WINDOWS=3;
+    static final long COLD_WAKE_MS=95000;
+    static boolean lockEligible(boolean interactive,boolean deviceLocked,boolean keyguardLocked){
+        return !interactive&&(deviceLocked||keyguardLocked);
+    }
+    static long reviewDelay(int checks){
+        if(checks>=MAX_REVIEWS)return -1;
+        return checks<=1?5000:10000;
+    }
     private static final long[] SLOW_MS={120000,300000,600000};
     long nextSlowRetry(){return slowRetries<SLOW_MS.length?SLOW_MS[slowRetries++]:-1;}
     int automaticLaunches(){return automaticLaunches;}
