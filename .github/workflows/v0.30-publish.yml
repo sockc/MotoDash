@@ -1,0 +1,49 @@
+name: MotoDash V0.30 verified promotion
+on:
+  push:
+    branches: [release/v0.30]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    env:
+      VERIFIED_RUN: '52312857879'
+      VERIFIED_SHA: 'bc258c215cfeec7260ce9e6f78114f811da0627e'
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Require exact successful candidate
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN" --jq .head_sha)" = "$VERIFIED_SHA"
+          gh run watch "$VERIFIED_RUN" --repo "$GH_REPO" --interval 10 --exit-status
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN" --jq .conclusion)" = success
+          gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN/jobs" --jq '.jobs[] | [.name,.conclusion] | @tsv'
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN/jobs" --jq '.jobs[] | select(.name=="build") | .conclusion')" = success
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN/jobs" --jq '.jobs[] | select(.name=="navigation") | .conclusion')" = success
+      - uses: actions/download-artifact@v4
+        with:
+          name: MotoDash-v0.30-fixed-signed
+          run-id: 52312857879
+          github-token: ${{ github.token }}
+          path: dist/
+      - uses: actions/download-artifact@v4
+        with:
+          name: v0.30-real-render
+          run-id: 52312857879
+          github-token: ${{ github.token }}
+          path: theme-render/
+      - name: Verify fixed signature and publish verified APK
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum --check SHA256SUMS)
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33' dist/signature.txt
+          if gh release view v0.30 --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "Release already exists; will not overwrite."
+            exit 0
+          fi
+          test "$(find theme-render -name '*.png' | wc -l)" -eq 44
+          (cd theme-render && zip -q ../MotoDash-v0.30-render-previews.zip *.png)
+          gh release create v0.30 dist/MotoDash-v0.30.apk dist/SHA256SUMS dist/signature.txt MotoDash-v0.30-render-previews.zip theme-render/detail-RANGE-night.png theme-render/detail-TRIP-night.png theme-render/detail-BATTERY-night.png --repo "$GH_REPO" --target "$VERIFIED_SHA" --latest --title "MotoDash V0.30" --notes "V0.30 Build68（基于 V0.29）：车机六主题共享可编辑动态速度与功率配色，默认车速80 km/h、功率10 kW，支持渐变/分段、阈值及HEX、回充颜色；保留已存量程和字段配置。分屏顶部三项可配置数据，预估速度灰白≈、缺失显示—且不改变在线仪表布局；GT布局及壁纸优化，现有预览支持无数据与预估场景。紧凑设置，配置备份兼容。保持固定签名、Smart BLE、BMS、骑行统计、历史数据库不变。实车和Spotify分屏回归仍需现场确认。"
