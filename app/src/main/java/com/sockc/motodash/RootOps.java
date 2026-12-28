@@ -14,6 +14,7 @@ final class RootOps {
         Result(String p,int c,String o,String e){path=p;code=c;output=o;error=e;}
         boolean ok(){return code==0;}
         boolean launched(){return ok()&&Pattern.compile("(?m)^Status: ok\\s*$").matcher(output).find()&&!output.contains("Error:")&&!output.contains("Exception");}
+        boolean coldLaunched(){return launched()&&Pattern.compile("(?m)^LaunchState: COLD\\s*$").matcher(output).find();}
         boolean root(){return ok()&&output.trim().equals("0");}
         String launchDiagnostic(){
             return "su="+path+" exit="+code+(error.isEmpty()?"":" error="+clean(error))+(output.isEmpty()?"":" output="+clean(output,900));
@@ -66,7 +67,35 @@ final class RootOps {
         String command=launcherCommand(component,category);
         return command==null?new Result("none",-7,"","无合规公开启动入口"):run(command,20);
     }
-    Result stop(){return run("am force-stop --user 0 "+PKG,10);}
+    // Identity of the exact main process created by this cold launch. No raw proc data exported.
+    // Re-check inside the same shell immediately before force-stop. Unavailable or changed => no stop.
+    private static String identityCommand(){
+        return "p=$(ps -A -o PID,NAME) || exit 51; "+
+            "pid=$(printf '%s\\n' \"$p\" | awk '$2 == \""+PKG+"\" {n++; p=$1} END {if(n==1) print p; else exit 1}') || exit 52; "+
+            "case \"$pid\" in ''|*[!0-9]*) exit 53;; esac; "+
+            "st=$(cat /proc/$pid/stat) || exit 54; "+
+            "rest=${st##*) }; set -- $rest; [ $# -ge 20 ] || exit 55; shift 19; ticks=$1; "+
+            "case \"$ticks\" in ''|*[!0-9]*) exit 56;; esac; "+
+            "identity=$pid:$ticks; ";
+    }
+    static String parseIdentity(Result r){
+        if(!r.ok())return null;
+        Matcher m=Pattern.compile("(?m)^identity=([0-9]{1,10}:[0-9]{1,20})$").matcher(r.output);
+        if(!m.find())return null;
+        String token=m.group(1);
+        return m.find()?null:token;
+    }
+    String captureIdentity(){return parseIdentity(run(identityCommand()+"printf 'identity=%s\\n' \"$identity\"",10));}
+    static String stopOwnedCommand(String identity){
+        if(identity==null||!identity.matches("[0-9]{1,10}:[0-9]{1,20}"))return null;
+        return identityCommand()+"[ \"$identity\" = '"+identity+"' ] || exit 57; "+
+            "power=$(dumpsys power) || exit 58; printf '%s\\n' \"$power\" | grep -Eq '^[[:space:]]*mWakefulness=(Asleep|Dozing)[[:space:]]*$' || exit 59; "+
+            "am force-stop --user 0 "+PKG;
+    }
+    Result stopOwned(String identity){
+        String cmd=stopOwnedCommand(identity);
+        return cmd==null?new Result("none",-8,"","启动归属无法确认"):run(cmd,10);
+    }
     static final class State {
         final boolean verified;final String diagnostic;
         State(boolean v,String d){verified=v;diagnostic=d;}
@@ -76,6 +105,7 @@ final class RootOps {
         Matcher processes=Pattern.compile("(?m)^processes=([0-9]+)$").matcher(r.output);
         if(!r.ok()||!stopped.find()||!processes.find())return new State(false,"核验不可用 "+r.diagnostic(false));
         boolean flag=stopped.group(1).equals("true");String count=processes.group(1);
+        if(stopped.find()||processes.find())return new State(false,"核验结果有歧义");
         return new State(flag&&count.equals("0"),"stopped="+flag+" processes="+count+" "+r.diagnostic(false));
     }
     State verify(){
@@ -86,4 +116,5 @@ final class RootOps {
         return parseState(run(cmd,10));
     }
 }
+
 

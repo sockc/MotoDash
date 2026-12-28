@@ -26,7 +26,7 @@ internal object NiuAutoSession {
     data class Ui(val authorized:Boolean=false,val mode:String="STABLE",val status:String="未授权 · 被动监听",val longEnabled:Boolean=false,val manualPause:Boolean=false,
         val launches:Int=0,val verified:Boolean=false,val postSpeed:Long=0,val postOther:Long=0,
         val reason:String="—",val postState:String="NOT_VERIFIED") {
-        fun report()="Smart BLE V0.27 · mode=$mode authorized=$authorized longEnabled=$longEnabled manualPause=$manualPause launches=$launches stopReason=$reason stopVerified=$verified postStopState=$postState validSinceVerifiedStop=$postSpeed qualifiedOtherSinceStop=$postOther · $status"
+        fun report()="Smart BLE V0.28 · mode=$mode authorized=$authorized longEnabled=$longEnabled manualPause=$manualPause launches=$launches stopReason=$reason stopVerified=$verified postStopState=$postState validSinceVerifiedStop=$postSpeed qualifiedOtherSinceStop=$postOther · $status"
     }
     val ui=MutableStateFlow(Ui())
     fun valid(g:Grant?,now:Long=SystemClock.elapsedRealtime())=
@@ -104,6 +104,10 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
     private var reviews=0
     private var armedAt=-1L
     private var armGrant:NiuAutoSession.Grant?=null
+    // Memory-only ownership of a specific confirmed cold start, never restored on restart.
+    private var launchIdentity:String?=null
+    private var cleanupWaiting=false
+    private var cleanupWake:PowerManager.WakeLock?=null
     private var verifiedLink:BluetoothGatt?=null
     private var verifiedAt=-1L
     private var postSpeed=0L
@@ -113,6 +117,10 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
     private val resultHandler=Handler(Looper.getMainLooper())
     private val review=Runnable{tryInit()}
     private val expiry=Runnable{expire()}
+    private val postReview=Runnable{
+        if(verifiedLink!=null&&postSpeed<3&&postOther<3)
+            NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(postSpeed=postSpeed,postOther=postOther,postState="WAITING_FOR_RIDE")
+    }
     private fun log(s:String){event("Smart BLE · "+s);NiuAutoSession.update(s)}
     @SuppressLint("MissingPermission")
     private fun eligible(g:NiuAutoSession.Grant?,l:BluetoothGatt?,e:Long):Boolean=
@@ -120,6 +128,17 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
             (!g!!.persistent||NiuAutoSettings.matches(c,address,bonded))&&
             c.getSharedPreferences("motodash",Context.MODE_PRIVATE).getString(VehicleProbeService.SAVED_ADDRESS,null)==address
     private fun releaseWake(){wake?.let{runCatching{if(it.isHeld)it.release()}};wake=null}
+    private fun releaseCleanupWake(){cleanupWake?.let{runCatching{if(it.isHeld)it.release()}};cleanupWake=null}
+    private fun keepCleanupAwake(g:NiuAutoSession.Grant){
+        if(!g.policy.experimental())return
+        releaseCleanupWake()
+        try{
+            val p=c.getSystemService(PowerManager::class.java)?:return
+            cleanupWake=p.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"MotoDash:VehicleCleanup").apply{
+                setReferenceCounted(false);acquire(g.policy.stopWindowMs()+15000)
+            }
+        }catch(_:RuntimeException){cleanupWake=null}
+    }
     private fun coldWake(){
         val g=NiuAutoSession.grant?:return
         if(!NiuAutoSession.valid(g)||g.wakeWindows>=SmartPolicy.MAX_WAKE_WINDOWS||wake!=null||NiuAutoSettings.launchRemaining(c)>SmartPolicy.LAUNCH_COOLDOWN_MS||!NiuAutoSettings.reserveWake(c))return
@@ -132,14 +151,33 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
         }catch(_:RuntimeException){wake=null}
     }
     private fun clearArm(){
-        armGrant?.policy?.cancel();armGrant=null;armedAt=-1
-        h.removeCallbacks(expiry);NiuAutoSession.holdUntil(0);releaseWake()
+        armGrant?.policy?.cancel();armGrant=null;armedAt=-1;launchIdentity=null;cleanupWaiting=false
+        h.removeCallbacks(expiry);NiuAutoSession.holdUntil(0);releaseWake();releaseCleanupWake()
     }
     private fun expire(){
         val g=armGrant?:return
-        if(!NiuAutoSession.valid(g)||now()-armedAt>=SmartPolicy.INIT_WAIT_MS){
-            clearArm();log("初始化超时/授权到期 · 不自动停止官方")
-        }else h.postDelayed(expiry,SmartPolicy.INIT_WAIT_MS-(now()-armedAt))
+        val l=link
+        val elapsed=now()-armedAt
+        if(!eligible(g,l,epoch)||l==null||launchIdentity==null||elapsed<0){
+            clearArm();log("初始化授权/连接归属已变化 · 不自动停止官方");return
+        }
+        if(elapsed<SmartPolicy.INIT_WAIT_MS){
+            h.removeCallbacks(expiry);h.postDelayed(expiry,SmartPolicy.INIT_WAIT_MS-elapsed);return
+        }
+        if(!g.policy.cleanupDue(elapsed)){
+            clearArm();log("初始化超时 · 未确认成功，不自动停止官方");return
+        }
+        // Timeout cleanup is not an initialization success signal. The temporary experiment
+        // authorizes one stop only for our verified cold start, while still locked.
+        when(screen().action()){
+            SmartPolicy.ScreenStop.CANCEL->{clearArm();log("已解锁 · 放弃超时清理")}
+            SmartPolicy.ScreenStop.PAUSE->{
+                h.removeCallbacks(expiry)
+                h.postDelayed(expiry,minOf(2000L,g.policy.stopWindowMs()-elapsed))
+                if(!cleanupWaiting){cleanupWaiting=true;log("初始化5分钟未确认 · 锁屏亮起，限时等待安全清理")}
+            }
+            SmartPolicy.ScreenStop.ALLOW->stopOfficial(g,l,SmartPolicy.StopReason.TIMEOUT_CLEANUP)
+        }
     }
     /** Called only by the explicit confirmation in the visible UI. */
     fun authorize(target:String?,isBonded:Boolean,smart:Boolean){
@@ -166,7 +204,7 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
     }
     fun cancel(message:String="用户撤销自动初始化",forget:Boolean=false){
         epoch++;screenEpoch++;launchAllowed=false;launchPending=false;stopPending=false
-        h.removeCallbacks(review);clearArm()
+        h.removeCallbacks(review);h.removeCallbacks(postReview);verifiedLink=null;clearArm()
         if(forget)NiuAutoSession.disable(c,message)else NiuAutoSession.revokeRuntime(message)
         event("Smart BLE · "+message)
     }
@@ -186,7 +224,7 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
         h.removeCallbacks(review)
         // Do not allow the existing idle policy to end an authorized initialization window.
         NiuAutoSession.holdUntil(minOf(g!!.started+SmartPolicy.SESSION_MS,
-            subscribedAt+20000+SmartPolicy.INIT_WAIT_MS+60000))
+            subscribedAt+20000+g.policy.stopWindowMs()+60000))
         h.postDelayed(review,maxOf(delay,20000-(now()-subscribedAt),0L))
     }
     private fun tryInit(){
@@ -205,6 +243,9 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
             if(delay>=0)schedule(maxOf(delay,remain))else{NiuAutoSession.holdUntil(0);releaseWake();log("锁屏复核结束 · 等待真实断链或手动激活")}
             return
         }
+        if(g.started+SmartPolicy.SESSION_MS-now()<g.policy.stopWindowMs()+30000){
+            NiuAutoSession.holdUntil(0);releaseWake();log("授权剩余时间不足 · 等待下次连接");return
+        }
         if(!g.policy.autoAvailable()){NiuAutoSession.holdUntil(0);releaseWake();log("本次授权的初始化次数已用完");return}
         if(!NiuAutoSession.rootBusy.compareAndSet(false,true)){schedule(5000);return}
         if(!g.policy.reserveAutoLaunch(now())||!NiuAutoSettings.reserveLaunch(c)){NiuAutoSession.rootBusy.set(false);NiuAutoSession.holdUntil(0);releaseWake();return}
@@ -219,18 +260,22 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
             val currentlyMoving=MonitorService.gpsReference.value?.let{it.fresh(now())&&it.kmh>=2}==true
             val result=if(before?.verified==true&&eligible(g,l,e)&&launchAllowed&&!hasSpeed&&!currentlyMoving&&screen().action()==SmartPolicy.ScreenStop.ALLOW&&screenEpoch==se)
                 root.startOfficial(entry.component,entry.category) else null
+            val identity=if(result?.coldLaunched()==true&&eligible(g,l,e)&&screenEpoch==se&&screen().action()==SmartPolicy.ScreenStop.ALLOW)
+                root.captureIdentity() else null
             resultHandler.post{
                 NiuAutoSession.rootBusy.set(false)
                 if(!eligible(g,l,e))return@post
                 launchAllowed=false;launchPending=false
                 if(result==null){NiuAutoSession.holdUntil(0);releaseWake();log("未启动官方 · "+(before?.diagnostic?:entry.detail));return@post}
                 event("Smart BLE · "+result.launchDiagnostic())
-                if(!result.launched()){NiuAutoSession.holdUntil(0);releaseWake();log("官方启动未确认 · 不执行停止");return@post}
+                if(!result.coldLaunched()||identity==null){NiuAutoSession.holdUntil(0);releaseWake();log("官方冷启动/进程归属未确认 · 不执行停止");return@post}
                 if(screen().action()==SmartPolicy.ScreenStop.CANCEL){NiuAutoSession.holdUntil(0);releaseWake();log("已解锁 · 不自动停止官方");return@post}
-                armGrant=g;armedAt=now();g.policy.arm(armedAt)
-                NiuAutoSession.holdUntil(minOf(g.started+SmartPolicy.SESSION_MS,armedAt+SmartPolicy.INIT_WAIT_MS))
+                if(screenEpoch!=se){NiuAutoSession.holdUntil(0);releaseWake();log("启动核验期间屏幕变化 · 不执行停止");return@post}
+                launchIdentity=identity;armGrant=g;armedAt=now();g.policy.arm(armedAt)
+                keepCleanupAwake(g)
+                NiuAutoSession.holdUntil(minOf(g.started+SmartPolicy.SESSION_MS,armedAt+g.policy.stopWindowMs()))
                 h.removeCallbacks(expiry);h.postDelayed(expiry,SmartPolicy.INIT_WAIT_MS)
-                log("官方启动已确认 · "+g.policy.mode()+" · 最多等待5分钟")
+                log("官方冷启动归属已确认 · "+g.policy.mode()+" · 最多等待5分钟")
             }
         },"niu-locked-launch").start()
     }
@@ -239,13 +284,21 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
         when(screen().action()){
             SmartPolicy.ScreenStop.CANCEL->{
                 launchAllowed=false
+                if(verifiedLink!=null){
+                    h.removeCallbacks(postReview);verifiedLink=null
+                    NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(postSpeed=postSpeed,postOther=postOther,
+                        postState=if(postSpeed>=3)"SPEED_CONFIRMED" else if(postOther>=3)"TELEMETRY_CONFIRMED" else "USER_RESUMED")
+                }
                 if(armGrant!=null||launchPending||stopPending){epoch++;launchPending=false;stopPending=false;clearArm();log("已解锁 · 取消本链路自动停止")}
             }
             SmartPolicy.ScreenStop.PAUSE->{
                 launchAllowed=false;armGrant?.policy?.clearEvidence()
                 if(armGrant!=null)log("锁屏亮起 · 暂停，熄屏后重新累计")
             }
-            SmartPolicy.ScreenStop.ALLOW->if(!hasSpeed&&!attempted)schedule(3000)
+            SmartPolicy.ScreenStop.ALLOW->{
+                if(armGrant!=null&&now()-armedAt>=SmartPolicy.INIT_WAIT_MS)expire()
+                else if(!hasSpeed&&!attempted)schedule(3000)
+            }
         }
     }
     fun frame(l:BluetoothGatt,value:ByteArray,speed:Boolean,at:Long){
@@ -253,13 +306,22 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
         val g=NiuAutoSession.grant
         val oldOther=frameStats.qualifiedOther;frameStats.receive(value,at-subscribedAt)
         val other=frameStats.qualifiedOther>oldOther
+        if(verifiedLink===l&&screen().action()==SmartPolicy.ScreenStop.CANCEL){
+            h.removeCallbacks(postReview);verifiedLink=null
+            NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(postSpeed=postSpeed,postOther=postOther,postState=if(postSpeed>=3)"SPEED_CONFIRMED" else if(postOther>=3)"TELEMETRY_CONFIRMED" else "USER_RESUMED")
+        }
         if(verifiedLink===l&&at>=verifiedAt){
             if(speed)postSpeed++
             if(other)postOther++
-            if(now()-lastUi>=1000||postSpeed+postOther==3L){
+            if(now()-lastUi>=1000||postSpeed==3L||postOther==3L){
                 lastUi=now()
                 NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(postSpeed=postSpeed,postOther=postOther,
-                    postState=if(postSpeed+postOther>=3)"TELEMETRY_CONFIRMED" else "WAITING_SILENT")
+                    postState=when{
+                        postSpeed>=3->"SPEED_CONFIRMED"
+                        postOther>=3->"TELEMETRY_CONFIRMED"
+                        now()-verifiedAt>=SmartPolicy.POST_VERIFY_MS->"WAITING_FOR_RIDE"
+                        else->"WAITING_SILENT"
+                    })
             }
         }
         if(speed){
@@ -267,49 +329,60 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
             g?.policy?.goodFrame()
         }
         val a=armGrant?:return
-        if(!eligible(a,l,epoch)||now()-armedAt>=SmartPolicy.INIT_WAIT_MS){clearArm();log("初始化授权/期限已结束");return}
+        if(!eligible(a,l,epoch)){clearArm();log("初始化授权/连接已变化");return}
+        if(now()-armedAt>=SmartPolicy.INIT_WAIT_MS){if(!cleanupWaiting)expire();return}
         when(screen().action()){
             SmartPolicy.ScreenStop.CANCEL->{epoch++;clearArm();log("已解锁 · 取消自动停止")}
             SmartPolicy.ScreenStop.PAUSE->a.policy.clearEvidence()
             SmartPolicy.ScreenStop.ALLOW->{
-                val reason=a.policy.onEvidence(at,speed,other)
+                val reason=a.policy.onEvidence(at,speed,frameStats.lastQualifiedField)
                 if(reason!=SmartPolicy.StopReason.NONE)stopOfficial(a,l,reason)
             }
         }
     }
     private fun stopOfficial(g:NiuAutoSession.Grant,l:BluetoothGatt,reason:SmartPolicy.StopReason){
-        if(!NiuAutoSession.rootBusy.compareAndSet(false,true)){g.policy.arm(armedAt);return}
+        val identity=launchIdentity?:run{clearArm();log("启动归属丢失 · 不自动停止");return}
+        if(!NiuAutoSession.rootBusy.compareAndSet(false,true)){
+            g.policy.arm(armedAt)
+            h.removeCallbacks(expiry)
+            h.postDelayed(expiry,if(reason==SmartPolicy.StopReason.TIMEOUT_CLEANUP)1000 else maxOf(0L,SmartPolicy.INIT_WAIT_MS-(now()-armedAt)))
+            return
+        }
         val e=epoch;val se=screenEpoch;val original=armedAt
-        h.removeCallbacks(expiry);armGrant=null;stopPending=true
+        h.removeCallbacks(expiry);g.policy.cancel();armGrant=null;stopPending=true
         releaseWake()
         NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(reason=reason.name)
-        log("请求停止本次启动的官方 App · "+reason.name)
+        log(if(reason==SmartPolicy.StopReason.TIMEOUT_CLEANUP)"5分钟未确认初始化 · 请求一次安全清理（非成功）" else "请求停止本次启动的官方 App · "+reason.name)
         Thread({
             val ops=RootOps(c.cacheDir)
-            val result=if(eligible(g,l,e)&&screenEpoch==se&&screen().action()==SmartPolicy.ScreenStop.ALLOW&&now()-original in 0L until SmartPolicy.INIT_WAIT_MS)ops.stop()else null
+            // Fast in-process checks plus exact pid/start-time check inside the root shell.
+            val result=if(eligible(g,l,e)&&screenEpoch==se&&screen().action()==SmartPolicy.ScreenStop.ALLOW&&g.policy.mayStop(now()-original,reason))
+                ops.stopOwned(identity) else null
             val checked=if(result?.ok()==true)ops.verify()else null
             resultHandler.post{
                 NiuAutoSession.rootBusy.set(false)
-                if(!eligible(g,l,e))return@post
+                if(!eligible(g,l,e)){releaseCleanupWake();return@post}
                 stopPending=false
-                if(result==null&&screen().action()!=SmartPolicy.ScreenStop.CANCEL&&now()-original in 0L until SmartPolicy.INIT_WAIT_MS){
+                if(result==null&&screen().action()!=SmartPolicy.ScreenStop.CANCEL&&now()-original in 0L until g.policy.stopWindowMs()){
                     armGrant=g;armedAt=original;g.policy.arm(original)
-                    h.postDelayed(expiry,SmartPolicy.INIT_WAIT_MS-(now()-original))
-                    log("停止前屏幕状态变化 · 未发命令，等待新证据");return@post
+                    h.postDelayed(expiry,maxOf(0L,SmartPolicy.INIT_WAIT_MS-(now()-original)))
+                    log("停止前安全条件变化 · 未发命令，等待限时复核");return@post
                 }
-                armedAt=-1;NiuAutoSession.holdUntil(0)
+                clearArm()
                 if(checked?.verified==true){
-                    verifiedLink=l;verifiedAt=now();postSpeed=0;postOther=0
+                    verifiedLink=l;verifiedAt=now();postSpeed=0;postOther=0;lastUi=0
                     NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(verified=true,postSpeed=0,postOther=0,postState="WAITING_SILENT")
-                    log("已核验官方停止 · 同链路等待后续数据 · "+checked.diagnostic)
-                }else log("停止未核实 · 不重复执行 · "+(checked?.diagnostic?:result?.diagnostic(false)?:"条件已变化"))
+                    h.removeCallbacks(postReview);h.postDelayed(postReview,SmartPolicy.POST_VERIFY_MS)
+                    log("已核验官方停止 · 同链路被动等待后续数据 · "+checked.diagnostic)
+                }else log("停止未核实/进程归属变化 · 不重复执行 · "+(checked?.diagnostic?:result?.diagnostic(false)?:"条件已变化"))
             }
         },"niu-locked-stop").start()
     }
     fun detached(){
-        epoch++;screenEpoch++;launchAllowed=false;launchPending=false;stopPending=false;h.removeCallbacks(review);clearArm()
+        epoch++;screenEpoch++;launchAllowed=false;launchPending=false;stopPending=false;h.removeCallbacks(review);h.removeCallbacks(postReview);clearArm()
         if(verifiedLink!=null)NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(postSpeed=postSpeed,postOther=postOther,postState="LINK_ENDED")
         verifiedLink=null;link=null;address=null;bonded=false;hasSpeed=false
     }
     fun destroy(){closed=true;detached()}
 }
+
