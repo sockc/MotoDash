@@ -1,0 +1,71 @@
+name: MotoDash V0.34 verified promotion
+on:
+  push:
+    branches: [release/v0.34]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      VERIFIED_RUN: '52380858452'
+      VERIFIED_SHA: '2dc4431730f550731f9a504b896e10fca9c41324'
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Require exact successful candidate
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN" --jq .head_sha)" = "$VERIFIED_SHA"
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN" --jq .head_branch)" = verify/v0.34
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN" --jq .event)" = push
+          gh run watch "$VERIFIED_RUN" --repo "$GH_REPO" --interval 10 --exit-status
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN" --jq .conclusion)" = success
+          gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN/jobs" --jq '.jobs[] | [.name,.conclusion] | @tsv'
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN/jobs" --jq '.jobs[] | select(.name=="build") | .conclusion')" = success
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN/jobs" --jq '.jobs[] | select(.name=="navigation") | .conclusion')" = success
+      - uses: actions/download-artifact@v4
+        with:
+          name: MotoDash-v0.34-fixed-signed
+          run-id: 52380858452
+          github-token: ${{ github.token }}
+          path: dist/
+      - uses: actions/download-artifact@v4
+        with:
+          name: v0.34-real-render
+          run-id: 52380858452
+          github-token: ${{ github.token }}
+          path: theme-render/
+      - name: Verify fixed signature and publish verified APK
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum --check SHA256SUMS)
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33' dist/signature.txt
+          # Verify the actual APK once more; do not rely solely on signature.txt.
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          signer="$sdk/build-tools/35.0.0/apksigner"
+          if [[ ! -x "$signer" ]]; then
+            sdkmanager=$(find "$sdk/cmdline-tools" -path "*/bin/sdkmanager" -type f | sort -V | tail -1)
+            test -x "$sdkmanager"
+            "$sdkmanager" "build-tools;35.0.0"
+          fi
+          "$signer" verify --print-certs dist/MotoDash-v0.34.apk > /tmp/actual-signature.txt
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33' /tmp/actual-signature.txt
+          "$sdk/build-tools/35.0.0/aapt" dump badging dist/MotoDash-v0.34.apk | grep -E "^package: name='com.sockc.motodash' versionCode='80' versionName='0.34'"
+          if gh release view v0.34 --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "Release already exists; will not overwrite."
+            exit 1
+          fi
+          test "$(find theme-render -name '*.png' | wc -l)" -ge 44
+          (cd theme-render && zip -q ../MotoDash-v0.34-render-previews.zip *.png)
+          current=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
+          if [[ "$current" != "$VERIFIED_SHA" ]]; then
+            test "$current" = "2e389b778a4c796e4c6b0102b57edccc1e6ba376"
+            gh api "repos/$GH_REPO/git/refs/heads/main" --method PATCH -f sha="$VERIFIED_SHA" -F force=false --jq .object.sha
+          fi
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$VERIFIED_SHA"
+          gh release create v0.34 dist/MotoDash-v0.34.apk dist/SHA256SUMS dist/signature.txt MotoDash-v0.34-render-previews.zip --repo "$GH_REPO" --target "$VERIFIED_SHA" --latest --title "MotoDash V0.34" --notes "V0.34 Build 80：正式整合 V0.33.1 UI RC1–RC8。首页与仪表入口优化、设备连接页紧凑布局、通知中心及类别设置、电池容量修正分类与事件合并、事件详情和独立电池计算入口、通知证据核对及低电量去重、备份恢复与升级回归。保留 Smart BLE 与固定 APK 签名。不包含新的多车辆资产管理专项。模拟器和自动化测试通过，实际车辆及手机需复测。"
+          test "$(gh api "repos/$GH_REPO/commits/v0.34" --jq .sha)" = "$VERIFIED_SHA"
+          gh release view v0.34 --repo "$GH_REPO" --json tagName,isDraft,isPrerelease,assets,url
