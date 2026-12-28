@@ -1,0 +1,63 @@
+name: MotoDash V0.33 verified promotion
+on:
+  push:
+    branches: [release/v0.33]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      VERIFIED_RUN: '52326337524'
+      VERIFIED_SHA: 'ac1f7abd4488c0b92ec92d36415d0b3d41b4e082'
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Require exact successful candidate
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN" --jq .head_sha)" = "$VERIFIED_SHA"
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN" --jq .head_branch)" = verify/v0.33
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN" --jq .event)" = push
+          gh run watch "$VERIFIED_RUN" --repo "$GH_REPO" --interval 10 --exit-status
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN" --jq .conclusion)" = success
+          gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN/jobs" --jq '.jobs[] | [.name,.conclusion] | @tsv'
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN/jobs" --jq '.jobs[] | select(.name=="build") | .conclusion')" = success
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN/jobs" --jq '.jobs[] | select(.name=="navigation") | .conclusion')" = success
+      - uses: actions/download-artifact@v4
+        with:
+          name: MotoDash-v0.33-fixed-signed
+          run-id: 52326337524
+          github-token: ${{ github.token }}
+          path: dist/
+      - uses: actions/download-artifact@v4
+        with:
+          name: v0.33-real-render
+          run-id: 52326337524
+          github-token: ${{ github.token }}
+          path: theme-render/
+      - name: Verify fixed signature and publish verified APK
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum --check SHA256SUMS)
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33' dist/signature.txt
+          # Verify the actual APK once more; do not rely solely on signature.txt.
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          signer="$sdk/build-tools/35.0.0/apksigner"
+          if [[ ! -x "$signer" ]]; then
+            sdkmanager=$(find "$sdk/cmdline-tools" -path "*/bin/sdkmanager" -type f | sort -V | tail -1)
+            test -x "$sdkmanager"
+            "$sdkmanager" "build-tools;35.0.0"
+          fi
+          "$signer" verify --print-certs dist/MotoDash-v0.33.apk > /tmp/actual-signature.txt
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33' /tmp/actual-signature.txt
+          "$sdk/build-tools/35.0.0/aapt" dump badging dist/MotoDash-v0.33.apk | grep -E "^package: name='com.sockc.motodash' versionCode='70' versionName='0.32'"
+          if gh release view v0.33 --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "Release already exists; will not overwrite."
+            exit 0
+          fi
+          test "$(find theme-render -name '*.png' | wc -l)" -eq 44
+          (cd theme-render && zip -q ../MotoDash-v0.33-render-previews.zip *.png)
+          gh release create v0.33 dist/MotoDash-v0.33.apk dist/SHA256SUMS dist/signature.txt MotoDash-v0.33-render-previews.zip theme-render/detail-RANGE-night.png theme-render/detail-TRIP-night.png theme-render/detail-BATTERY-night.png --repo "$GH_REPO" --target "$VERIFIED_SHA" --latest --title "MotoDash V0.33" --notes "V0.33 Build 71（基于 V0.32）：Smart BLE 对 pidof/ps 结果合并去重，以 proc 精确进程名和 UID 区分唯一主进程与正常子进程，保留冷启动时间、前台与最终进程归属保护。合并长期与定时授权，已开启同车长期授权自动恢复，不再受4小时实验期限，仍保留频率限制与主动关闭。AA连接或关闭关联时使用定时规则；关联AA但无车机时保留旧锁屏启动/按车速证据停止。设备原车连接面板紧凑化，保留秒数、AA关联、立即初始化、完整诊断。Thanox、车辆协议、仪表、BMS、骑行统计、数据库及固定签名不变。需停车实机核验，无法确认归属仍不停止，Root耗时可能超过设定秒数。"
