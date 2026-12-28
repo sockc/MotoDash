@@ -102,7 +102,7 @@ internal class NiuTimedInit(
         val gen=generation
         val started=now()
         postAt=-1
-        NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(launches=NiuAutoSession.ui.value.launches+1,
+        NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(attempts=NiuAutoSession.ui.value.attempts+1,
             verified=false,postSpeed=0,postOther=0,reason="TIMED",postState="NOT_VERIFIED")
         NiuAutoSession.holdUntil(minOf(g.started+SmartPolicy.SESSION_MS,started+seconds*1000L+45000))
         try{
@@ -118,6 +118,10 @@ internal class NiuTimedInit(
             var manual=false
             var stoppedAt=-1L
             var actualMs=-1L
+            var launchMs=-1L
+            var restoreMs=-1L
+            var restoreState="NOT_ATTEMPTED"
+            var actualLaunch=false
             try{
                 run {
                     val entry=OfficialLaunch.resolve(c)
@@ -128,35 +132,52 @@ internal class NiuTimedInit(
                     val lockedDark=locked()&&dark()
                     if(previous?.niu()==true){manual=true;message="官方已在前台 · 不接管";return@run}
                     if(previous==null&&!lockedDark){message="前台任务无法核验 · 不启动";return@run}
-                    if(previous!=null&&!root.focusSupported()){message="系统不支持原任务恢复 · 不启动";return@run}
                     if((previous==null&&!(locked()&&dark()))||!NiuAutoSession.valid(g)||generation!=gen||!attached||!eligible()||!demand()||
                         (lastData>=0&&now()-lastData<TimedInitPolicy.LOSS_MS&&!moving(now()))){
                         message="启动前条件变化 · 已取消";return@run
                     }
-                    val result=root.startOfficial(entry.component,entry.category)
+                    val launchStarted=now()
+                    val result=root.startTimed(entry.component,entry.category,previous)
                     val launchAt=now()
-                    if(!result.coldLaunched()){message="官方冷启动未确认 · 不停止";return@run}
+                    launchMs=launchAt-launchStarted
+                    if(!result.coldLaunched()){message="官方冷启动未确认 · 不停止 · "+result.diagnostic(false);return@run}
+                    actualLaunch=true
                     val identity=root.captureIdentity()
-                    // Restore old task only if NIU is still foreground. If the user has switched
-                    // elsewhere, RootOps does nothing; no injection or re-launch of the old app.
-                    if(previous!=null){
-                        val restored=root.restore(previous)
-                        if((!restored.ok()||root.foreground()?.niu()!=false)&&!(locked()&&dark())){
-                            message="前台恢复未确认 · 不自动停止";manual=true;return@run
-                        }
+                    if(identity==null){message="官方进程归属未确认 · 不停止";manual=true;return@run}
+                    val owned=root.foreground()?.takeIf{it.niu()}
+                    var restored:RootOps.Result?=null
+                    val restoreStarted=now()
+                    // No artificial delay. Only the exact original physical task and
+                    // component may be restored while our cold-launched NIU is in front.
+                    if(previous!=null&&owned!=null&&NiuAutoSession.valid(g)){
+                        restored=root.restore(previous,owned,identity)
+                        restoreMs=now()-restoreStarted
                     }
-                    if(identity==null){message="官方进程归属未确认 · 不停止";return@run}
+                    val after=root.foreground()
+                    restoreState=when {
+                        previous==null->"LOCKED_NO_TASK"
+                        previous.exact(after)->"ORIGINAL_TASK"
+                        after!=null&&!after.niu()->"OTHER_TASK"
+                        restored==null->"NOT_ATTEMPTED"
+                        else->"UNCONFIRMED"
+                    }
+                    val foreground=RootOps.TimedForeground(owned,restored,after)
+                    if(foreground.fallback()!=null)restoreState="OWNED_FALLBACK"
+                    if(!foreground.observe(after,locked()&&dark())){
+                        message="前台恢复未确认或用户已接管 · 不自动停止";manual=true;return@run
+                    }
                     val deadline=launchAt+seconds*1000L
                     while(now()<deadline){
                         if(!NiuAutoSession.valid(g)){message="授权已撤销 · 不停止";return@run}
-                        // For longer custom windows, detect a deliberate return to official.
-                        if(!locked()&&root.foreground()?.niu()!=false){manual=true;message="官方前台或任务不明确 · 用户优先";return@run}
                         val remain=deadline-now()
-                        if(remain>0)Thread.sleep(minOf(1000L,remain))
+                        if(remain>0)Thread.sleep(minOf(500L,remain))
+                        if(!foreground.observe(root.foreground(),locked()&&dark())){
+                            manual=true;message="官方前台变化或任务不明确 · 用户优先";return@run
+                        }
                     }
                     if(!NiuAutoSession.valid(g)||now()-started>seconds*1000L+40000){message="授权或执行窗口已结束 · 不停止";return@run}
-                    val stopped=root.stopTimed(identity,locked()&&dark())
                     actualMs=now()-launchAt
+                    val stopped=root.stopTimed(identity,locked()&&dark(),foreground.fallback())
                     if(!stopped.ok()){manual=true;message="停止保护触发 · 不重复执行 · "+stopped.diagnostic(false);return@run}
                     verified=root.verify().verified
                     stoppedAt=now()
@@ -171,12 +192,16 @@ internal class NiuTimedInit(
                     running=false;NiuAutoSession.rootBusy.set(false)
                     NiuAutoSession.holdUntil(0)
                     if(generation!=gen||!attached||currentGrant()!==g)return@post
+                    if(actualLaunch)NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(launches=NiuAutoSession.ui.value.launches+1)
                     if(manual){manualEnded=true;policy.abandon()}
                     if(verified){
                         postAt=stoppedAt;postSpeed=0;postOther=0;postUiAt=-1
                         NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(verified=true,postState="WAITING_SILENT")
                     }
-                    log(message+(if(actualMs>=0)" · 实际停止请求耗时 ${actualMs}ms / 目标 ${seconds}s" else ""))
+                    log(message+" · restore=$restoreState"+
+                        (if(launchMs>=0)" · 启动 ${launchMs}ms" else "")+
+                        (if(restoreMs>=0)" · 恢复命令 ${restoreMs}ms" else "")+
+                        (if(actualMs>=0)" · 实际停止请求耗时 ${actualMs}ms / 目标 ${seconds}s" else ""))
                 }
             }
         },"niu-timed-init").start()

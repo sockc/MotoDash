@@ -37,14 +37,39 @@ public class NiuTimed029Test {
         assertTrue(p.shouldLaunch(111000,true,true));
     }
     @Test public void taskAndStopGuards(){
-        RootOps.Task t=RootOps.parseTask(new RootOps.Result("su",0,"front=com.tencent.mm:123\n",""));
+        RootOps.Task t=RootOps.parseTask(new RootOps.Result("su",0,"front=com.tencent.mm/.Main:123\n",""));
+        RootOps.Task owned=new RootOps.Task("com.niu.cloud/.Main",42);
         assertTrue(t!=null);assertEquals(123,t.id);assertFalse(t.niu());
-        assertNull(RootOps.parseTask(new RootOps.Result("su",0,"front=com.tencent.mm:123\nfront=com.niu.cloud:2\n","")));
-        assertNull(RootOps.restoreCommand(new RootOps.Task("com.niu.cloud",1)));
-        assertNull(RootOps.restoreCommand(new RootOps.Task("bad;id",1)));
-        assertTrue(RootOps.restoreCommand(t).contains("am task focus 123"));
+        assertNull(RootOps.parseTask(new RootOps.Result("su",0,"front=com.tencent.mm/.Main:123\nfront=com.niu.cloud/.Main:2\n","")));
+        assertNull(RootOps.restoreCommand(owned,owned,"123:456"));
+        assertNull(RootOps.restoreCommand(new RootOps.Task("bad;id",1),owned,"123:456"));
+        String restore=RootOps.restoreCommand(t,owned,"123:456");
+        assertTrue(restore.contains("--display 0 --activity-reorder-to-front --activity-no-animation"));
+        assertTrue(restore.endsWith("-n 'com.tencent.mm/.Main'"));
+        assertFalse(restore.contains("am task focus"));
         assertNull(RootOps.stopTimedCommand("bad;id",false));
         assertTrue(RootOps.stopTimedCommand("123:456",false).contains("exit 63"));
         assertTrue(RootOps.stopTimedCommand("123:456",true).contains("mWakefulness"));
+    }
+    @Test public void foregroundFallbackIsOneWay(){
+        RootOps.Task owned=new RootOps.Task("com.niu.cloud/.Main",42);
+        RootOps.Task other=new RootOps.Task("com.termux/.app.TermuxActivity",123);
+        RootOps.Result denied=new RootOps.Result("su",62,"","");
+        RootOps.TimedForeground g=new RootOps.TimedForeground(owned,denied,owned);
+        assertTrue(g.observe(owned,false));assertTrue(g.fallback()!=null);
+        assertTrue(g.observe(other,false));assertNull(g.fallback());
+        assertFalse(g.observe(owned,false));
+        g=new RootOps.TimedForeground(owned,denied,owned);
+        assertFalse(g.observe(new RootOps.Task("com.niu.cloud/.Different",42),false));assertNull(g.fallback());
+        g=new RootOps.TimedForeground(owned,denied,owned);
+        assertFalse(g.observe(new RootOps.Task("com.niu.cloud/.Main",43),false));
+        assertNull(new RootOps.TimedForeground(owned,new RootOps.Result("su",-3,"","timeout"),owned).fallback());
+        assertNull(new RootOps.TimedForeground(owned,new RootOps.Result("su",64,"",""),owned).fallback());
+        assertNull(new RootOps.TimedForeground(owned,new RootOps.Result("su",0,"Status: ok\nLaunchState: HOT\n",""),owned).fallback());
+        assertNull(new RootOps.TimedForeground(owned,denied,other).fallback());
+        assertNull(RootOps.stopTimedCommand("123:456",false,other));
+        assertTrue(RootOps.stopTimedCommand("123:456",false,owned).contains("'com.niu.cloud/.Main:42') exit 0"));
+        assertNull(RootOps.timedLauncherCommand("com.niu.cloud/com.niu.cloud.Main","android.intent.category.LAUNCHER",owned));
+        assertTrue(RootOps.timedLauncherCommand("com.niu.cloud/com.niu.cloud.Main","android.intent.category.LAUNCHER",other).contains("--display 0 --activity-no-animation"));
     }
 }

@@ -25,8 +25,8 @@ internal object NiuAutoSession {
     val rootBusy=AtomicBoolean(false)
     data class Ui(val authorized:Boolean=false,val mode:String="STABLE",val status:String="未授权 · 被动监听",val longEnabled:Boolean=false,val manualPause:Boolean=false,
         val launches:Int=0,val verified:Boolean=false,val postSpeed:Long=0,val postOther:Long=0,
-        val reason:String="—",val postState:String="NOT_VERIFIED") {
-        fun report()="Smart BLE V0.29 · mode=$mode authorized=$authorized longEnabled=$longEnabled manualPause=$manualPause launches=$launches stopReason=$reason stopVerified=$verified postStopState=$postState validSinceVerifiedStop=$postSpeed qualifiedOtherSinceStop=$postOther · $status"
+        val reason:String="—",val postState:String="NOT_VERIFIED",val attempts:Int=0) {
+        fun report()="Smart BLE V0.31 · mode=$mode authorized=$authorized longEnabled=$longEnabled manualPause=$manualPause attempts=$attempts launches=$launches stopReason=$reason stopVerified=$verified postStopState=$postState validSinceVerifiedStop=$postSpeed qualifiedOtherSinceStop=$postOther · $status"
     }
     val ui=MutableStateFlow(Ui())
     fun valid(g:Grant?,now:Long=SystemClock.elapsedRealtime())=
