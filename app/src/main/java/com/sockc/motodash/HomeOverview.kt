@@ -1,0 +1,299 @@
+package com.sockc.motodash
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+internal data class HomeNotice(val title:String,val detail:String,val tone:MetricTone,val focus:EventFocus?=null)
+internal object HomePresentation {
+    fun active(b:Battery?,reminders:Set<Reminder>):List<HomeNotice>{
+        if(b==null)return emptyList()
+        val flags=BmsFlags.alarms(b).sortedWith(compareBy<String>{!it.startsWith("保护·")}.thenBy{it})
+        return flags.map{HomeNotice(it,"BMS 当前状态",if(it.startsWith("保护·"))MetricTone.RED else MetricTone.ORANGE)}+
+            reminders.sortedBy{it.ordinal}.map{r->
+                val value=when(r){Reminder.DELTA->"${b.delta} mV";Reminder.TEMP->"${(b.temperatures+listOf(b.mos,b.balanceTemp)).maxOrNull()?:b.mos} °C";Reminder.SOC->"${b.soc}%"}
+                HomeNotice(r.label,"当前 $value · 自定义提醒",MetricTone.ORANGE)
+            }
+    }
+    fun recent(pack:String,raw:List<BatteryLogPoint>,custom:List<AlarmEvent>,window:HistoryWindow):List<HomeNotice>{
+        val relevant=raw.filter{it.at in window.from..window.to&&BatteryHistoryEvents.type(it.event) in setOf("保护","BMS告警","SOC/Ah","离线计数")}
+        val old=BatteryHistoryEvents.groups(relevant).map{group->
+            val r=group.first()
+            val change=r.ahChange?.takeIf{it.isFinite()}?.let{" · 剩余变化 "+homeNum(it,3)+" Ah"}.orEmpty()
+            val detail=when(BatteryHistoryEvents.type(r.event)){
+                "SOC/Ah"->"${r.soc}% · "+homeNum(r.remaining,3)+" Ah"+change
+                else->"${r.delta} mV · ${r.temp} °C · "+homeNum(r.voltage,2)+" V"
+            }
+            HomeNotice(r.event,detail,MetricTone.MUTED,EventFocus.of(pack,r.at,r.event))
+        }
+        val added=custom.filter{it.pack==pack&&it.at in window.from..window.to}.map{r->
+            HomeNotice(r.kind.label,"${r.measured} ${r.unit} · 阈值 ${r.threshold} ${r.unit}",MetricTone.MUTED,EventFocus.of(pack,r.at,r.kind.name,r.kind.label))
+        }
+        return (old+added).distinctBy{it.focus?.id}.sortedByDescending{it.focus?.at?:0L}.take(2)
+    }
+    fun rideTotals(rows:List<SessionRecord>,pack:String?,now:Long):Pair<List<SessionRecord>,SessionTotals>{
+        val today=if(pack==null)emptyList()else SessionStats.day(rows.filter{it.pack==pack&&it.kind==SessionKind.RIDE&&it.qualified},now,false)
+        return today to SessionStats.totals(today)
+    }
+}
+internal fun homeNum(v:Double?,digits:Int=1):String=v?.takeIf{it.isFinite()}?.let{String.format(Locale.US,"%."+digits+"f",it)}?:"—"
+internal fun homeTime(at:Long):String=DateTimeFormatter.ofPattern("MM-dd HH:mm:ss").withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(at))
+private fun homeDuration(sec:Double):String{
+    if(!sec.isFinite()||sec<0)return "—"
+    val n=sec.toLong()
+    return if(n>=3600)"${n/3600}h ${n%3600/60}min" else if(n>=60)"${n/60}min ${n%60}s" else "${n}s"
+}
+
+internal data class HomeData(
+    val d:Dashboard=Dashboard(),val vehicle:VehicleState=VehicleState(),val vehicleTitle:String="我的车辆",val pack:String?=null,
+    val battery:Battery?=null,val snapshot:OfflineBattery?=null,val display:BatteryDisplay?=null,val range:Double?=null,
+    val speed:Double?=null,val speedEstimated:Boolean=false,val prefs:RidePreferences=RidePreferences(),
+    val trip:SessionRecord?=null,val liveCharge:SessionRecord?=null,val history:SessionHistory=SessionHistory(),
+    val rows:List<SessionRecord> = emptyList(),val bills:Map<String,ChargeBill> = emptyMap(),val links:Map<String,ChargeLink> = emptyMap()
+)
+@Composable internal fun HomeOverview(data:HomeData,onDevices:()->Unit,onBattery:()->Unit,onEnergy:()->Unit,onCharge:()->Unit,onRide:()->Unit,
+    onAlarms:()->Unit,onInstrument:()->Unit,onOverlay:()->Unit){
+    val c=LocalContext.current
+    val custom by AlarmHistory.state.collectAsState()
+    val archive by BmsArchiveStore.state.collectAsState()
+    var raw by remember(data.pack){mutableStateOf<List<BatteryLogPoint>?>(null)}
+    var error by remember(data.pack){mutableStateOf(false)}
+    var loadedWindow by remember(data.pack){mutableStateOf<HistoryWindow?>(null)}
+    val live=data.battery!=null
+    LaunchedEffect(c,custom.loaded){if(!custom.loaded)withContext(Dispatchers.IO){AlarmHistory.load(c)}}
+    LaunchedEffect(data.pack,live,archive.revision,custom.events.lastOrNull()?.at){
+        val pack=data.pack?:return@LaunchedEffect
+        do{
+            val now=System.currentTimeMillis()
+            val window=HistoryWindow((now-7*86400000L).coerceAtLeast(0L),now)
+            val result=withContext(Dispatchers.IO){runCatching{BmsArchiveStore.recentHomeEvents(c,pack,window)}}
+            raw=result.getOrNull();error=result.isFailure;loadedWindow=window
+            if(!live)break
+            delay(15000)
+        }while(true)
+    }
+    val historical=remember(data.pack,raw,custom.events,loadedWindow){
+        val p=data.pack;val w=loadedWindow
+        if(p==null||w==null)emptyList()else HomePresentation.recent(p,raw.orEmpty(),custom.events,w)
+    }
+    var selected by remember(data.pack){mutableStateOf<EventFocus?>(null)}
+    val pack=data.pack
+    if(pack!=null)selected?.let{EventInspectorDialog(pack,it){selected=null}}
+    HomeOverviewContent(data,historical,raw!=null&&custom.loaded,
+        error||custom.error!=null||archive.error!=null,onDevices,onBattery,onEnergy,onCharge,onRide,onAlarms,onInstrument,onOverlay,{selected=it})
+}
+@Composable private fun HomeBell(onClick:()->Unit){
+    val color=MaterialTheme.colorScheme.onSurface
+    IconButton(onClick=onClick,modifier=Modifier.testTag("home-notice-center").semantics{contentDescription="异常记录"}){
+        Canvas(Modifier.size(24.dp)){
+            val u=size.width/24f
+            val p=Path().apply{moveTo(4*u,17*u);lineTo(6*u,14*u);lineTo(6*u,9*u);cubicTo(6*u,5*u,8*u,3*u,12*u,3*u);cubicTo(16*u,3*u,18*u,5*u,18*u,9*u);lineTo(18*u,14*u);lineTo(20*u,17*u);close()}
+            drawPath(p,color,style=Stroke(1.7f*u,cap=StrokeCap.Round))
+            drawArc(color,0f,180f,false,Offset(9*u,16*u),Size(6*u,5*u),style=Stroke(1.7f*u,cap=StrokeCap.Round))
+        }
+    }
+}
+@Composable private fun HomeCard(title:String,tag:String,action:(()->Unit)?=null,content:@Composable ColumnScope.()->Unit){
+    Card(Modifier.fillMaxWidth().testTag(tag).then(if(action!=null)Modifier.clickable{action()} else Modifier),shape=RoundedCornerShape(14.dp),
+        colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surface)){
+        Column(Modifier.fillMaxWidth().padding(horizontal=11.dp,vertical=9.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Text(title,fontSize=15.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f))
+                if(action!=null)Text("›",fontSize=19.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            content()
+        }
+    }
+}
+@Composable private fun HomeMetric(label:String,value:String,modifier:Modifier=Modifier,tone:MetricTone=MetricTone.NORMAL){
+    Column(modifier.padding(vertical=3.dp)){
+        Text(label,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=2)
+        Text(value,fontSize=16.sp,fontWeight=FontWeight.SemiBold,color=metricToneColor(tone),maxLines=2,overflow=TextOverflow.Ellipsis)
+    }
+}
+@Composable private fun HomeSmall(text:String,tone:MetricTone=MetricTone.MUTED){
+    Text(text,fontSize=11.sp,color=metricToneColor(tone))
+}
+@Composable private fun HomeNoticeRow(n:HomeNotice,action:()->Unit){
+    Row(Modifier.fillMaxWidth().clickable(onClick=action).heightIn(min=44.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        Box(Modifier.size(7.dp).background(metricToneColor(n.tone),RoundedCornerShape(4.dp)))
+        Column(Modifier.weight(1f)){
+            Text(n.title,fontSize=12.sp,fontWeight=FontWeight.Medium,color=metricToneColor(n.tone),maxLines=2,overflow=TextOverflow.Ellipsis)
+            HomeSmall(n.detail)
+            n.focus?.let{HomeSmall("历史 · "+homeTime(it.at))}
+        }
+        Text("›",fontSize=18.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+@Composable internal fun HomeOverviewContent(data:HomeData,historical:List<HomeNotice>,historyReady:Boolean,historyError:Boolean,
+    onDevices:()->Unit,onBattery:()->Unit,onEnergy:()->Unit,onCharge:()->Unit,onRide:()->Unit,onAlarms:()->Unit,onInstrument:()->Unit,onOverlay:()->Unit,onEvent:(EventFocus)->Unit){
+    val b=data.battery
+    val live=b!=null
+    val snapshot=data.snapshot?.takeIf{!live}
+    val shown=b?:snapshot?.battery
+    val display=data.display
+    val p=data.prefs
+    val liveBadge=DevicePresentation.bms(data.d.status,data.d.active,live)
+    val current=remember(b,data.d.reminders){HomePresentation.active(b,data.d.reminders)}
+    val soc=if(display!=null)display.soc else shown?.soc?.toDouble()
+    val socTone=MetricColorEngine.soc(soc,b?.soc?.toDouble(),!live||display?.offline==true,b?.protection?.let{it!=0L}==true,dynamicMetricColors())
+    val tone=if(live)MetricTone.NORMAL else MetricTone.MUTED
+    val currentRide=data.trip?.takeIf{live&&it.pack==data.pack}
+    val charging=data.liveCharge?.takeIf{live&&it.pack==data.pack}
+    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)){
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+            Text("首页",fontSize=20.sp,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
+            HomeBell(onAlarms)
+        }
+        Row(Modifier.fillMaxWidth().clickable{onDevices()}.testTag("home-device-status").heightIn(min=38.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)){
+            Column(Modifier.weight(1f)){
+                Text(data.vehicleTitle,fontSize=14.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis)
+                HomeSmall("原车 "+DevicePresentation.vehicle(data.vehicle.status,data.vehicle.connected,data.vehicle.discovering,data.vehicle.pending).label+" · 车机 "+DevicePresentation.aa(data.d.aaConnected).label)
+            }
+            Text("BMS",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            DeviceStatus(liveBadge)
+            Text("›",fontSize=18.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        HomeCard("电池提醒","home-alerts"){
+            DeviceLink(if(live)"当前异常 · ${current.size} 项" else "离线 · 当前异常未知",tag="home-live-alerts",onClick=onAlarms)
+            if(live&&current.isEmpty())HomeSmall("当前未检测到已配置提醒或 BMS 告警",MetricTone.GREEN)
+            current.take(2).forEach{HomeNoticeRow(it,onAlarms)}
+            if(current.size>2)TextButton(onClick=onAlarms){Text("查看其余 ${current.size-2} 项")}
+            if(historyError)HomeSmall("历史事件读取或保存异常，请检查日志",MetricTone.ORANGE)
+            if(historical.isNotEmpty()){
+                HomeSmall("最近历史记录 · 近7天")
+                historical.forEach{n->HomeNoticeRow(n){n.focus?.let(onEvent)?:onAlarms()}}
+            }else if(data.pack!=null)HomeSmall(if(historyReady)"近7天无匹配历史提醒" else if(historyError)"历史提醒暂不可用" else "正在读取历史提醒…")
+        }
+        HomeCard("电池概况","home-battery",onBattery){
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                Column(Modifier.weight(1f)){
+                    Text((if(display?.estimated==true&&soc!=null)"≈" else "")+homeNum(soc,if(display?.estimated==true)1 else 0)+"%",fontSize=30.sp,fontWeight=FontWeight.Bold,color=metricToneColor(socTone))
+                    HomeSmall(homeNum(if(display!=null)display.remaining else shown?.remaining)+" / "+homeNum(if(display!=null)display.capacity else shown?.capacity)+" Ah")
+                }
+                Column(Modifier.weight(1f),horizontalAlignment=Alignment.End){
+                    Text(homeNum(data.range,0)+" km",fontSize=26.sp,fontWeight=FontWeight.Bold,color=metricToneColor(socTone),maxLines=1)
+                    HomeSmall("估算续航")
+                }
+            }
+            if(soc!=null)LinearProgressIndicator(progress={(soc/100).toFloat().coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth(),color=metricToneColor(socTone))
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                Text("可用估算能量 "+homeNum(display?.usableWh(p)?.div(1000),2)+" kWh",fontSize=12.sp,color=metricToneColor(socTone))
+                if(display?.offline==true||!live)HomeSmall(if(shown!=null)"离线快照" else "暂无数据")
+            }
+            HomeSmall(listOfNotNull(display?.source,display?.confidence?.label,(display?.at?:snapshot?.capturedAt)?.let{"更新 "+homeTime(it)}).joinToString(" · ").ifEmpty{"等待有效电池数据"})
+            if(!live)HomeSmall("非实时数据，续航仅供参考。")
+            if(display?.estimated==true&&b!=null&&(b.soc<=20||b.protection!=0L))HomeSmall("BMS 原始 ${b.soc}% · 请以保护板安全状态为准",MetricTone.ORANGE)
+        }
+        HomeCard(if(live)"电池实时概况" else if(snapshot!=null)"电池历史快照" else "电池实时概况","home-live-metrics",onBattery){
+            if(!live)HomeSmall(snapshot?.let{"离线 · "+homeTime(it.capturedAt)}?:"未连接 · 暂无实测")
+            Row(Modifier.fillMaxWidth()){
+                HomeMetric("总电压",homeNum(shown?.voltage,2)+" V",Modifier.weight(1f),tone)
+                HomeMetric("电流",homeNum(shown?.current,1)+" A",Modifier.weight(1f),tone)
+                HomeMetric("功率",homeNum(shown?.power?.div(1000.0),2)+" kW",Modifier.weight(1f),tone)
+            }
+            Row(Modifier.fillMaxWidth()){
+                val temp=shown?.temperatures?.maxOrNull()
+                HomeMetric("电池温度",homeNum(temp?.toDouble(),0)+" °C",Modifier.weight(1f),tone)
+                HomeMetric("MOS 温度",homeNum(shown?.mos?.toDouble(),0)+" °C",Modifier.weight(1f),tone)
+                HomeMetric("电芯压差",homeNum(shown?.delta?.toDouble(),0)+" mV",Modifier.weight(1f),if(live&&Reminder.DELTA in data.d.reminders)MetricTone.ORANGE else tone)
+            }
+        }
+        if(charging!=null){
+            HomeCard(if(charging.evidence?.chargeProof?.phase==ChargePhase.PAUSED)"充入暂停 · 待确认" else "本次充入记录","home-charge-active",onCharge){
+                HomeSmall("电池侧实测 · 不等同于电网账单")
+                Row(Modifier.fillMaxWidth()){
+                    HomeMetric("已充入",homeNum(charging.chargeAh,2)+" Ah",Modifier.weight(1f))
+                    HomeMetric("实测电量",homeNum(charging.chargeWh/1000,3)+" kWh",Modifier.weight(1f))
+                    HomeMetric("有效时长",homeDuration(charging.seconds),Modifier.weight(1f))
+                }
+                HomeSmall("SOC ${charging.startSoc}% → ${charging.endSoc}% · 来源以充电详情为准")
+            }
+        }else if(currentRide!=null){
+            HomeCard("本次骑行","home-ride-active",onRide){
+                Row(Modifier.fillMaxWidth()){
+                    HomeMetric(if(data.speedEstimated)"预估时速" else "实时车速",homeNum(data.speed,0)+" km/h",Modifier.weight(1f))
+                    HomeMetric("电池功率",homeNum(b?.power?.div(1000.0),2)+" kW",Modifier.weight(1f))
+                    HomeMetric("行程里程",homeNum(currentRide.km,2)+" km",Modifier.weight(1f))
+                }
+                Row(Modifier.fillMaxWidth()){
+                    HomeMetric("净耗电量",homeNum(currentRide.netWh/1000,3)+" kWh",Modifier.weight(1f))
+                    HomeMetric("平均电耗",homeNum(currentRide.consumption,1)+" Wh/km",Modifier.weight(1f))
+                }
+                currentRide.samplingLabel?.let{HomeSmall(it,MetricTone.ORANGE)}
+            }
+        }else{
+            val now=System.currentTimeMillis()
+            val day=Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).toLocalDate()
+            val today=remember(data.rows,data.pack,day){HomePresentation.rideTotals(data.rows,data.pack,now)}
+            HomeCard("今日骑行","home-ride-summary",onRide){
+                if(!data.history.loaded||data.history.error!=null)HomeSmall(data.history.error?:"正在读取历史…")
+                else if(data.pack==null)HomeSmall("尚未选择电池")
+                else if(today.first.isEmpty())HomeSmall("今日暂无已记录骑行")
+                else{
+                    val totals=today.second
+                    Row(Modifier.fillMaxWidth()){
+                        HomeMetric("记录里程",homeNum(totals.km,2)+" km",Modifier.weight(1f))
+                        HomeMetric("净耗电量",homeNum((totals.discharged-totals.returned)/1000,3)+" kWh",Modifier.weight(1f))
+                        HomeMetric("有效平均电耗",homeNum(totals.whPerKm,1)+" Wh/km",Modifier.weight(1f))
+                    }
+                    HomeSmall("${today.first.size} 次 · 按已记录行程统计"+if(today.first.any{it.estimatedMetrics})" · 含部分采样" else "")
+                }
+                val last=SessionStats.displayRide(data.pack,null,data.rows)
+                last?.let{HomeSmall("最近骑行 "+homeTime(it.end)+" · "+homeNum(it.km,2)+" km")}
+            }
+            val recent=remember(data.rows,data.pack,data.bills,data.links){
+                if(data.pack==null)null else ChargeContinuity.group(data.rows.filter{it.pack==data.pack},data.links,data.bills.keys).firstOrNull{it.kind==SessionKind.CHARGE&&it.qualified}
+            }
+            HomeCard("最近充入记录","home-charge-summary",onCharge){
+                if(!data.history.loaded||data.history.error!=null)HomeSmall(data.history.error?:"正在读取历史…")
+                else if(recent==null)HomeSmall("暂无已记录充入")
+                else{
+                    val bill=data.bills[recent.id]
+                    HomeSmall(homeTime(recent.end)+" · "+if(bill!=null)"已确认外部充电" else "充入来源以详情为准")
+                    Row(Modifier.fillMaxWidth()){
+                        HomeMetric("实测充入",homeNum(recent.chargeAh,2)+" Ah",Modifier.weight(1f))
+                        HomeMetric("电池侧电量",homeNum(recent.chargeWh/1000,3)+" kWh",Modifier.weight(1f))
+                        HomeMetric("实付费用",bill?.actualPaid?.let{"¥"+homeNum(it,2)}?:"—",Modifier.weight(1f))
+                    }
+                    HomeSmall("有效时长 "+homeDuration(recent.seconds)+" · SOC ${recent.startSoc}% → ${recent.endSoc}%")
+                    if(recent.gapEnd||recent.evidence?.chargeProof?.let{it.gaps>0||it.inferred}==true)HomeSmall("含未知区间或推定续接 · 详见记录",MetricTone.ORANGE)
+                }
+            }
+        }
+        DeviceLink("查看动态续航与能量",tag="home-energy",onClick=onEnergy)
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp)){
+            Button(onClick=onInstrument,modifier=Modifier.weight(1f).testTag("home-instrument")){Text("实时仪表",fontSize=13.sp)}
+            OutlinedButton(onClick=onDevices,modifier=Modifier.weight(1f)){Text("连接设备",fontSize=13.sp)}
+        }
+        OutlinedButton(onClick=onOverlay,enabled=data.d.active||data.d.overlay,modifier=Modifier.fillMaxWidth()){Text(if(data.d.overlay)"关闭悬浮窗" else "开启悬浮窗",fontSize=13.sp)}
+        if(data.d.overlayStatus.isNotEmpty())HomeSmall(data.d.overlayStatus)
+    }
+}

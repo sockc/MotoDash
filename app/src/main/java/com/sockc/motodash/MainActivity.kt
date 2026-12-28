@@ -137,7 +137,7 @@ private val LocalDynamicMetricColors=staticCompositionLocalOf{true}
         fun line(x:Float,y:Float,a:Float,b:Float)=drawLine(c,pt(x,y),pt(a,b),1.8f*u,StrokeCap.Round)
         fun rect(x:Float,y:Float,w:Float,h:Float)=drawRoundRect(c,pt(x,y),Size(w*u,h*u),androidx.compose.ui.geometry.CornerRadius(2*u),style=Stroke(1.7f*u))
         when(index){
-            0->{drawArc(c,180f,180f,false,pt(3f,5f),Size(18*u,18*u),style=Stroke(1.8f*u,cap=StrokeCap.Round));line(12f,14f,17f,9f);drawCircle(c,1.5f*u,pt(12f,14f))}
+            0->{line(3f,10f,12f,3f);line(12f,3f,21f,10f);line(5f,9f,5f,21f);line(19f,9f,19f,21f);line(5f,21f,19f,21f);line(10f,21f,10f,15f);line(14f,21f,14f,15f);line(10f,15f,14f,15f)}
             1->{rect(3f,6f,17f,12f);line(22f,10f,22f,14f);line(7f,9f,7f,15f);line(10f,9f,10f,15f);line(13f,9f,13f,15f)}
             2->{line(4f,19f,20f,19f);line(6f,16f,6f,11f);line(12f,16f,12f,7f);line(18f,16f,18f,3f)}
             3->{line(12f,3f,12f,21f);line(12f,3f,19f,9f);line(19f,9f,5f,18f);line(5f,6f,19f,15f);line(19f,15f,12f,21f)}
@@ -866,7 +866,10 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     if(full){RideFullscreen(m){full=false};return}
     val conf=LocalConfiguration.current
     val wide=conf.screenWidthDp>conf.screenHeightDp&&conf.screenWidthDp>=480
-    val labels=listOf("仪表","电池","统计","设备","设置")
+    val labels=listOf("首页","电池","统计","设备","设置")
+    var instrument by rememberSaveable{mutableStateOf(false)}
+    BackHandler(tab==0&&instrument){instrument=false}
+    val vehicleName=vehicle.selectedName?:context.getSharedPreferences("motodash",Context.MODE_PRIVATE).getString(VehicleProbeService.SAVED_NAME,null)?:"我的车辆"
     var historyTab by rememberSaveable{mutableStateOf(false)}
     var batteryTab by rememberSaveable{mutableIntStateOf(0)}
     var logTab by rememberSaveable(pack){mutableIntStateOf(0)}
@@ -889,12 +892,12 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     }
     BackHandler(tab==4&&settingsPage.isNotEmpty()){closeSettings()}
     val scroll=rememberScrollState()
-    LaunchedEffect(tab,settingsPage){scroll.scrollTo(0)}
+    LaunchedEffect(tab,settingsPage,instrument){scroll.scrollTo(0)}
     Scaffold(containerColor=bg,bottomBar={if(!wide)NavigationBar(containerColor=panel){
-        labels.forEachIndexed{i,label->NavigationBarItem(selected=tab==i,onClick={if(i!=tab){settingsFromDevice=false;tab=i}},icon={NavGlyph(i,tab==i)},label={Text(label,fontSize=11.sp)})}
+        labels.forEachIndexed{i,label->NavigationBarItem(selected=tab==i,onClick={if(i==0){instrument=false};if(i!=tab){settingsFromDevice=false;tab=i}},icon={NavGlyph(i,tab==i)},label={Text(label,fontSize=11.sp)})}
     }}){inset->
         Row(Modifier.fillMaxSize().padding(inset)){
-            if(wide)NavigationRail(containerColor=panel){labels.forEachIndexed{i,label->NavigationRailItem(selected=tab==i,onClick={if(i!=tab){settingsFromDevice=false;tab=i}},icon={NavGlyph(i,tab==i)},label={Text(label,fontSize=10.sp)})}}
+            if(wide)NavigationRail(containerColor=panel){labels.forEachIndexed{i,label->NavigationRailItem(selected=tab==i,onClick={if(i==0){instrument=false};if(i!=tab){settingsFromDevice=false;tab=i}},icon={NavGlyph(i,tab==i)},label={Text(label,fontSize=10.sp)})}}
             if(tab==1){
                 Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal=10.dp,vertical=6.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
@@ -933,12 +936,17 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                     }
                 }
             }else Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal=10.dp,vertical=6.dp).verticalScroll(scroll),verticalArrangement=Arrangement.spacedBy(6.dp)){
-                if(tab!=4||settingsPage.isEmpty())Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
+                if(tab==0&&instrument)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    TextButton(onClick={instrument=false},contentPadding=PaddingValues(horizontal=4.dp)){Text("‹ 首页")}
+                    Text("实时仪表",Modifier.weight(1f),fontSize=18.sp,fontWeight=FontWeight.Bold)
+                    DeviceStatus(DevicePresentation.bms(d.status,d.active,b!=null))
+                }
+                else if(tab!=0&&(tab!=4||settingsPage.isEmpty()))Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
                     Text(if(tab==4)"设置" else labels[tab],fontSize=20.sp,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
                     if(tab!=4&&tab!=3)StatusLabel(if(b!=null)"BMS 在线 · "+batteryMode(b) else d.status,b!=null)
                 }
                 when(tab){
-                    0->{
+                    0->if(instrument){
                         DashboardPanel(m,settings,wide,{tab=3})
                         
                         TripSummary(m.trip,m.d.tripLive?.id==m.trip?.id&&m.trip!=null)
@@ -948,7 +956,12 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                         }
                         if(d.overlayStatus.isNotEmpty())Text(d.overlayStatus,fontSize=11.sp,color=muted)
                         ChargingPanel(b,speed,session=liveCharge,onOpen={batteryTab=1;tab=1},selected=selectedBattery)
-                        
+                    }else{
+                        val all=remember(combined,trip){(listOfNotNull(trip)+combined).distinctBy{it.id}}
+                        HomeOverview(HomeData(d,vehicle,vehicleName,pack,b,cachedBattery,selectedBattery,m.range,speed,speedEstimated,prefs,trip,liveCharge,sessions,all,bills,links),
+                            onDevices={tab=3},onBattery={batteryTab=0;tab=1},onEnergy={batteryTab=2;tab=1},
+                            onCharge={batteryTab=1;tab=1},onRide={historyTab=true;tab=2},
+                            onAlarms={batteryTab=4;logTab=1;tab=1},onInstrument={instrument=true},onOverlay=onOverlay)
                     }
                     2->{
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){

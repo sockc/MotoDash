@@ -1,0 +1,44 @@
+package com.sockc.motodash
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+
+class HomeOverviewTest{
+    @get:Rule val compose=createComposeRule()
+    @Test fun offlineSnapshotNeverSignalsOnlineAndHistoricalEventOpensExactFocus(){
+        val b=Battery(77.37,0.2,72,135.0,97.1,15,listOf(3866,3870),listOf(15),16,15,0L,0L,0,1,1)
+        val focus=EventFocus.of("pack",1000L,"SOC/Ah 跳变")
+        var event:EventFocus?=null
+        var bell=0
+        var device=0
+        var instrument=0
+        compose.setContent{
+            MaterialTheme{
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())){
+                    HomeOverviewContent(HomeData(d=Dashboard(status="离车休眠",reminders=setOf(Reminder.DELTA)),pack="pack",snapshot=OfflineBattery(b,2000L),
+                        display=BatteryDisplay(97.1,135.0,72.0,2000L,"BMS 参考",false,BatteryConfidence.LOW,true),range=168.0,history=SessionHistory(loaded=true)),
+                        listOf(HomeNotice("SOC/Ah 跳变","剩余变化 3.528 Ah",MetricTone.MUTED,focus)),true,false,
+                        {device++},{},{},{},{},{bell++},{instrument++},{},{event=it})
+                }
+            }
+        }
+        compose.onNodeWithText("离线 · 当前异常未知").assertExists()
+        compose.onNodeWithText("电池历史快照").assertExists()
+        compose.onNodeWithText("电芯压差提醒").assertDoesNotExist()
+        compose.onNodeWithText("SOC/Ah 跳变").performScrollTo().performClick()
+        compose.runOnIdle{assertEquals(focus,event)}
+        compose.onNodeWithTag("home-notice-center").performScrollTo().performClick()
+        compose.runOnIdle{assertEquals(1,bell)}
+        compose.onNodeWithTag("home-device-status").performScrollTo().performClick()
+        compose.runOnIdle{assertEquals(1,device)}
+        compose.onNodeWithTag("home-instrument").performScrollTo().performClick()
+        compose.runOnIdle{assertEquals(1,instrument)}
+    }
+}

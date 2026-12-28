@@ -79,6 +79,12 @@ object BmsArchiveStore{
         }
         return out
     }
+    /** Read-only bounded home query. No extra sampling, persistence, or event detection. */
+    internal fun recentHomeEvents(context:Context,pack:String,window:HistoryWindow):List<BatteryLogPoint>{
+        val out=mutableListOf<BatteryLogPoint>()
+        db(context).readableDatabase.rawQuery("SELECT "+telemetryColumns+" FROM telemetry WHERE pack=? AND at BETWEEN ? AND ? AND (event LIKE 'BMS %' OR event LIKE 'SOC%' OR event LIKE 'Ah%') ORDER BY at DESC,event ASC LIMIT 80",arrayOf(pack,window.from.toString(),window.to.toString())).use{c->while(c.moveToNext())out+=readPoint(c)}
+        return out
+    }
     fun visitTelemetry(context:Context,pack:String,window:HistoryWindow,events:Boolean=false,eventOnly:Boolean=false,visit:(BatteryLogPoint)->Unit){
         val filter=if(eventOnly)" AND event != '' AND event != '跳变前' AND event != '跳变后'" else telemetryWhere(events,false)
         db(context).readableDatabase.rawQuery("SELECT "+telemetryColumns+" FROM telemetry WHERE pack=? AND at BETWEEN ? AND ?"+filter+" ORDER BY at ASC,CASE WHEN event='连接/恢复' THEN 0 ELSE 1 END,event ASC",arrayOf(pack,window.from.toString(),window.to.toString())).use{c->while(c.moveToNext())visit(readPoint(c))}
