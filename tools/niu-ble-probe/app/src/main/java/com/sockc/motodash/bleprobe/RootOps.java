@@ -15,13 +15,17 @@ final class RootOps {
         boolean ok(){return code==0;}
         boolean launched(){return ok()&&Pattern.compile("(?m)^Status: ok\\s*$").matcher(output).find()&&!output.contains("Error:")&&!output.contains("Exception");}
         boolean root(){return ok()&&output.trim().equals("0");}
+        String launchDiagnostic(){
+            return "su="+path+" exit="+code+(error.isEmpty()?"":" error="+clean(error))+(output.isEmpty()?"":" output="+clean(output,900));
+        }
         String diagnostic(boolean includeOutput){
             return "su="+path+" exit="+code+(error.isEmpty()?"":" error="+clean(error))+(includeOutput&&!output.isEmpty()?" output="+clean(output):"");
         }
     }
-    static String clean(String s){
+    static String clean(String s){return clean(s,240);}
+    private static String clean(String s,int max){
         s=s.replaceAll("[\\r\\n\\t]+"," ").replaceAll("(?i)([0-9a-f]{2}:){5}[0-9a-f]{2}","[MAC]");
-        return s.length()>240?s.substring(0,240):s;
+        return s.length()>max?s.substring(0,max):s;
     }
     private Result run(String command,int seconds){
         String[] choices=selected==null?SU:new String[]{selected};
@@ -49,7 +53,19 @@ final class RootOps {
         return last;
     }
     Result check(){return run("id -u",20);}
-    Result startOfficial(){return run("am start -W --user 0 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "+PKG,20);}
+    static boolean validLauncher(String component,String category){
+        return component!=null&&component.matches("com\\.niu\\.cloud/[A-Za-z_$][A-Za-z0-9_$.]*")
+            &&("android.intent.category.LAUNCHER".equals(category)||"android.intent.category.INFO".equals(category));
+    }
+    static String launcherCommand(String component,String category){
+        if(!validLauncher(component,category))return null;
+        // Exact public launcher from PackageManager only; quote even valid '$' in nested classes.
+        return "am start -W --user 0 -a android.intent.action.MAIN -c "+category+" -f 0x10000000 -n '"+component+"'";
+    }
+    Result startOfficial(String component,String category){
+        String command=launcherCommand(component,category);
+        return command==null?new Result("none",-7,"","无合规公开启动入口"):run(command,20);
+    }
     Result stop(){return run("am force-stop --user 0 "+PKG,10);}
     static final class State {
         final boolean verified;final String diagnostic;
