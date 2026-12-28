@@ -92,17 +92,17 @@ class VehicleProbeService:Service(){
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
         val command=intent ?: run{stopSelf();return START_NOT_STICKY}
         val action=command.action
-        if(action==null||action==STOP){if(action==STOP){smartInit.cancel("用户主动断开 · 自动初始化授权已撤销");paused=true;MonitorService.verifiedVehicleSpeed.value=null};stopSelf();return START_NOT_STICKY}
+        if(action==null||action==STOP){if(action==STOP){smartInit.cancel("用户主动断开 · 暂停监听，长期授权保留");paused=true;MonitorService.verifiedVehicleSpeed.value=null};stopSelf();return START_NOT_STICKY}
         if(action==CLEAR){MonitorService.verifiedVehicleSpeed.value=null;state.update{it.copy(frames=emptyList(),received=0,startedAt=now(),candidate=CandidateSpeedStats(),channels=emptyMap(),events=emptyList())};event("capture cleared; active subscriptions retained");if(!foreground)stopSelf();return START_NOT_STICKY}
         if(!allowed()){setStatus("缺少蓝牙权限");stopSelf();return START_NOT_STICKY}
         if(!ensureForeground())return START_NOT_STICKY
         when(action){
-            SCAN -> {smartInit.cancel("重新扫描车辆 · 旧授权已撤销");paused=true;managed.value=false;autoSubscribe=false;scan()}
+            SCAN -> {smartInit.cancel("重新扫描车辆 · 暂停监听");paused=true;managed.value=false;autoSubscribe=false;scan()}
             CONNECT -> {
                 val target=command.getStringExtra("address")
                 val device=state.value.devices.firstOrNull{it.address==target}
                 if(device!=null){
-                    if(NiuAutoSession.grant?.address!=null&&NiuAutoSession.grant?.address!=device.address)smartInit.cancel("切换车辆 · 旧授权已撤销")
+                    if((NiuAutoSettings.address(this)!=null&&NiuAutoSettings.address(this)!=device.address)||(NiuAutoSession.grant?.address!=null&&NiuAutoSession.grant?.address!=device.address))smartInit.cancel("切换车辆 · 旧授权已撤销",forget=true)
                     paused=false
                     prefs.edit().putString(SAVED_ADDRESS,device.address).putString(SAVED_NAME,device.name).apply()
                     managed.value=MonitorService.data.value.active
@@ -123,7 +123,7 @@ class VehicleProbeService:Service(){
                 val paired=addr?.let{runCatching{adapter.getRemoteDevice(it).bondState==BluetoothDevice.BOND_BONDED}.getOrDefault(false)}==true
                 smartInit.authorize(addr,paired,action==AUTHORIZE_SMART)
             }
-            REVOKE_INIT -> smartInit.cancel()
+            REVOKE_INIT -> smartInit.cancel("用户关闭自动初始化",forget=true)
             SUBSCRIBE -> command.getStringExtra("characteristic")?.let{select(it,true)}
             UNSUBSCRIBE -> {autoSubscribe=false;command.getStringExtra("characteristic")?.let{select(it,false)}}
         }

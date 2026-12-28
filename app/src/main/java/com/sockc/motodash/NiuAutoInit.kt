@@ -11,19 +11,20 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
- * One in-memory consent for the already selected, bonded vehicle. Never restored from preferences
- * or backups. The existing VehicleProbeService remains the only GATT owner.
+ * A separately confirmed local long-term opt-in is bound to the selected bonded vehicle.
+ * Runtime grants remain short and are recreated only on the same live subscription.
+ * The existing VehicleProbeService remains the only GATT owner.
  */
 internal object NiuAutoSession {
-    internal class Grant(val address:String,val started:Long,val policy:SmartPolicy){var wakeWindows=0}
+    internal class Grant(val address:String,val started:Long,val policy:SmartPolicy,val persistent:Boolean){var wakeWindows=0}
     @Volatile internal var grant:Grant?=null
         private set
     @Volatile private var holdUntil=0L
     val rootBusy=AtomicBoolean(false)
-    data class Ui(val authorized:Boolean=false,val mode:String="STABLE",val status:String="未授权 · 被动监听",
+    data class Ui(val authorized:Boolean=false,val mode:String="STABLE",val status:String="未授权 · 被动监听",val longEnabled:Boolean=false,
         val launches:Int=0,val verified:Boolean=false,val postSpeed:Long=0,val postOther:Long=0,
         val reason:String="—",val postState:String="NOT_VERIFIED") {
-        fun report()="Smart BLE V0.7.1 integration · mode=$mode authorized=$authorized launches=$launches stopReason=$reason stopVerified=$verified postStopState=$postState validSinceVerifiedStop=$postSpeed qualifiedOtherSinceStop=$postOther · $status"
+        fun report()="Smart BLE V0.27 · mode=$mode authorized=$authorized longEnabled=$longEnabled launches=$launches stopReason=$reason stopVerified=$verified postStopState=$postState validSinceVerifiedStop=$postSpeed qualifiedOtherSinceStop=$postOther · $status"
     }
     val ui=MutableStateFlow(Ui())
     fun valid(g:Grant?,now:Long=SystemClock.elapsedRealtime())=
@@ -31,17 +32,43 @@ internal object NiuAutoSession {
     fun hold(now:Long)=valid(grant,now)&&now<holdUntil
     internal fun holdUntil(until:Long){holdUntil=until}
     internal fun update(message:String){ui.value=ui.value.copy(status=message,authorized=valid(grant))}
-    internal fun install(address:String,smart:Boolean){
-        val g=Grant(address,SystemClock.elapsedRealtime(),SmartPolicy(smart))
+    internal fun refresh(c:Context){
+        val saved=c.getSharedPreferences("motodash",Context.MODE_PRIVATE).getString(VehicleProbeService.SAVED_ADDRESS,null)
+        val stored=NiuAutoSettings.address(c)
+        val enabled=stored!=null&&stored==saved
+        if(stored!=null&&stored!=saved){disable(c,"已更换原车车辆 · 旧长期授权已关闭");return}
+        if(!enabled&&grant?.persistent==true)revokeRuntime("长期授权不存在 · 保留被动监听")
+        val current=ui.value
+        ui.value=current.copy(longEnabled=enabled,authorized=valid(grant),
+            status=if(enabled&&!current.longEnabled&&!valid(grant))"长期授权已保存 · 等待同车连接" else current.status)
+    }
+    internal fun install(c:Context,address:String,smart:Boolean,persistent:Boolean){
+        val g=Grant(address,SystemClock.elapsedRealtime(),SmartPolicy(smart),persistent)
         grant=g;holdUntil=0
-        ui.value=Ui(true,g.policy.mode(),"Root 已授权 · 等待锁屏和原车数据")
+        ui.value=Ui(authorized=true,mode=g.policy.mode(),status="Root 已授权 · 等待锁屏和原车数据",longEnabled=NiuAutoSettings.address(c)==address)
         Handler(Looper.getMainLooper()).postDelayed({
-            if(grant===g)revoke("4 小时授权到期 · 保留被动监听")
+            if(grant===g)revokeRuntime(if(ui.value.longEnabled)"当前运行授权到期 · 下次同车连接自动恢复" else "4 小时实验授权到期 · 保留被动监听")
         },SmartPolicy.SESSION_MS)
     }
-    internal fun revoke(message:String){
+    internal fun prepare(c:Context,address:String,paired:Boolean){
+        refresh(c)
+        if(!paired){if(grant?.address==address)revokeRuntime("车辆未配对 · 暂停自动初始化");return}
+        val g=grant
+        if(g!=null&&valid(g)&&g.address==address&&SystemClock.elapsedRealtime()-g.started<SmartPolicy.SESSION_MS-SmartPolicy.INIT_WAIT_MS)return
+        if(g!=null)revokeRuntime("本次运行授权结束")
+        if(NiuAutoSettings.matches(c,address,paired)){
+            install(c,address,false,true)
+            update("已恢复长期稳定授权 · 等待锁屏和原车数据")
+        }
+    }
+    internal fun revokeRuntime(message:String){
         grant?.policy?.cancel();grant=null;holdUntil=0
         ui.value=ui.value.copy(authorized=false,status=message)
+    }
+    internal fun disable(c:Context,message:String="已关闭长期自动初始化"){
+        revokeRuntime(message)
+        val ok=NiuAutoSettings.disable(c)
+        ui.value=ui.value.copy(longEnabled=false,status=if(ok)message else "本次已暂停 · 保存关闭状态失败，请重试关闭")
     }
 }
 
@@ -85,11 +112,13 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
     private val expiry=Runnable{expire()}
     private fun log(s:String){event("Smart BLE · "+s);NiuAutoSession.update(s)}
     private fun eligible(g:NiuAutoSession.Grant?,l:BluetoothGatt?,e:Long):Boolean=
-        !closed&&l!=null&&link===l&&epoch==e&&bonded&&address==g?.address&&NiuAutoSession.valid(g)&&owner()
+        !closed&&l!=null&&link===l&&epoch==e&&bonded&&address==g?.address&&NiuAutoSession.valid(g)&&owner()&&
+            (!g!!.persistent||NiuAutoSettings.matches(c,address,bonded))&&
+            c.getSharedPreferences("motodash",Context.MODE_PRIVATE).getString(VehicleProbeService.SAVED_ADDRESS,null)==address
     private fun releaseWake(){wake?.let{runCatching{if(it.isHeld)it.release()}};wake=null}
     private fun coldWake(){
         val g=NiuAutoSession.grant?:return
-        if(!NiuAutoSession.valid(g)||g.wakeWindows>=SmartPolicy.MAX_WAKE_WINDOWS||wake!=null)return
+        if(!NiuAutoSession.valid(g)||g.wakeWindows>=SmartPolicy.MAX_WAKE_WINDOWS||wake!=null||NiuAutoSettings.launchRemaining(c)>SmartPolicy.LAUNCH_COOLDOWN_MS||!NiuAutoSettings.reserveWake(c))return
         try{
             val p=c.getSystemService(PowerManager::class.java)?:return
             wake=p.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"MotoDash:VehicleInit").apply{
@@ -122,21 +151,26 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
                 NiuAutoSession.rootBusy.set(false)
                 if(closed||epoch!=e)return@post
                 if(!r.root()){log("Root 未获授权 · 保留手动激活");return@post}
-                if(screen().action()!=SmartPolicy.ScreenStop.CANCEL){log("授权期间屏幕状态变化，请重新确认");return@post}
-                NiuAutoSession.install(target,smart)
+                if(screen().action()!=SmartPolicy.ScreenStop.CANCEL||address!=target||!bonded){log("授权期间车辆或屏幕状态变化，请重新确认");return@post}
+                if(!smart&&!NiuAutoSettings.enable(c,target)){log("无法保存长期授权 · 未启用");return@post}
+                NiuAutoSession.install(c,target,smart,!smart)
                 attempted=false;reviews=0
                 if(link!=null&&address==target&&!hasSpeed){coldWake();schedule(0)}
+                else if(hasSpeed)log("原车已有有效车速 · 无需启动官方，下次自动恢复")
             }
         },"niu-root-consent").start()
     }
-    fun cancel(message:String="用户撤销自动初始化"){
+    fun cancel(message:String="用户撤销自动初始化",forget:Boolean=false){
         epoch++;screenEpoch++;launchAllowed=false;launchPending=false;stopPending=false
-        h.removeCallbacks(review);clearArm();NiuAutoSession.revoke(message);event("Smart BLE · "+message)
+        h.removeCallbacks(review);clearArm()
+        if(forget)NiuAutoSession.disable(c,message)else NiuAutoSession.revokeRuntime(message)
+        event("Smart BLE · "+message)
     }
     fun subscribed(l:BluetoothGatt,addr:String,isBonded:Boolean){
         detached()
         link=l;address=addr;bonded=isBonded;hasSpeed=false;subscribedAt=now()
         attempted=false;reviews=0;frameStats=ProbeStats()
+        NiuAutoSession.prepare(c,addr,isBonded)
         NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(verified=false,postSpeed=0,postOther=0,reason="—",postState="NOT_VERIFIED")
         if(NiuAutoSession.valid(NiuAutoSession.grant)&&NiuAutoSession.grant?.address==addr&&isBonded){
             coldWake();schedule(20000)
@@ -156,7 +190,10 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
         if(!eligible(g,l,e)||g==null||hasSpeed||attempted){NiuAutoSession.holdUntil(0);releaseWake();return}
         if(reviews>=SmartPolicy.MAX_REVIEWS){NiuAutoSession.holdUntil(0);releaseWake();return}
         reviews++
-        val remain=g.policy.launchRemaining(now())
+        val remain=maxOf(g.policy.launchRemaining(now()),NiuAutoSettings.launchRemaining(c))
+        if(remain>SmartPolicy.LAUNCH_COOLDOWN_MS){
+            NiuAutoSession.holdUntil(0);releaseWake();log("跨进程启动预算/时钟限制 · 等待下次同车连接");return
+        }
         // A fresh GPS movement reading suppresses a launch; silence alone never reconnects.
         val moving=MonitorService.gpsReference.value?.let{it.fresh(now())&&it.kmh>=2}==true
         if(screen().action()!=SmartPolicy.ScreenStop.ALLOW||moving||remain>0||NiuAutoSession.rootBusy.get()){
@@ -166,7 +203,7 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
         }
         if(!g.policy.autoAvailable()){NiuAutoSession.holdUntil(0);releaseWake();log("本次授权的初始化次数已用完");return}
         if(!NiuAutoSession.rootBusy.compareAndSet(false,true)){schedule(5000);return}
-        if(!g.policy.reserveAutoLaunch(now())){NiuAutoSession.rootBusy.set(false);NiuAutoSession.holdUntil(0);releaseWake();return}
+        if(!g.policy.reserveAutoLaunch(now())||!NiuAutoSettings.reserveLaunch(c)){NiuAutoSession.rootBusy.set(false);NiuAutoSession.holdUntil(0);releaseWake();return}
         attempted=true;launchAllowed=true;launchPending=true
         NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(launches=g.policy.automaticLaunches())
         log("锁屏初始化 · 先核验官方 App 已停止")

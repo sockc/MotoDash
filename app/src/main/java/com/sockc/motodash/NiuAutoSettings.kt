@@ -1,0 +1,60 @@
+package com.sockc.motodash
+
+import android.content.Context
+
+/** Rolling wall-clock attempt budget survives process death/reboot. Clock rollback fails closed.
+ * The existing SmartPolicy also keeps the monotonic per-link/4h policy in memory. */
+internal object NiuInitBudget {
+    const val WINDOW_MS=4*60*60*1000L
+    const val COOLDOWN_MS=150000L
+    const val MAX=3
+    fun parse(raw:String?):List<Long>?{
+        if(raw.isNullOrEmpty())return emptyList()
+        val values=raw.split(",").map{it.toLongOrNull()?:return null}
+        return values.takeIf{it.size<=MAX&&it.all{v->v>0}&&it.zipWithNext().all{(a,b)->a<=b}}
+    }
+    fun recent(times:List<Long>,now:Long)=times.filter{it<=now&&now-it<WINDOW_MS}
+    fun remaining(times:List<Long>?,now:Long,cooldown:Long=COOLDOWN_MS):Long{
+        if(times==null||now<=0||times.any{it>now})return WINDOW_MS
+        val active=recent(times,now)
+        val waitLast=active.lastOrNull()?.let{(cooldown-(now-it)).coerceAtLeast(0L)}?:0L
+        val waitCount=if(active.size>=MAX)WINDOW_MS-(now-active.first()) else 0L
+        return maxOf(waitLast,waitCount)
+    }
+    fun reserve(times:List<Long>?,now:Long,cooldown:Long=COOLDOWN_MS):List<Long>?{
+        if(remaining(times,now,cooldown)>0||times==null)return null
+        return recent(times,now)+now
+    }
+}
+
+/** Local-only authorization is deliberately excluded from config/history exports.
+ * Never infer consent from existing vehicle, root permission, or V0.26 runtime state. */
+internal object NiuAutoSettings {
+    const val FILE="niu_auto_init_local_v1"
+    private const val KEY="authorized_vehicle"
+    private const val LAUNCHES="launch_window"
+    private const val WAKES="wake_window"
+    @Volatile private var suspendedForProcess=false
+    private fun prefs(c:Context)=c.applicationContext.getSharedPreferences(FILE,Context.MODE_PRIVATE)
+    fun address(c:Context):String?=if(suspendedForProcess)null else prefs(c).getString(KEY,null)
+    fun matches(c:Context,addr:String?,paired:Boolean)=paired&&addr!=null&&address(c)==addr
+    fun enable(c:Context,addr:String):Boolean{
+        val ok=prefs(c).edit().putString(KEY,addr).commit()
+        suspendedForProcess=!ok
+        return ok
+    }
+    fun disable(c:Context):Boolean{
+        suspendedForProcess=true // invalidate in-process even if storage is unavailable
+        val ok=prefs(c).edit().remove(KEY).commit()
+        if(ok)suspendedForProcess=false
+        return ok
+    }
+    private fun attempts(c:Context,key:String)=NiuInitBudget.parse(prefs(c).getString(key,null))
+    fun launchRemaining(c:Context,now:Long=System.currentTimeMillis())=NiuInitBudget.remaining(attempts(c,LAUNCHES),now)
+    @Synchronized private fun reserve(c:Context,key:String,now:Long,cooldown:Long):Boolean{
+        val next=NiuInitBudget.reserve(attempts(c,key),now,cooldown)?:return false
+        return prefs(c).edit().putString(key,next.joinToString(",")).commit()
+    }
+    fun reserveLaunch(c:Context)=reserve(c,LAUNCHES,System.currentTimeMillis(),NiuInitBudget.COOLDOWN_MS)
+    fun reserveWake(c:Context)=reserve(c,WAKES,System.currentTimeMillis(),0L)
+}

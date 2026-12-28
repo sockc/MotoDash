@@ -1,0 +1,52 @@
+package com.sockc.motodash
+
+import android.content.Context
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.*
+import org.junit.Test
+
+class NiuAutoSettingsTest {
+    private val first="AA:BB:CC:DD:EE:01"
+    private val other="AA:BB:CC:DD:EE:02"
+    @Test fun persistentOptInSameBondedVehicleOnly(){
+        val i=InstrumentationRegistry.getInstrumentation()
+        val c=i.targetContext
+        val local=c.getSharedPreferences(NiuAutoSettings.FILE,Context.MODE_PRIVATE)
+        val dash=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
+        val prior=dash.getString(VehicleProbeService.SAVED_ADDRESS,null)
+        i.runOnMainSync{
+            try {
+                local.edit().clear().commit()
+                dash.edit().putString(VehicleProbeService.SAVED_ADDRESS,first).commit()
+                NiuAutoSession.revokeRuntime("reset")
+                NiuAutoSession.prepare(c,first,true)
+                assertFalse(NiuAutoSession.valid(NiuAutoSession.grant))
+                assertTrue(NiuAutoSettings.enable(c,first))
+                NiuAutoSession.prepare(c,first,true)
+                assertTrue(NiuAutoSession.valid(NiuAutoSession.grant))
+                assertEquals("STABLE",NiuAutoSession.grant!!.policy.mode())
+                NiuAutoSession.revokeRuntime("simulate process loss")
+                NiuAutoSession.prepare(c,first,true)
+                assertTrue(NiuAutoSession.valid(NiuAutoSession.grant))
+                NiuAutoSession.revokeRuntime("stop")
+                NiuAutoSession.prepare(c,first,false)
+                assertFalse(NiuAutoSession.valid(NiuAutoSession.grant))
+                dash.edit().putString(VehicleProbeService.SAVED_ADDRESS,other).commit()
+                NiuAutoSession.prepare(c,other,true)
+                assertNull(NiuAutoSettings.address(c))
+                assertFalse(NiuAutoSession.valid(NiuAutoSession.grant))
+                assertTrue(NiuAutoSettings.enable(c,other))
+                NiuAutoSession.prepare(c,other,true)
+                NiuAutoSession.disable(c)
+                assertNull(NiuAutoSettings.address(c))
+                assertFalse(NiuAutoSession.valid(NiuAutoSession.grant))
+                assertTrue(NiuAutoSettings.reserveLaunch(c))
+                assertFalse(NiuAutoSettings.reserveLaunch(c))
+            }finally{
+                NiuAutoSession.disable(c)
+                local.edit().clear().commit()
+                dash.edit().putString(VehicleProbeService.SAVED_ADDRESS,prior).commit()
+            }
+        }
+    }
+}
