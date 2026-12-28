@@ -40,7 +40,7 @@ private fun associated(c:Context,address:String?):Boolean{
     }.getOrDefault(false)
 }
 @Suppress("DEPRECATION")
-@Composable fun AutoWakePanel(){
+@Composable internal fun DeviceAutoWakePanel(){
     val c=LocalContext.current
     val prefs=remember(c){c.getSharedPreferences("motodash",Context.MODE_PRIVATE)}
     val d by MonitorService.data.collectAsState()
@@ -70,37 +70,40 @@ private fun associated(c:Context,address:String?):Boolean{
             },Handler(Looper.getMainLooper()))
         }catch(ex:Exception){message="关联启动失败 · "+ex.javaClass.simpleName}
     }
-    Text("车机自动唤醒",fontWeight=FontWeight.Bold)
-    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-        Column(Modifier.weight(1f)){Text("打开车机 MotoDash 自动连接");Text("只连接已保存 BMS，沿用上次通道和协议",fontSize=12.sp)}
-        Switch(enabled,{enabled=it;prefs.edit().putBoolean("aa_auto_wake",it).apply()})
-    }
-    Text(if(address==null)"未保存保护板，请先手动连接一次" else "已保存保护板 · "+d.antChannel.title,fontSize=12.sp)
-    Text("后台蓝牙权限 · "+if(linked)"已授权" else "未授权",fontSize=12.sp)
-    OutlinedButton(onClick={associate()},enabled=address!=null&&!linked,modifier=Modifier.fillMaxWidth()){Text("授权后台蓝牙")}
-    if(linked)OutlinedButton(onClick={
-        runCatching{
-            val manager=c.getSystemService(CompanionDeviceManager::class.java)
-            if(Build.VERSION.SDK_INT>=33)manager.myAssociations.filter{it.deviceMacAddress?.toString()?.equals(address,true)==true}.forEach{manager.disassociate(it.id)}
-            else address?.let{manager.disassociate(it)}
-        }.onSuccess{message="已解除伴侣关联"}.onFailure{message="解除失败"}
-        revision++
-    },modifier=Modifier.fillMaxWidth()){Text("撤销后台蓝牙关联")}
-    if(Build.VERSION.SDK_INT>=29){
-        val bg=c.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION)==PackageManager.PERMISSION_GRANTED
-        Text(if(bg)"后台定位：已授权" else "后台定位：未授权 · 不影响 BMS 数据；车机冷启动 GPS 可能受限",fontSize=12.sp)
-        OutlinedButton(onClick={runCatching{c.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+c.packageName))) }},modifier=Modifier.fillMaxWidth()){Text("系统权限设置 · 可选始终允许定位")}
-    }
-    UiHelp("仅自动唤醒，不绕过系统强行停止。若后台启动被拦截，停车后点击手机恢复通知。","自动唤醒说明")
-    var showDetails by remember{mutableStateOf(false)}
-    TextButton(onClick={showDetails=!showDetails}){Text(if(showDetails)"收起唤醒诊断" else "展开唤醒诊断")}
-    if(showDetails)Text(diag.report()+"\nmonitor="+d.status+"\ngps="+d.gpsStatus,fontSize=12.sp)
-    if(message.isNotEmpty())Text(message,fontSize=12.sp)
-    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-        OutlinedButton(onClick={AutoWake.request(c,WakeSource.PHONE,true)},modifier=Modifier.weight(1f)){Text("重试连接")}
-        OutlinedButton(onClick={
-            c.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("MotoDash 唤醒诊断",diag.report()+"\nmonitor="+d.status+"\ngps="+d.gpsStatus+"\ncompanion="+linked))
-        },modifier=Modifier.weight(1f)){Text("复制诊断")}
+    DeviceSwitch("车机启动自动连接",enabled,{enabled=it;prefs.edit().putBoolean("aa_auto_wake",it).apply()})
+    DeviceDisclosure("后台权限与定位",if(linked)"蓝牙已授权" else "蓝牙未授权","device-wake-permissions"){
+        Text(if(address==null)"未保存保护板，请先手动连接一次" else "已保存保护板 · "+d.antChannel.title,fontSize=12.sp)
+        Text("后台蓝牙权限 · "+if(linked)"已授权" else "未授权",fontSize=12.sp)
+        if(!linked)OutlinedButton(onClick={associate()},enabled=address!=null,modifier=Modifier.fillMaxWidth()){Text("授权后台蓝牙")}
+        if(linked)OutlinedButton(onClick={
+            runCatching{
+                val manager=c.getSystemService(CompanionDeviceManager::class.java)
+                if(Build.VERSION.SDK_INT>=33)manager.myAssociations.filter{it.deviceMacAddress?.toString()?.equals(address,true)==true}.forEach{manager.disassociate(it.id)}
+                else address?.let{manager.disassociate(it)}
+            }.onSuccess{message="已解除伴侣关联"}.onFailure{message="解除失败"}
+            revision++
+        },modifier=Modifier.fillMaxWidth()){Text("撤销后台蓝牙关联")}
+        if(Build.VERSION.SDK_INT>=29){
+            val bg=c.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION)==PackageManager.PERMISSION_GRANTED
+            Text(if(bg)"后台定位：已授权" else "后台定位：未授权 · 不影响 BMS 数据；车机冷启动 GPS 可能受限",fontSize=12.sp)
+            OutlinedButton(onClick={runCatching{c.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+c.packageName))) }},modifier=Modifier.fillMaxWidth()){Text("系统权限设置 · 可选始终允许定位")}
+        }
+        Text("定位 · "+d.gpsStatus+" / "+(d.speedSource?.label?:"等待有效速度"),fontSize=12.sp)
+        Text("车机自动唤醒仅连接已保存 BMS，沿用上次通道和协议。不会绕过系统强行停止；若后台启动被拦截，停车后点击恢复通知。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        if(message.isNotEmpty())Text(message,fontSize=12.sp)
+        OutlinedButton(onClick={AutoWake.request(c,WakeSource.PHONE,true)},modifier=Modifier.fillMaxWidth()){Text("重试连接")}
     }
 }
-
+internal fun deviceWakeReport(c:Context):String{
+    val d=MonitorService.data.value
+    return AutoWake.diagnostics.value.report()+"\nmonitor="+d.status+"\ngps="+d.gpsStatus+"\ncompanion="+associated(c,AutoWake.saved(c))
+}
+@Composable internal fun DeviceWakeDiagnostics(){
+    val c=LocalContext.current
+    val d by MonitorService.data.collectAsState()
+    val diag by AutoWake.diagnostics.collectAsState()
+    val linked=associated(c,AutoWake.saved(c))
+    val report=diag.report()+"\nmonitor="+d.status+"\ngps="+d.gpsStatus+"\ncompanion="+linked
+    Text(report,fontSize=11.sp)
+    OutlinedButton(onClick={copyDeviceReport(c,"MotoDash 唤醒诊断",deviceWakeReport(c))},modifier=Modifier.fillMaxWidth()){Text("复制唤醒诊断")}
+}

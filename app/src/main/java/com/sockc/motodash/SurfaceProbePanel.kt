@@ -15,7 +15,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private object AaMode{
+internal object AaMode{
     fun state(context:Context):String{
         val pm=context.packageManager
         fun enabled(clazz:Class<*>,default:Boolean)=when(pm.getComponentEnabledSetting(ComponentName(context,clazz))){
@@ -26,6 +26,12 @@ private object AaMode{
         val native=enabled(MotoSurfaceCarService::class.java,true)
         val classic=enabled(MotoCarAppService::class.java,false)
         return when{native&&!classic->"native";classic&&!native->"classic";else->"conflict"}
+    }
+    fun summary(context:Context):String{
+        val mode=when(state(context)){"native"->"原生仪表";"classic"->"经典兼容";else->"入口异常"}
+        val prefs=context.getSharedPreferences("motodash",Context.MODE_PRIVATE)
+        val theme=when(prefs.getString("aa_surface_theme","auto")){"night"->"深色";"day"->"浅色";else->"自动配色"}
+        return mode+" · "+theme
     }
     fun set(context:Context,native:Boolean){
         val pm=context.packageManager
@@ -58,7 +64,7 @@ private object AaMode{
         mode=AaMode.state(context)
     }
     Text("车机显示模式",fontWeight=FontWeight.Bold)
-    Text("停车切换模式后重新连接车机。",fontSize=12.sp)
+    Text("停车切换模式后重新连接车机。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
         FilterChip(selected=mode=="native",onClick={switch(true)},label={Text("原生仪表")})
         FilterChip(selected=mode=="classic",onClick={switch(false)},label={Text("经典兼容")})
@@ -90,7 +96,7 @@ private object AaMode{
     Text(diag.report(),fontSize=12.sp)
     Text(saved.report(),fontSize=12.sp)
     OutlinedButton(onClick={
-        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("MotoDash Surface V${BuildConfig.VERSION_NAME}",diag.report()+"\n\n"+saved.report()))
+        copyDeviceReport(context,"MotoDash Surface V${BuildConfig.VERSION_NAME}",diag.report()+"\n\n"+saved.report())
     },modifier=Modifier.fillMaxWidth()){Text("复制全部车机诊断")}
 }
 

@@ -24,7 +24,7 @@ import androidx.compose.ui.unit.sp
     Column(verticalArrangement=Arrangement.spacedBy(4.dp)){
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             Column(Modifier.weight(1f)){
-                Text("自动初始化",fontWeight=FontWeight.Bold)
+                Text("自动初始化",fontSize=13.sp,fontWeight=FontWeight.Medium)
                 Text(if(info.manualPause)"已暂停" else if(info.longEnabled)"已授权此车辆 · 重启后自动恢复" else "仅当前已配对车辆",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Switch(info.longEnabled,{enabled->
@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.sp
                 }
             },enabled=info.longEnabled||ready)
         }
+        DeviceDisclosure("初始化设置",if(aaLinked)"车机关联 · ${NiuAutoSettings.stopSeconds(c)}s" else "定时 · ${NiuAutoSettings.stopSeconds(c)}s","device-init-settings"){
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             Column(Modifier.weight(1f)){
                 Text("关联 Android Auto")
@@ -78,11 +79,21 @@ import androidx.compose.ui.unit.sp
         }+" · 车速 ${info.postSpeed} / 遥测 ${info.postOther}",fontSize=11.sp)
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
             TextButton(onClick={action(VehicleProbeService.INIT_NOW,null)},enabled=ready&&info.authorized&&!info.manualPause){Text("立即初始化")}
-            TextButton(onClick={c.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Smart BLE 诊断",info.report()+"\n"+v.events.joinToString("\n")))}){Text("复制诊断")}
+            Text("停车后操作",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.align(Alignment.CenterVertically))
+        }
+        Text("停车后可手动使用官方 App；断开小牛不会停止 BMS。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
     if(confirm)AlertDialog(onDismissRequest={confirm=false},title={Text("开启自动初始化")},
         text={Text("仅授权本机当前已配对车辆，重启后自动恢复。锁屏和解锁均可按需初始化；关联车机时使用自定义时间停止，未连接车机时保留原锁屏策略。关闭关联后每次连接最多尝试一次定时初始化。\n\nRoot 仅启动与停止小牛官方 App，已有官方进程或归属不明确时不停止。强制停止可能暂停官方通知；Thanox 配置不变。首次请停车测试。切换车辆必须重新确认。")},
         confirmButton={TextButton(onClick={confirm=false;action(VehicleProbeService.AUTHORIZE_STABLE,null)}){Text("确认授权")}},
         dismissButton={TextButton(onClick={confirm=false}){Text("取消")}})
+}
+
+@Composable internal fun NiuInitializationDiagnostics(v:VehicleState){
+    val c=LocalContext.current
+    val info by NiuAutoSession.ui.collectAsState()
+    val report=info.report()+"\n"+v.events.joinToString("\n")
+    Text(report,fontSize=11.sp)
+    OutlinedButton(onClick={copyDeviceReport(c,"Smart BLE 诊断",report)},modifier=Modifier.fillMaxWidth()){Text("复制自动初始化诊断")}
 }

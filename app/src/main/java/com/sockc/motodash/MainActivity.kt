@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -552,7 +553,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         Surface(Modifier.fillMaxSize()){Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){content()}}
     }else content()
 }
-@Composable private fun SettingsPanel(s:DashboardSettings,update:(DashboardSettings)->Unit,prefs:RidePreferences,updatePrefs:(RidePreferences)->Unit,pack:String?,stopped:Boolean,demo:()->Unit,openRelease:()->Unit,page:String,navigate:(String)->Unit,phoneTheme:String,updateTheme:(String)->Unit){
+@Composable private fun SettingsPanel(s:DashboardSettings,update:(DashboardSettings)->Unit,prefs:RidePreferences,updatePrefs:(RidePreferences)->Unit,pack:String?,stopped:Boolean,demo:()->Unit,openRelease:()->Unit,page:String,navigate:(String)->Unit,phoneTheme:String,updateTheme:(String)->Unit,canReset:Boolean,onReset:()->Unit){
     val groups=listOf("常规" to listOf("外观与屏幕","手机仪表","Android Auto"),
         "监控" to listOf("定位与行程记录"),
         "系统" to listOf("数据管理与备份","高级显示与演示","关于与更新"))
@@ -587,9 +588,27 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text("屏幕常亮",Modifier.weight(1f),fontSize=14.sp);Switch(s.keepAwake,{update(s.copy(keepAwake=it))})}
         }
         "手机仪表"->PhoneMetricSettings(s,update)
-        "Android Auto"->Rc4SurfaceSettings()
+        "Android Auto"->{
+            Card(colors=CardDefaults.cardColors(containerColor=panel)){
+                Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                    DeviceDisclosure("车机连接与显示",AaMode.summary(LocalContext.current),"aa-display-options"){SurfaceProbePanel()}
+                }
+            }
+            Rc4SurfaceSettings()
+        }
         "数据管理与备份"->RideSettings(prefs,updatePrefs,pack,stopped,demo,"backup")
-        "定位与行程记录"->Rc4RideSettings()
+        "定位与行程记录"->{
+            Rc4RideSettings()
+            DetailDisclosure("仪表统计维护"){
+                var confirmReset by rememberSaveable{mutableStateOf(false)}
+                OutlinedButton(onClick={confirmReset=true},enabled=canReset,modifier=Modifier.fillMaxWidth()){Text("清空仪表统计")}
+                Text("清空仪表统计不删除历史记录。",fontSize=11.sp,color=muted)
+                if(confirmReset)AlertDialog(onDismissRequest={confirmReset=false},title={Text("清空仪表统计？")},
+                    text={Text("仅清空当前仪表统计，不删除已保存历史。")},
+                    confirmButton={TextButton(onClick={confirmReset=false;onReset()},enabled=canReset){Text("确认清空")}},
+                    dismissButton={TextButton(onClick={confirmReset=false}){Text("取消")}})
+            }
+        }
         "高级显示与演示"->{DetailDisclosure("网页仪表"){WebDashboardPanel()};RideSettings(prefs,updatePrefs,pack,stopped,demo,"demo")}
         "关于与更新"->{Text("MotoDash V"+BuildConfig.VERSION_NAME,fontSize=20.sp,fontWeight=FontWeight.Bold);ReleasePanel(openRelease)}
     }
@@ -635,37 +654,42 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     }
     UiHelp("停车后修改，断开并重连 Android Auto 后生效。车机字体、分屏及音乐由主机管理，兼容性因车机而异。")
  }
-@Composable private fun ConnectionPanel(d:Dashboard,onScan:()->Unit,onConnect:(String,AntChannel)->Unit,onStop:()->Unit,onReset:()->Unit,now:Long){
-    Text("蚂蚁 BMS",fontWeight=FontWeight.Bold)
+@Composable private fun ConnectionPanel(d:Dashboard,live:Boolean,onScan:()->Unit,onConnect:(String,AntChannel)->Unit,onStop:()->Unit){
     var selected by rememberSaveable{mutableStateOf(d.antChannel.name)}
     LaunchedEffect(d.chosen,d.antChannel){selected=d.antChannel.name}
     val channel=AntChannel.parse(selected)
-    DetailDisclosure("连接通道 · "+channel.title){
-    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-        FilterChip(selected=channel==AntChannel.STANDARD,onClick={selected=AntChannel.STANDARD.name},label={Text("默认 FFE1")})
-        FilterChip(selected=channel==AntChannel.A,onClick={selected=AntChannel.A.name},label={Text("备用 A")})
+    val badge=DevicePresentation.bms(d.status,d.active,live)
+    val scanning=d.status.contains("扫描中")
+    val savedName=d.devices.firstOrNull{it.address==d.chosen}?.name
+    DeviceCard("bms","蚂蚁 BMS",badge,
+        (if(d.chosen!=null)(savedName?:"已保存保护板") else "尚未选择保护板")+" · "+channel.title){
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            if(d.active)OutlinedButton(onClick=onStop,modifier=Modifier.weight(1f)){Text(if(live)"断开监控" else "停止监控",fontSize=13.sp)}
+            else if(d.chosen!=null)Button(onClick={onConnect(d.chosen,channel)},modifier=Modifier.weight(1f)){Text("连接上次设备",fontSize=13.sp)}
+            if(!d.active&&d.chosen==null)Button(onClick=onScan,modifier=Modifier.weight(1f)){Text("扫描设备",fontSize=13.sp)}
+            else OutlinedButton(onClick=onScan,enabled=!scanning,modifier=Modifier.weight(1f)){Text(if(scanning)"扫描中…" else "扫描设备",fontSize=13.sp)}
+        }
+        if(DevicePresentation.bmsScanResults(d.status)){
+            d.devices.forEach{device->OutlinedButton(onClick={onConnect(device.address,channel)},modifier=Modifier.fillMaxWidth()){Text(device.name+" · "+device.rssi+" dBm",fontSize=12.sp)}}
+        }
+        if(badge.tone==DeviceTone.WARNING)Text(d.status,fontSize=11.sp,color=amber)
+        DeviceDisclosure("连接通道与详情",channel.title,"bms-channel"){
+            Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                FilterChip(selected=channel==AntChannel.STANDARD,onClick={selected=AntChannel.STANDARD.name},label={Text("默认 FFE1")})
+                FilterChip(selected=channel==AntChannel.A,onClick={selected=AntChannel.A.name},label={Text("备用 A")})
+            }
+            if(channel==AntChannel.A)Text("FFF3 发送 / FFF4 接收。仅在停车、未使用蚂蚁蓝牙屏时选择 A；使用期间蓝牙屏可能无法与保护板通信。不可用于固件升级。",fontSize=11.sp,color=amber)
+            Text("通道按电池记忆，备用 B 不使用，以免影响充电器通信。",fontSize=11.sp,color=muted)
+            if(d.active)Text("当前监控通道："+d.antChannel.title,fontSize=12.sp,color=muted)
+            if(d.active&&d.chosen!=null&&(!live||channel!=d.antChannel))OutlinedButton(onClick={onConnect(d.chosen,channel)},modifier=Modifier.fillMaxWidth()){Text("按所选通道重新连接")}
+            Text("仅发送实时及日志读请求，不修改 BMS 参数或控制车辆。首次连接请退出蚂蚁官方 App。",fontSize=11.sp,color=muted)
+        }
     }
-    if(channel==AntChannel.A)Text("FFF3 发送 / FFF4 接收。仅在停车、未使用蚂蚁蓝牙屏时选择 A；使用期间蓝牙屏可能无法与保护板通信。不可用于固件升级。",fontSize=12.sp,color=amber)
-    Text("通道按电池记忆，备用 B 不使用，以免影响充电器通信。",fontSize=11.sp,color=muted)
-    }
-    if(channel==AntChannel.A)Text("切换前请停车；可能影响蚂蚁蓝牙屏。",fontSize=12.sp,color=amber)
-    if(d.active)Text("当前监控通道："+d.antChannel.title,fontSize=12.sp,color=muted)
-    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-        Button(onClick=onScan,modifier=Modifier.weight(1f)){Text("扫描设备")}
-        d.chosen?.let{addr->OutlinedButton(onClick={onConnect(addr,channel)},modifier=Modifier.weight(1f)){Text("连接上次设备")}}
-    }
-    d.devices.forEach{device->OutlinedButton(onClick={onConnect(device.address,channel)},modifier=Modifier.fillMaxWidth()){Text(device.name+"   "+device.rssi+" dBm")}}
-    if(d.active){Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){TextButton(onClick=onStop){Text("停止监控")};TextButton(onClick=onReset){Text("清空仪表统计")}};UiHelp("清空仪表统计不删除历史记录。")}
-    Text("定位 · "+d.gpsStatus+" / "+(d.speedSource?.label?:"等待有效速度"),fontSize=12.sp,color=muted)
-    AntDiagnosticPanel(d,now)
-    UiHelp("仅发送实时及日志读请求，不修改 BMS 参数或控制车辆。首次连接请退出蚂蚁官方 App。")
 }
 @Composable private fun AntDiagnosticPanel(d:Dashboard,now:Long){
     val q=d.diagnostics
     val context=LocalContext.current
-    var expanded by rememberSaveable{mutableStateOf(false)}
-    TextButton({expanded=!expanded}){Text(if(expanded)"收起 BMS 高级诊断" else "BMS 高级诊断")}
-    if(expanded){
+    Column(verticalArrangement=Arrangement.spacedBy(4.dp)){
         val age=(now-d.batteryAt).takeIf{d.batteryAt>0&&it>=0}
         val gpsFresh=d.active&&LiveHistory.fresh(now,q.gpsSampleAt)
         Text("连接尝试 ${q.attempts} · 失败 ${q.failures} · 读请求 ${q.requests}",fontSize=12.sp)
@@ -713,19 +737,32 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
 
 @Composable private fun VehiclePanel(v:VehicleState,action:(String,String?)->Unit){
     val context=LocalContext.current
-    var expanded by rememberSaveable{mutableStateOf(false)}
-    Text("原车车辆",fontWeight=FontWeight.Bold)
-    Text(v.status,color=if(v.connected)mint else muted,fontSize=13.sp)
-    Text("停车后连接；可选锁屏自动初始化，也可手动使用官方 App。",color=muted,fontSize=12.sp)
-    NiuSmartInitPanel(v,action)
-    Button(onClick={action(VehicleProbeService.SCAN,null)},modifier=Modifier.fillMaxWidth()){Text("扫描小牛车辆")}
-    v.devices.forEach{d->
-        OutlinedButton(onClick={action(VehicleProbeService.CONNECT,d.address)},enabled=!v.discovering,modifier=Modifier.fillMaxWidth()){
-            Text(d.name+" · "+d.rssi+" dBm"+if(d.address==v.selectedAddress)" · 当前选择" else "")
+    val prefs=remember(context){context.getSharedPreferences("motodash",Context.MODE_PRIVATE)}
+    val badge=DevicePresentation.vehicle(v.status,v.connected,v.discovering,v.pending)
+    val scanning=v.status.contains("扫描小牛蓝牙")
+    val savedAddress=prefs.getString(VehicleProbeService.SAVED_ADDRESS,null)
+    val previous=v.devices.firstOrNull{it.address==savedAddress}
+    DeviceCard("vehicle","原车车辆",badge,v.selectedName?:prefs.getString(VehicleProbeService.SAVED_NAME,null)?:"未选择车辆"){
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            if(v.active)OutlinedButton(onClick={action(VehicleProbeService.STOP,null)},modifier=Modifier.weight(1f)){Text("断开小牛",fontSize=13.sp)}
+            else if(previous!=null)Button(onClick={action(VehicleProbeService.CONNECT,previous.address)},modifier=Modifier.weight(1f)){Text("连接上次车辆",fontSize=13.sp)}
+            if(!v.active&&previous==null)Button(onClick={action(VehicleProbeService.SCAN,null)},modifier=Modifier.weight(1f)){Text("扫描并连接",fontSize=13.sp)}
+            else OutlinedButton(onClick={action(VehicleProbeService.SCAN,null)},enabled=!scanning,modifier=Modifier.weight(1f)){Text(if(scanning)"扫描中…" else "扫描小牛车辆",fontSize=13.sp)}
         }
+        if(DevicePresentation.vehicleScanResults(v.status))v.devices.forEach{d->
+            OutlinedButton(onClick={action(VehicleProbeService.CONNECT,d.address)},enabled=!v.discovering,modifier=Modifier.fillMaxWidth()){
+                Text(d.name+" · "+d.rssi+" dBm"+if(d.address==v.selectedAddress)" · 当前选择" else "",fontSize=12.sp)
+            }
+        }
+        if(badge.tone==DeviceTone.WARNING)Text(v.status,fontSize=11.sp,color=amber)
+        NiuSmartInitPanel(v,action)
     }
-    if(v.active)OutlinedButton(onClick={action(VehicleProbeService.STOP,null)},modifier=Modifier.fillMaxWidth()){Text("断开小牛（不停止 BMS）")}
-    DetailDisclosure("原车高级诊断"){
+}
+
+@Composable private fun VehicleAdvancedPanel(v:VehicleState,action:(String,String?)->Unit){
+    val context=LocalContext.current
+    var expanded by rememberSaveable{mutableStateOf(false)}
+    Column(verticalArrangement=Arrangement.spacedBy(4.dp)){
     VehicleCandidatePanel(v)
     if(v.characteristics.isNotEmpty()){
         Text("发现 "+v.characteristics.size+" 个特征 · 原车速度已接入",color=muted,fontSize=12.sp)
@@ -751,15 +788,52 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
             Text("+"+f.elapsedMs+"ms · "+f.length+" B · GPS "+fmt(f.gpsKmh,1)+" · 候选 "+(f.candidateKmh?:"—")+" km/h",fontSize=11.sp,color=muted)
             Text(f.hex.take(96)+if(f.hex.length>96)"…" else "",fontSize=12.sp)
         }
-        OutlinedButton(onClick={
-            val clip=ClipData.newPlainText("MotoDash 本地车辆诊断",VehicleDiagnostics.report(v))
-            if(Build.VERSION.SDK_INT>=33)clip.description.extras=PersistableBundle().apply{putBoolean(ClipDescription.EXTRA_IS_SENSITIVE,true)}
-            context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
-            Toast.makeText(context,"诊断已复制，请检查隐私信息后分享",Toast.LENGTH_SHORT).show()
-        },modifier=Modifier.fillMaxWidth()){Text("复制诊断报告")}
         OutlinedButton(onClick={action(VehicleProbeService.CLEAR,null)},modifier=Modifier.fillMaxWidth()){Text("清空监听数据")}
-        Text("仅建立连接、发现服务及订阅标准通知描述符。不会发送车辆数据写指令。原始通知可能含私人信息，仅在本机保存，复制前请检查。",color=muted,fontSize=11.sp)
     }
+    OutlinedButton(onClick={copyDeviceReport(context,"MotoDash 本地车辆诊断",VehicleDiagnostics.report(v))},modifier=Modifier.fillMaxWidth()){Text("复制诊断报告")}
+    Text("仅建立连接、发现服务及订阅标准通知描述符。不会发送车辆数据写指令。原始通知可能含私人信息，仅在本机保存，复制前请检查。",color=muted,fontSize=11.sp)
+    }
+}
+
+@Composable internal fun DeviceOverview(d:Dashboard,vehicle:VehicleState,live:Boolean,settings:DashboardSettings,update:(DashboardSettings)->Unit,
+    onScan:()->Unit,onConnect:(String,AntChannel)->Unit,onStop:()->Unit,onVehicle:(String,String?)->Unit,now:Long,openAa:()->Unit){
+    val context=LocalContext.current
+    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)){
+        ConnectionPanel(d,live,onScan,onConnect,onStop)
+        VehiclePanel(vehicle,onVehicle)
+        DeviceCard("aa","Android Auto",DevicePresentation.aa(d.aaConnected),AaMode.summary(context)){
+            DeviceLink("车机显示设置",tag="device-aa-settings",onClick=openAa)
+        }
+        Card(Modifier.fillMaxWidth().testTag("device-auto-wake"),colors=CardDefaults.cardColors(containerColor=panel),shape=RoundedCornerShape(14.dp)){
+            Column(Modifier.fillMaxWidth().padding(horizontal=11.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(2.dp)){
+                Text("自动连接与唤醒",fontSize=15.sp,fontWeight=FontWeight.SemiBold)
+                DeviceSwitch("手机启动自动连接",settings.autoConnect,{update(settings.copy(autoConnect=it))})
+                DeviceAutoWakePanel()
+            }
+        }
+        Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=panel),shape=RoundedCornerShape(14.dp)){
+            Column(Modifier.fillMaxWidth().padding(horizontal=11.dp,vertical=3.dp)){
+                DeviceDisclosure("高级诊断","5 类报告","device-diagnostics"){
+                    LaunchedEffect(context){SurfaceProbeDiagnostics.load(context)}
+                    Text("日志仅保存在本机；可能包含隐私信息，复制后请检查。",fontSize=11.sp,color=muted)
+                    OutlinedButton(onClick={
+                        val reports=listOf(
+                            "BMS" to d.diagnostics.report(),
+                            "原车车辆" to VehicleDiagnostics.report(vehicle),
+                            "Smart BLE" to (NiuAutoSession.ui.value.report()+"\n"+vehicle.events.joinToString("\n")),
+                            "Android Auto" to (SurfaceProbeDiagnostics.state.value.report()+"\n\n"+SurfaceProbeDiagnostics.saved.value.report()),
+                            "自动唤醒" to deviceWakeReport(context)
+                        )
+                        copyDeviceReport(context,"MotoDash 全部诊断",reports.joinToString("\n\n"){(title,report)->"===== "+title+" =====\n"+report})
+                    },modifier=Modifier.fillMaxWidth()){Text("复制全部诊断",fontSize=13.sp)}
+                    DeviceDisclosure("BMS 高级诊断",tag="diag-bms"){AntDiagnosticPanel(d,now)}
+                    DeviceDisclosure("原车高级诊断",tag="diag-vehicle"){VehicleAdvancedPanel(vehicle,onVehicle)}
+                    DeviceDisclosure("Smart BLE 初始化诊断",tag="diag-smart"){NiuInitializationDiagnostics(vehicle)}
+                    DeviceDisclosure("Android Auto 车机诊断",tag="diag-aa"){SurfaceDiagnosticsPanel()}
+                    DeviceDisclosure("自动唤醒诊断",tag="diag-wake"){DeviceWakeDiagnostics()}
+                }
+            }
+        }
     }
 }
 
@@ -808,14 +882,19 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         }
     }
     var settingsPage by rememberSaveable{mutableStateOf("")}
-    BackHandler(tab==4&&settingsPage.isNotEmpty()){settingsPage=""}
+    var settingsFromDevice by rememberSaveable{mutableStateOf(false)}
+    fun closeSettings(){
+        settingsPage=""
+        if(settingsFromDevice){settingsFromDevice=false;tab=3}
+    }
+    BackHandler(tab==4&&settingsPage.isNotEmpty()){closeSettings()}
     val scroll=rememberScrollState()
     LaunchedEffect(tab,settingsPage){scroll.scrollTo(0)}
     Scaffold(containerColor=bg,bottomBar={if(!wide)NavigationBar(containerColor=panel){
-        labels.forEachIndexed{i,label->NavigationBarItem(selected=tab==i,onClick={tab=i},icon={NavGlyph(i,tab==i)},label={Text(label,fontSize=11.sp)})}
+        labels.forEachIndexed{i,label->NavigationBarItem(selected=tab==i,onClick={if(i!=tab){settingsFromDevice=false;tab=i}},icon={NavGlyph(i,tab==i)},label={Text(label,fontSize=11.sp)})}
     }}){inset->
         Row(Modifier.fillMaxSize().padding(inset)){
-            if(wide)NavigationRail(containerColor=panel){labels.forEachIndexed{i,label->NavigationRailItem(selected=tab==i,onClick={tab=i},icon={NavGlyph(i,tab==i)},label={Text(label,fontSize=10.sp)})}}
+            if(wide)NavigationRail(containerColor=panel){labels.forEachIndexed{i,label->NavigationRailItem(selected=tab==i,onClick={if(i!=tab){settingsFromDevice=false;tab=i}},icon={NavGlyph(i,tab==i)},label={Text(label,fontSize=10.sp)})}}
             if(tab==1){
                 Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal=10.dp,vertical=6.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
@@ -856,7 +935,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
             }else Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal=10.dp,vertical=6.dp).verticalScroll(scroll),verticalArrangement=Arrangement.spacedBy(6.dp)){
                 if(tab!=4||settingsPage.isEmpty())Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
                     Text(if(tab==4)"设置" else labels[tab],fontSize=20.sp,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
-                    if(tab!=4)StatusLabel(if(b!=null)"BMS 在线 · "+batteryMode(b) else d.status,b!=null)
+                    if(tab!=4&&tab!=3)StatusLabel(if(b!=null)"BMS 在线 · "+batteryMode(b) else d.status,b!=null)
                 }
                 when(tab){
                     0->{
@@ -878,23 +957,10 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                         }
                         if(historyTab)SessionPanel(sessions,combined,d.session,pack) else Trends(d,displayNow,wide)
                     }
-                    3->{
-                        Card(colors=CardDefaults.cardColors(containerColor=panel)){
-                            Column(Modifier.padding(9.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
-                                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text("蚂蚁 BMS",Modifier.weight(1f),fontWeight=FontWeight.SemiBold);StatusLabel(if(b!=null)"在线" else d.status,b!=null)}
-                                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text("原车车辆",Modifier.weight(1f));StatusLabel(if(vehicle.connected)"已连接" else "未连接",vehicle.connected)}
-                                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text("Android Auto",Modifier.weight(1f));StatusLabel(if(d.aaConnected)"已连接" else "未连接",d.aaConnected)}
-                            }
-                        }
-                        ConnectionPanel(d,onScan,onConnect,onStop,onReset,displayNow)
-                        DetailDisclosure("连接与自动唤醒"){
-                            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Column(Modifier.weight(1f)){Text("打开手机自动连接",fontSize=14.sp);Text("离车连续失败后休眠",fontSize=11.sp,color=muted)};Switch(settings.autoConnect,{update(settings.copy(autoConnect=it))})}
-                            AutoWakePanel()
-                        }
-                        DetailDisclosure("Android Auto 连接诊断"){SurfaceProbePanel();SurfaceDiagnosticsPanel()}
-                        HorizontalDivider();VehiclePanel(vehicle,onVehicle)
+                    3->DeviceOverview(d,vehicle,b!=null,settings,update,onScan,onConnect,onStop,onVehicle,displayNow){
+                        settingsFromDevice=true;settingsPage="Android Auto";tab=4
                     }
-                    4->SettingsPanel(settings,update,prefs,updatePrefs,pack,!d.active&&!vehicle.active,onDemo,openRelease,settingsPage,{settingsPage=it},phoneTheme,updateTheme)
+                    4->SettingsPanel(settings,update,prefs,updatePrefs,pack,!d.active&&!vehicle.active,onDemo,openRelease,settingsPage,{if(it.isEmpty())closeSettings() else settingsPage=it},phoneTheme,updateTheme,d.active,onReset)
                 }
             }
         }
