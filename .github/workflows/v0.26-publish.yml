@@ -1,0 +1,50 @@
+name: MotoDash V0.26 verified promotion
+on:
+  push:
+    branches: [release/v0.26]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    env:
+      VERIFIED_RUN: '52283205234'
+      VERIFIED_SHA: 'bce9f8a3b633ccbc9cffe10825abe1f5a16fa6d6'
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Require exact successful candidate
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN" --jq .head_sha)" = "$VERIFIED_SHA"
+          gh run watch "$VERIFIED_RUN" --repo "$GH_REPO" --interval 10 --exit-status
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN" --jq .conclusion)" = success
+          gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN/jobs" --jq '.jobs[] | [.name,.conclusion] | @tsv'
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN/jobs" --jq '.jobs[] | select(.name=="build") | .conclusion')" = success
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN/jobs" --jq '.jobs[] | select(.name=="navigation") | .conclusion')" = success
+          test "$(gh api "repos/$GH_REPO/actions/artifacts/18045701083" --jq .digest)" = "sha256:46ddb2a4458a655dc46bad504abc4eac29b1e06b57a83e0fc527efe6ff8cc38f"
+      - uses: actions/download-artifact@v4
+        with:
+          name: MotoDash-v0.26-fixed-signed
+          run-id: 52283205234
+          github-token: ${{ github.token }}
+          path: dist/
+      - uses: actions/download-artifact@v4
+        with:
+          name: v0.26-real-render
+          run-id: 52283205234
+          github-token: ${{ github.token }}
+          path: theme-render/
+      - name: Verify fixed signature and publish verified APK
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum --check SHA256SUMS)
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33' dist/signature.txt
+          if gh release view v0.26 --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "Release already exists; will not overwrite."
+            exit 0
+          fi
+          test "$(find theme-render -name '*.png' | wc -l)" -eq 44
+          (cd theme-render && zip -q ../MotoDash-v0.26-render-previews.zip *.png)
+          gh release create v0.26 dist/MotoDash-v0.26.apk dist/SHA256SUMS dist/signature.txt MotoDash-v0.26-render-previews.zip theme-render/detail-RANGE-night.png theme-render/detail-TRIP-night.png theme-render/detail-BATTERY-night.png --repo "$GH_REPO" --target "$VERIFIED_SHA" --latest --title "MotoDash V0.26" --notes "V0.26 Build64：集成 Smart BLE V0.7.1，沿用原车单一蓝牙连接及现有 BMS、GPS、统计。稳定模式默认；明确授权后可在锁屏下按需启动小牛官方 App，确认本次启动和有效速度数据后停止，最多等待5分钟；亮屏仍锁定时暂停，实际解锁取消待执行停止。智能提前停止仅供实验且默认关闭，授权限当前进程4小时/3次。实车已确认官方进程为0、同链路继续30个有效速度帧，并确认BMS、Android Auto和骑行统计正常。复用已通过CI及实车测试的固定签名APK，无数据库迁移。强停官方App可能影响其通知及后台功能。"
