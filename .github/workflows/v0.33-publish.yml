@@ -53,7 +53,7 @@ jobs:
           fi
           "$signer" verify --print-certs dist/MotoDash-v0.33.apk > /tmp/actual-signature.txt
           grep -Fx 'Signer #1 certificate SHA-256 digest: 28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33' /tmp/actual-signature.txt
-          "$sdk/build-tools/35.0.0/aapt" dump badging dist/MotoDash-v0.33.apk | grep -E "^package: name='com.sockc.motodash' versionCode='70' versionName='0.32'"
+          "$sdk/build-tools/35.0.0/aapt" dump badging dist/MotoDash-v0.33.apk | grep -E "^package: name='com.sockc.motodash' versionCode='71' versionName='0.33'"
           if gh release view v0.33 --repo "$GH_REPO" >/dev/null 2>&1; then
             echo "Release already exists; will not overwrite."
             exit 0
