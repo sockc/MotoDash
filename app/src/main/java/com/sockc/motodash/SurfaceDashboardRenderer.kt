@@ -461,7 +461,7 @@ class SurfaceDashboardRenderer{
             text(if(speed)"km/h"else if(v.power?.let{it<0}==true)"kW · 充入" else "kW",
                 cx,cy+rad*.39f,rad*.18f,rad*1.26f,p.muted)
         }
-        fun chart(l:Float,t:Float,rr:Float,b:Float,axes:Boolean){
+        fun chart(l:Float,t:Float,rr:Float,b:Float,axes:Boolean,reclaimTop:Boolean=false){
             val ww=rr-l;val hh=b-t
             if(ww<12||hh<12)return
             val metrics=listOfNotNull(o.curvePrimary,o.curveSecondary?.takeUnless{it==o.curvePrimary})
@@ -471,14 +471,16 @@ class SurfaceDashboardRenderer{
             val ax=if(axes)ww*.095f else ww*.025f
             val left=l+ax;val right=rr-ax
             val fs=min(ww*.047f,hh*.075f).coerceAtLeast(4f)
-            val top=if(axes)maxOf(t+hh*.18f,safeTop+fs*2.1f)else t+hh*.14f;val base=b-hh*(if(axes).16f else .05f)
+            val expanded=if(axes&&reclaimTop)wideChartTop(t,hh,fs)else null
+            val top=expanded?.plotTop?:if(axes)maxOf(t+hh*.18f,safeTop+fs*2.1f)else t+hh*.14f
+            val base=b-hh*(if(axes).16f else .05f)
             fun yy(n:Double,i:Int):Float{val (lo,hi)=scales[i];return base-((n-lo)/(hi-lo)).coerceIn(0.0,1.0).toFloat()*(base-top)}
             for(j in 0..4){
                 val cy=top+(base-top)*j/4;line(left,cy,right,cy,track)
-                if(axes&&cy>=safeTop+fs)scales.forEachIndexed{i,(lo,hi)->text(fmt(hi-(hi-lo)*j/4,if(metrics[i]==LiveMetric.POWER)1 else 0),if(i==0)l+ax/2 else rr-ax/2,cy+fs*.32f,fs*.86f,ax*.95f,colors[i])}
+                if(axes&&cy>=(expanded?.plotTop?:safeTop+fs))scales.forEachIndexed{i,(lo,hi)->text(fmt(hi-(hi-lo)*j/4,if(metrics[i]==LiveMetric.POWER)1 else 0),if(i==0)l+ax/2 else rr-ax/2,cy+fs*.32f,fs*.86f,ax*.95f,colors[i])}
             }
             metrics.forEachIndexed{i,m->
-                if(axes)text(m.label+" "+m.unit,l+ww*(i+.5f)/metrics.size,maxOf(t+hh*.11f,safeTop+fs),fs,ww/metrics.size*.94f,colors[i],true)
+                if(axes)text(m.label+" "+m.unit,l+ww*(i+.5f)/metrics.size,(expanded?.heading?:maxOf(t+hh*.11f,safeTop+fs)),fs,ww/metrics.size*.94f,colors[i],true)
                 if(m==LiveMetric.POWER||m==LiveMetric.CURRENT)line(left,yy(0.0,i),right,yy(0.0,i),track)
                 c.save();c.clipRect(left,top,right,base)
                 for(run in runs[i]){
@@ -512,12 +514,14 @@ class SurfaceDashboardRenderer{
         if(wide){
             when(o.theme){
                 SurfaceView.GT->{
-                    val rad=min(w*.195f,mh*.64f)
-                    val cy=min(mainB-rad*.39f,maxOf(artT+rad*1.08f,safeT+rad*.43f))
-                    dial(x+w*.23f,cy,rad,true);dial(x+w*.77f,cy,rad,false)
-                    val centerT=safeT;val centerB=mainB
-                    soc(x+w*.50f,centerT,centerT+(centerB-centerT)*.66f,w*.18f,true,lift=true)
-                    range(x+w*.50f,centerT+(centerB-centerT)*.66f,centerB,w*.22f)
+                    val gt=WideGtLayout.calculate(x,w,artT,safeTop.toFloat(),mainB,g)
+                    dial(gt.speedX,gt.centerY,gt.speedRadius,true)
+                    dial(gt.powerX,gt.centerY,gt.powerRadius,false)
+                    text("SOC",gt.centerX,gt.socLabelY,gt.socLabelSize,gt.centerWidth,socColor,true)
+                    text(SurfaceMetric.SOC.value(v),gt.centerX,gt.socY,gt.socSize,gt.centerWidth,socColor,true,true)
+                    battery(gt.centerX-gt.batteryWidth/2,gt.batteryTop,gt.centerX+gt.batteryWidth/2,gt.batteryBottom,true)
+                    text("续航",gt.centerX,gt.rangeLabelY,gt.rangeLabelSize,gt.centerWidth,p.muted)
+                    text(SurfaceMetric.RANGE.value(v),gt.centerX,gt.rangeY,gt.rangeSize,gt.centerWidth,rangeColor,true)
                 }
                 SurfaceView.CYBER->{
                     val l=x+w*.025f;val rr=x+w*.975f
@@ -550,11 +554,18 @@ class SurfaceDashboardRenderer{
                     bar(x+w*.055f,mainB-contentH*.12f,x+w*.715f,mainB-g)
                 }
                 else->{
-                    number(x+w*.115f,artT,safeT+contentH*.52f,w*.21f,true,true)
-                    soc(x+w*.115f,safeT+contentH*.51f,mainB,w*.19f,true)
-                    chart(x+w*.225f,artT,x+w*.775f,mainB,true)
-                    number(x+w*.89f,artT,safeT+contentH*.52f,w*.20f,false)
-                    range(x+w*.89f,safeT+contentH*.52f,mainB,w*.20f)
+                    val tl=WideTelemetryLayout.calculate(w,safeTop.toFloat(),mainB,g)
+                    val sx=x+w*.115f;val px=x+w*.885f
+                    chart(x+w*.225f,artT,x+w*.775f,mainB,true,reclaimTop=true)
+                    text(GaugeColors.speedText(v.speed,v.speedEstimated),sx,tl.numberY,tl.speedSize,w*.205f,speedColor,true,true)
+                    text(fmt(v.power,2),px,tl.numberY,tl.powerSize,w*.205f,powerColor,true)
+                    text("km/h",sx,tl.unitY,tl.unitSize,w*.205f,p.muted)
+                    text(if(v.power?.let{it<0}==true)"kW · 充入" else "kW",px,tl.unitY,tl.unitSize,w*.205f,p.muted)
+                    text("SOC",sx,tl.lowerLabelY,tl.lowerLabelSize,w*.20f,socColor,true)
+                    text("续航",px,tl.lowerLabelY,tl.lowerLabelSize,w*.20f,p.muted)
+                    text(SurfaceMetric.SOC.value(v),sx,tl.lowerValueY,tl.lowerValueSize,w*.20f,socColor,true,true)
+                    text(SurfaceMetric.RANGE.value(v),px,tl.lowerValueY,tl.lowerValueSize,w*.20f,rangeColor,true)
+                    battery(sx-tl.batteryWidth/2,tl.batteryTop,sx+tl.batteryWidth/2,tl.batteryBottom,true)
                 }
             }
         }else{

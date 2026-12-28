@@ -55,6 +55,31 @@ class SurfaceThemeTest {
             }finally{a.bitmap.recycle();b.bitmap.recycle();c.bitmap.recycle()}
         }
     }
+    @Test fun wideGtAndTelemetryRealElookPreviewWithWallpaper(){
+        val wallpaper=android.graphics.Bitmap.createBitmap(640,410,android.graphics.Bitmap.Config.ARGB_8888)
+        wallpaper.eraseColor(android.graphics.Color.rgb(50,85,125))
+        try{
+            for(theme in listOf(SurfaceView.GT,SurfaceView.CURVE)){
+                val options=SurfaceOptions().withTheme(theme)
+                for(geometry in listOf(SurfaceGeometry.sample(true),SurfaceGeometry(1024,600,160,
+                        ProbeRect(12,128,1012,584),ProbeRect(12,128,1012,584),calibrated=false))){
+                    val base=SurfaceThemePreview.render(true,options,false,wallpaper,0,geometry)
+                    try{
+                        for(scene in listOf(1,5,6))for(day in listOf(false,true)){
+                            val result=SurfaceThemePreview.render(true,options,day,wallpaper,scene,geometry)
+                            try{
+                                assertEquals(base.hits,result.hits)
+                                assertEquals(if(theme==SurfaceView.GT)4 else 6,result.hits.count{
+                                    it.slot.group==(if(theme==SurfaceView.GT)SurfaceFieldGroup.STYLED_WIDE else SurfaceFieldGroup.CURVE_WIDE)})
+                                assertTrue(result.bitmap.width>0&&result.bitmap.height>0)
+                                if(geometry.width==640&&scene==1)export(result.bitmap,"UI-RC1-"+theme.name+"-"+(if(day)"day" else "night")+".png")
+                            }finally{result.bitmap.recycle()}
+                        }
+                    }finally{base.bitmap.recycle()}
+                }
+            }
+        }finally{wallpaper.recycle()}
+    }
     @Test fun colorConfigAndLegacyTopFieldsPersist(){
         val c=InstrumentationRegistry.getInstrumentation().targetContext
         val p=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
