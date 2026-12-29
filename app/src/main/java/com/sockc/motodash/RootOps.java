@@ -78,11 +78,17 @@ final class RootOps {
         String command=launcherCommand(component,category);
         return command==null?new Result("none",-7,"","无合规公开启动入口"):run(command,20);
     }
+    // Preserve the query exit status before parsing. A here-document expands
+    // the captured value as input data, never as an exec argument or shell code.
+    private static String snapshotInput(String variable){
+        if(!variable.matches("[A-Za-z_][A-Za-z0-9_]*"))throw new IllegalArgumentException();
+        return " <<MD_ROOT_SNAPSHOT\n$"+variable+"\nMD_ROOT_SNAPSHOT\n";
+    }
     // Identity of the exact main process created by this cold launch. No raw proc data exported.
     // Re-check inside the same shell immediately before force-stop. Unavailable or changed => no stop.
     private static String identityCommand(){
         return "p=$(ps -A -o PID,NAME) || exit 51; "+
-            "pid=$(printf '%s\\n' \"$p\" | awk '$2 == \""+PKG+"\" {n++; p=$1} END {if(n==1) print p; else exit 1}') || exit 52; "+
+            "pid=$(awk '$2 == \""+PKG+"\" {n++; p=$1} END {if(n==1) print p; else exit 1}'"+snapshotInput("p")+") || exit 52; "+
             "case \"$pid\" in ''|*[!0-9]*) exit 53;; esac; "+
             "st=$(cat /proc/$pid/stat) || exit 54; "+
             "rest=${st##*) }; set -- $rest; [ $# -ge 20 ] || exit 55; shift 19; ticks=$1; "+
@@ -100,7 +106,7 @@ final class RootOps {
     static String stopOwnedCommand(String identity){
         if(identity==null||!identity.matches("[0-9]{1,10}:[0-9]{1,20}"))return null;
         return identityCommand()+"[ \"$identity\" = '"+identity+"' ] || exit 57; "+
-            "power=$(dumpsys power) || exit 58; printf '%s\\n' \"$power\" | grep -Eq '^[[:space:]]*mWakefulness=(Asleep|Dozing)[[:space:]]*$' || exit 59; "+
+            "power=$(dumpsys power) || exit 58; (grep -Eq '^[[:space:]]*mWakefulness=(Asleep|Dozing)[[:space:]]*$'"+snapshotInput("power")+") || exit 59; "+
             "am force-stop --user 0 "+PKG;
     }
     Result stopOwned(String identity){
@@ -131,13 +137,13 @@ final class RootOps {
         // A focused-app fallback is only available inside a dark-screen guard,
         // never accepted as the current task while the phone is interactive.
         return (lockedFocus?darkPowerScript()+" || exit 63; ":"")+
-            "activities=$(dumpsys activity activities) || exit 66; front=$(printf '%s\\n' \"$activities\" | awk '"+
+            "activities=$(dumpsys activity activities) || exit 66; front=$(awk '"+
             "/^[[:space:]]*Display #[0-9]+/ {d=$2} "+
             "d==\"#0\" && /(topResumedActivity|mResumedActivity)=ActivityRecord/ {seen++; for(i=1;i<NF;i++) if($i==\"u0\"){p=$(i+1); t=$(i+2); sub(/^t/, \"\", t); sub(/}.*/, \"\", t); if(p ~ /^[A-Za-z0-9_.]+\\/[A-Za-z_$.][A-Za-z0-9_$.]*$/ && t ~ /^[0-9]+$/){v=p \":\" t; "+(lockedFocus?"if(p !~ /^(android|com\\.android\\.systemui|com\\.android\\.keyguard)\\//){if(!found[v]++) {n++; result=v}}":"if(!found[v]++) {n++; result=v}")+" valid++}}} "+
             (lockedFocus?"d==\"#0\" && /mFocusedApp=ActivityRecord/ {fs++; for(i=1;i<NF;i++) if($i==\"u0\"){p=$(i+1); t=$(i+2); sub(/^t/, \"\", t); sub(/}.*/, \"\", t); if(p ~ /^[A-Za-z0-9_.]+\\/[A-Za-z_$.][A-Za-z0-9_$.]*$/ && t ~ /^[0-9]+$/){v=p \":\" t; if(p !~ /^(android|com\\.android\\.systemui|com\\.android\\.keyguard)\\// && !focus[v]++){fn++; fr=v} fv++}}} ":"")+
             "END {if(seen){if(valid!=seen) exit 1; if(n==1) print result; "+(lockedFocus?"else if(n==0 && fn==1 && fv==fs) print fr; ":"")+"else exit 1} "+
             (lockedFocus?"else if(fn==1 && fv==fs) print fr; ":"")+
-            "else exit 1}') || exit 61; ";
+            "else exit 1}'"+snapshotInput("activities")+") || exit 61; ";
     }
     /** Force-stop proof must distinguish a recognized empty physical display
      * from absent, ambiguous, malformed or failed dumpsys. Neither an omitted
@@ -146,7 +152,7 @@ final class RootOps {
     private static String guardedForegroundScript(boolean lockedFocus,boolean requireLegacyDark){
         return (lockedFocus&&requireLegacyDark?darkPowerScript()+" || exit 63; ":"")+
             "activities=$(dumpsys activity activities) || exit 66; "+
-            "front=$(printf '%s\\n' \"$activities\" | awk '"+
+            "front=$(awk '"+
             "/^[[:space:]]*Display #[0-9]+/ {d=$2; if(d==\"#0\") physical++; next} "+
             "d==\"#0\" && /(topResumedActivity|mResumedActivity|mFocusedApp)=/ {"+
             "focus=($0 ~ /mFocusedApp=/); "+
@@ -160,7 +166,7 @@ final class RootOps {
             "END{if(physical!=1 || bad || rc>1 || fc>1) exit 61; "+
             "if(rc==1){if(fc==1 && fr!=rr) exit 61; print rr; exit 0} "+
             (lockedFocus?"if(fc==1){print fr; exit 0} if(rs>0 && fs>0 && rs==rnil+rkey && fs==fnil+fkey && fnil==fs) exit 65; ":"if(rs>0 && rs==rnil) exit 65; ")+
-            "exit 61}') || exit $?; ";
+            "exit 61}'"+snapshotInput("activities")+") || exit $?; ";
     }
     Task foreground(){return parseTask(run(foregroundScript()+"printf 'front=%s\\n' \"$front\"",5));}
     static final class TaskCheck {
@@ -209,7 +215,7 @@ final class RootOps {
             "[ -z \"$gi\" ] || [ \"$gi\" = \"$expected\" ] || { echo PRIMARY_INTERACTIVE_CONFLICT; exit; }; "+
             "printf '%s_%s\\n' \"$source\" \"$wake\"";
         return "power=$(dumpsys power) || { echo md_power=QUERY_FAILED; exit 68; }; "+
-            "wake=$(printf '%s\\n' \"$power\" | ( "+parse+" )) || { echo md_power=PARSER_FAILED; exit 67; }; "+
+            "wake=$( ( "+parse+" )"+snapshotInput("power")+") || { echo md_power=PARSER_FAILED; exit 67; }; "+
             "case \"$wake\" in GLOBAL_Awake|GLOBAL_Asleep|GLOBAL_Dozing|GLOBAL_Dreaming|PRIMARY_Awake|PRIMARY_Asleep|PRIMARY_Dozing) ;; "+
             "GLOBAL_UNKNOWN|GLOBAL_CONFLICT|HAL_UNKNOWN|HAL_CONFLICT|HAL_MODE_CONFLICT|TRANSITION|TRANSITION_UNKNOWN|PRIMARY_UNKNOWN|PRIMARY_CONFLICT|PRIMARY_GLOBAL_CONFLICT|PRIMARY_INTERACTIVE_CONFLICT|MISSING_GLOBAL) echo md_power=\"$wake\"; exit 67;; "+
             "*) echo md_power=PARSER_FAILED; exit 67;; esac; "+
@@ -324,8 +330,8 @@ final class RootOps {
         if(before==null||!before.valid()||before.niu()||owned==null||!owned.valid()||!owned.niu())return null;
         String guard=identity==null?"[ \"$front\" = '"+owned.token()+"' ] || exit 64; ":"case \"$front\" in "+PKG+"/*:"+owned.id+") ;; *) exit 64;; esac; ";
         return foregroundScript(lockedFocus)+guard+
-            "dumpsys activity activities | awk -v p='"+before.component+"' -v t='t"+before.id+"' '"+
-            "/^[[:space:]]*Display #[0-9]+/ {d=$2} d==\"#0\" && /ActivityRecord/ {for(i=1;i<NF;i++) if($i==\"u0\"){x=$(i+1); y=$(i+2);sub(/}.*/, \"\",y);if(x==p&&y==t)found=1}} END{exit !found}' || exit 62; "+
+            "activities=$(dumpsys activity activities) || exit 66; (awk -v p='"+before.component+"' -v t='t"+before.id+"' '"+
+            "/^[[:space:]]*Display #[0-9]+/ {d=$2} d==\"#0\" && /ActivityRecord/ {for(i=1;i<NF;i++) if($i==\"u0\"){x=$(i+1); y=$(i+2);sub(/}.*/, \"\",y);if(x==p&&y==t)found=1}} END{exit !found}'"+snapshotInput("activities")+") || exit 62; "+
             (identity==null?"":identityCommand()+"[ \"$identity\" = '"+identity+"' ] || exit 57; ")+
             foregroundScript(lockedFocus)+guard+
             "am start -W --user 0 --display 0 --activity-reorder-to-front --activity-no-animation -n '"+before.component+"'";
@@ -406,9 +412,9 @@ final class RootOps {
         if(uid<10000||uid>=100000)return null;
         return "hits=$(pidof "+PKG+" 2>/dev/null); rc=$?; [ $rc -eq 0 ] || { [ $rc -eq 1 ] && [ -z \"$hits\" ]; } || exit 79; "+
             "rows=$(ps -A -o PID,NAME) || exit 79; "+
-            "exact=$(printf '%s\\n' \"$rows\" | awk '$2==\""+PKG+"\" || index($2,\""+PKG+":\")==1 {print $1}'); "+
+            "exact=$(awk '$2==\""+PKG+"\" || index($2,\""+PKG+":\")==1 {print $1}'"+snapshotInput("rows")+") || exit 79; "+
             "args=$(ps -A -o PID,ARGS 2>/dev/null) || args=''; "+
-            "extra=$(printf '%s\\n' \"$args\" | awk '$2==\""+PKG+"\" || index($2,\""+PKG+":\")==1 {print $1}'); "+
+            "extra=$(awk '$2==\""+PKG+"\" || index($2,\""+PKG+":\")==1 {print $1}'"+snapshotInput("args")+") || exit 79; "+
             "p=$(printf '%s\\n' \"$hits\" \"$exact\" \"$extra\" | awk '{for(i=1;i<=NF;i++) if(!seen[$i]++) print $i}' | sort -n); "+
             "set -- $p; [ $# -gt 0 ] || exit 72; [ $# -le 64 ] || { echo candidates=$#; exit 80; }; "+
             "cohort=''; mains=0; children=0; excluded=0; candidates=$#; "+
@@ -616,7 +622,7 @@ final class RootOps {
         Task fallback(){return fallback;}
     }
     private static boolean validIdentity(String identity){return identity!=null&&identity.matches("[0-9]{1,10}:[0-9]{1,20}");}
-    private static String darkPowerScript(){return "(power=$(dumpsys power) || exit 58; printf '%s\\n' \"$power\" | grep -Eq '^[[:space:]]*mWakefulness=(Asleep|Dozing)[[:space:]]*$')";}
+    private static String darkPowerScript(){return "(power=$(dumpsys power) || exit 58; grep -Eq '^[[:space:]]*mWakefulness=(Asleep|Dozing)[[:space:]]*$'"+snapshotInput("power")+")";}
     static String stopTimedCommand(String identity,boolean locked){return stopTimedCommand(identity,locked,null);}
     static String stopTimedCommand(String identity,boolean locked,Task fallback){
         if(!validIdentity(identity)||fallback!=null&&(!fallback.valid()||!fallback.niu()))return null;
@@ -666,7 +672,7 @@ final class RootOps {
         // Output only the stopped flag and exact official package process count, not the package dump.
         String cmd="x=$(dumpsys package "+PKG+" | grep -E '^ *User 0:' | grep -oE 'stopped=(true|false)' | head -n 1); "+
             "[ -n \"$x\" ] || exit 41; echo \"$x\"; "+
-            "p=$(ps -A -o NAME) || exit 42; printf '%s\\n' \"$p\" | awk '$1 == \""+PKG+"\" || index($1,\""+PKG+":\")==1 {n++} END {print \"processes=\" (n+0)}'";
+            "p=$(ps -A -o NAME) || exit 42; awk '$1 == \""+PKG+"\" || index($1,\""+PKG+":\")==1 {n++} END {print \"processes=\" (n+0)}'"+snapshotInput("p");
         return cmd;
     }
     State verify(){return parseState(run(verifyCommand(),10));}
@@ -678,7 +684,7 @@ final class RootOps {
         return "user=$(dumpsys package "+PKG+" | grep -E '^ *User 0:' | head -n 1); x=$(printf '%s\\n' \"$user\" | grep -oE 'stopped=(true|false)' | head -n 1); "+
             "[ -n \"$x\" ] || exit 41; echo \"$x\"; printf '%s\\n' \"$user\" | grep -oE 'suspended=(true|false)' | head -n 1; "+
             "p=$(ps -A -o PID,NAME) || exit 42; "+
-            "exact=$(printf '%s\\n' \"$p\" | awk '$2==\""+PKG+"\" || index($2,\""+PKG+":\")==1 {print $1}'); "+
+            "exact=$(awk '$2==\""+PKG+"\" || index($2,\""+PKG+":\")==1 {print $1}'"+snapshotInput("p")+") || exit 42; "+
             "hits=$(pidof "+PKG+" 2>/dev/null); status=$?; [ $status -eq 0 ] || { [ $status -eq 1 ] && [ -z \"$hits\" ]; } || exit 42; "+
             "candidates=$(printf '%s\\n' \"$exact\" \"$hits\" | awk '{for(i=1;i<=NF;i++) if(!seen[$i]++) print $i}'); "+
             "set -- $candidates; [ $# -le 64 ] || exit 44; official=0; excluded=0; main=0; push=0; child=0; "+
