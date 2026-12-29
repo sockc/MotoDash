@@ -1,0 +1,166 @@
+package com.sockc.motodash
+
+import android.content.ContentValues
+import android.database.sqlite.SQLiteDatabase
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+
+/** Asset supplement to the existing MotoDashStream, not a separate statistics
+ * database. Exact typed rows, fixed allowlist, deterministic keys. The receipt,
+ * switch intent, Root grants, NIU authorization and global rate budgets are
+ * device-local and deliberately excluded. */
+internal object AssetBackupMetadata{
+    internal data class Spec(val name:String,val cols:List<String>,val pk:List<String>,val types:String,val archive:Boolean=false)
+    private fun s(name:String,cols:String,pk:String,types:String,archive:Boolean=false)=Spec(name,cols.split(" "),pk.split(" "),types,archive).also{require(it.cols.size==types.length)}
+    val specs=listOf(
+        s("asset_vehicles","id name brand model nominal_mv odometer_baseline_m created_ms archived_ms","id","SSSSIIII"),
+        s("asset_batteries","id name brand model chemistry nominal_mv rated_mah nominal_wh series parallel manufactured_ms enabled_ms created_ms archived_ms","id","SSSSSIIIIIIIII"),
+        s("asset_devices","id kind name protocol bluetooth_address verified_identity created_ms archived_ms","id","SSSSSSII"),
+        s("asset_installations","id vehicle_id battery_id slot from_ms until_ms","id","SSSSII"),
+        s("asset_bindings","id device_id vehicle_id battery_id kind slot from_ms until_ms","id","SSSSSSII"),
+        s("asset_events","id kind asset_kind asset_id related_id relation_id at_ms","id","SSSSSSI"),
+        s("asset_legacy_pack_aliases","id legacy_pack battery_id device_id from_ms until_ms confidence evidence","id","SSSSIISS"),
+        s("asset_record_owners","record_type original_key vehicle_id battery_id device_id confidence observed_ms","record_type original_key","SSSSSSI"),
+        s("asset_capture_scopes","storage_key source vehicle_id battery_id device_id binding_id installation_id created_ms","storage_key","SSSSSSSI"),
+        s("asset_migration_refs","source original_key source_sha legacy_pack vehicle_id battery_id device_id confidence source_ms","original_key","SSSSSSSSI"),
+        s("asset_migration_packs","legacy_pack device_id confidence","legacy_pack","SSS"),
+        s("asset_selection","id vehicle_id monitored_battery_id viewed_battery_id","id","ISSS"),
+        s("asset_counter_samples","pack at input output reset_flag conflict_flag","pack at","SIRRII",true)
+    )
+    data class Row(val table:String,val row:JSONArray){
+        fun json()=JSONObject().put("asset_table",table).put("row",row)
+    }
+    fun parse(o:JSONObject):Row=Row(o.getString("asset_table"),o.getJSONArray("row")).also{values(it)}
+    private fun spec(name:String)=specs.single{it.name==name}
+    private fun values(r:Row):ContentValues{
+        val t=spec(r.table)
+        require(r.row.length()==t.cols.size)
+        val v=ContentValues()
+        t.cols.forEachIndexed{i,key->
+            val raw=r.row.get(i)
+            if(raw==JSONObject.NULL){v.putNull(key);return@forEachIndexed}
+            when(t.types[i]){
+                'S'->{require(raw is String&&raw.length<=8192)
+                    if(key.endsWith("_id")||key=="id")AssetId.parse(raw)
+                    if(key in setOf("pack","legacy_pack","storage_key","source_sha"))require(AssetRules.validPack(raw))
+                    v.put(key,raw)}
+                'I'->{require(raw is Number&&raw.toDouble().isFinite()&&raw.toDouble()==raw.toLong().toDouble());v.put(key,raw.toLong())}
+                'R'->{require(raw is Number&&raw.toDouble().isFinite()&&raw.toDouble()>=0);v.put(key,raw.toDouble())}
+            }
+        }
+        require(t.pk.all{v.get(it)!=null})
+        when(t.name){
+            "asset_devices"->{HardwareKind.valueOf(v.getAsString("kind"));require(AssetRules.validAddress(v.getAsString("bluetooth_address")))}
+            "asset_record_owners"->{AssetRecordType.valueOf(v.getAsString("record_type"));OwnershipConfidence.valueOf(v.getAsString("confidence"))}
+            "asset_events"->AssetKind.valueOf(v.getAsString("asset_kind"))
+            "asset_capture_scopes"->{
+                val scope=CaptureScope(CaptureSource.valueOf(v.getAsString("source")),v.getAsString("vehicle_id")?.let{AssetId.parse(it)},
+                    v.getAsString("battery_id")?.let{AssetId.parse(it)},v.getAsString("device_id")?.let{AssetId.parse(it)},v.getAsString("binding_id")?.let{AssetId.parse(it)},v.getAsString("installation_id")?.let{AssetId.parse(it)})
+                require(scope.storageKey==v.getAsString("storage_key"))
+            }
+        }
+        return v
+    }
+    fun hasCatalog(db:SQLiteDatabase)=listOf("asset_vehicles","asset_batteries","asset_devices").any{table->
+        AssetHistoryIndex.exists(db,table)&&db.rawQuery("SELECT 1 FROM "+table+" LIMIT 1",null).use{it.moveToFirst()}
+    }
+    fun export(db:SQLiteDatabase,archive:Boolean,emit:(Row)->Unit){
+        specs.filter{it.archive==archive}.forEach{t->
+            if(!AssetHistoryIndex.exists(db,t.name))return@forEach
+            db.rawQuery("SELECT "+t.cols.joinToString(",")+" FROM "+t.name+" ORDER BY "+t.pk.joinToString(","),null).use{q->
+                while(q.moveToNext()){
+                    val a=JSONArray()
+                    t.types.forEachIndexed{i,type->a.put(if(q.isNull(i))JSONObject.NULL else when(type){'S'->q.getString(i);'I'->q.getLong(i);else->q.getDouble(i)})}
+                    emit(Row(t.name,a))
+                }
+            }
+        }
+    }
+    private fun fingerprint(emitRows:((Row)->Unit)->Unit):String{
+        val md=MessageDigest.getInstance("SHA-256")
+        emitRows{r->md.update((r.json().toString()+"\n").toByteArray(Charsets.UTF_8))}
+        return md.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
+    }
+    fun compatible(db:SQLiteDatabase,archive:Boolean,each:((Row)->Unit)->Unit):Boolean{
+        val occupied=if(archive)AssetHistoryIndex.exists(db,"asset_counter_samples")&&db.rawQuery("SELECT 1 FROM asset_counter_samples LIMIT 1",null).use{it.moveToFirst()}else hasCatalog(db)
+        if(!occupied)return true
+        return fingerprint{export(db,archive,it)}==fingerprint{out->each{r->if(spec(r.table).archive==archive)out(r)}}
+    }
+    fun prepareSession(db:SQLiteDatabase){
+        AssetSchema.prepare(db);AssetCaptureRegistry.prepare(db);AssetMigration.prepareMetadata(db)
+    }
+    fun prepareArchive(db:SQLiteDatabase)=AssetCounterIndex.prepare(db)
+    /** Apply exactly a complete metadata snapshot, not an ambiguous merge.
+     * Existing identical catalog is idempotent; different history is a conflict.
+     * Caller performs preflight before touching raw rows and owns transaction. */
+    fun applySession(db:SQLiteDatabase,each:((Row)->Unit)->Unit){
+        check(db.inTransaction())
+        val expected=fingerprint{out->each{r->if(!spec(r.table).archive)out(r)}}
+        if(hasCatalog(db)){
+            require(fingerprint{export(db,false,it)}==expected){"现有资产档案与备份冲突"}
+            return
+        }
+        val archived=mutableListOf<Triple<String,String,Long>>()
+        var selected=false
+        var previous=-1
+        each{r->
+            val t=spec(r.table);if(t.archive)return@each
+            val order=specs.indexOf(t);require(order>=previous);previous=order
+            val v=values(r)
+            if(t.name=="asset_selection"){
+                require(!selected&&v.getAsInteger("id")==1);selected=true
+                check(db.update(t.name,v,"id=1",null)==1)
+            }else{
+                if(t.name in setOf("asset_vehicles","asset_batteries","asset_devices")){
+                    v.getAsLong("archived_ms")?.let{archived+=Triple(t.name,v.getAsString("id"),it)}
+                    v.putNull("archived_ms")
+                }
+                db.insertOrThrow(t.name,null,v)
+            }
+        }
+        require(selected){"资产选择记录缺失"}
+        archived.forEach{(table,id,at)->check(db.update(table,ContentValues().apply{put("archived_ms",at)},"id=?",arrayOf(id))==1)}
+        db.rawQuery("PRAGMA foreign_key_check",null).use{require(!it.moveToFirst())}
+        // No current archive/selection conflicts or invented relation for any raw
+        // asset owner. A transferred historical scope must retain its exact IDs.
+        val catalog=AssetCatalog.read(AssetRepository(db))
+        val ids=(catalog.vehicles.map{AssetRef(AssetKind.VEHICLE,it.id)}+catalog.batteries.map{AssetRef(AssetKind.BATTERY,it.id)}+catalog.devices.map{AssetRef(AssetKind.DEVICE,it.id)}).toSet()
+        db.rawQuery("SELECT asset_kind,asset_id FROM asset_events",null).use{q->
+            while(q.moveToNext())require(AssetRef(AssetKind.valueOf(q.getString(0)),AssetId.parse(q.getString(1))) in ids)
+        }
+        require(fingerprint{export(db,false,it)}==expected){"资产备份回读校验失败"}
+    }
+    fun applyArchive(db:SQLiteDatabase,each:((Row)->Unit)->Unit){
+        check(db.inTransaction())
+        val expected=fingerprint{out->each{r->if(spec(r.table).archive)out(r)}}
+        val existing=db.rawQuery("SELECT 1 FROM asset_counter_samples LIMIT 1",null).use{it.moveToFirst()}
+        if(existing){require(fingerprint{export(db,true,it)}==expected){"累计计数来源冲突"};return}
+        var previous:String?=null;var last=Long.MIN_VALUE
+        each{r->if(spec(r.table).archive){
+            val v=values(r);val pack=v.getAsString("pack");val at=v.getAsLong("at")
+            require(previous==null||pack>previous!!||pack==previous&&at>last)
+            previous=pack;last=at;db.insertOrThrow(r.table,null,v)
+        }}
+        require(fingerprint{export(db,true,it)}==expected){"计数备份回读校验失败"}
+    }
+    fun transaction(db:SQLiteDatabase,block:()->Unit){
+        db.beginTransaction();try{block();db.setTransactionSuccessful()}finally{db.endTransaction()}
+    }
+    /** Full validation before live restore, including source scopes and raw
+     * counter evidence. No files or credentials from this staging DB persist. */
+    fun validate(each:((Row)->Unit)->Unit):AssetHistoryIndex{
+        val session=SQLiteDatabase.create(null);val archive=SQLiteDatabase.create(null)
+        try{
+            prepareSession(session);prepareArchive(archive)
+            transaction(session){applySession(session,each)}
+            transaction(archive){applyArchive(archive,each)}
+            val index=AssetHistoryIndex.read(session)
+            val sources=index.scopes
+            archive.rawQuery("SELECT pack,at FROM asset_counter_samples",null).use{q->
+                while(q.moveToNext())require(sources[q.getString(0)]?.contains(q.getLong(1))==true){"计数样本缺少可信来源"}
+            }
+            return index
+        }finally{archive.close();session.close()}
+    }
+}

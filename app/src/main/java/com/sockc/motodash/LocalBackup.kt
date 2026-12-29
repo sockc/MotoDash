@@ -33,6 +33,7 @@ object LocalBackup{
     private fun stopped()=!MonitorService.data.value.active&&!VehicleProbeService.state.value.active
     @Synchronized fun start(context:Context,uri:Uri,importing:Boolean){
         if(state.value.busy||ConfigBackup.state.value.busy)return
+        if(!importing&&AssetRestoreGuard.pending(context)!=null){state.value=BackupStatus(message="资产恢复未完成，请重试同一备份后再导出");return}
         if(!stopped()){state.value=BackupStatus(message="请先停止 BMS 与小牛监控");return}
         state.value=BackupStatus(true,if(importing)"正在校验并恢复…" else "正在备份…")
         val app=context.applicationContext
@@ -56,9 +57,10 @@ object LocalBackup{
     private fun hex(bytes:ByteArray)=bytes.joinToString(""){"%02x".format(java.util.Locale.ROOT,it.toInt() and 255)}
     private fun export(context:Context,uri:Uri):String{
         val md=digest();var count=0L
+        val assets=SessionStore.backupAccess(context){AssetBackupMetadata.hasCatalog(it)}
         context.contentResolver.openOutputStream(uri,"wt")!!.bufferedWriter(Charsets.UTF_8).use{w->
             fun line(obj:JSONObject){val s=obj.toString()+"\n";md.update(s.toByteArray(Charsets.UTF_8));w.write(s)}
-            line(JSONObject().put("format","MotoDashStream").put("version",9))
+            line(JSONObject().put("format","MotoDashStream").put("version",if(assets)10 else 9))
             fun table(d:SQLiteDatabase,t:Table){
                 d.rawQuery("SELECT "+t.cols.joinToString(",")+" FROM "+t.name,null).use{c->
                     while(c.moveToNext()){
@@ -67,8 +69,12 @@ object LocalBackup{
                     }
                 }
             }
-            SessionStore.backupAccess(context){d->listOf(sessions,points).forEach{table(d,it)}}
-            BmsArchiveStore.backupAccess(context){d->listOf(logs,cells,telemetry).forEach{table(d,it)}}
+            SessionStore.backupAccess(context){d->listOf(sessions,points).forEach{table(d,it)}
+                if(assets)AssetBackupMetadata.export(d,false){r->line(r.json());count++}
+            }
+            BmsArchiveStore.backupAccess(context){d->listOf(logs,cells,telemetry).forEach{table(d,it)}
+                if(assets)AssetBackupMetadata.export(d,true){r->line(r.json());count++}
+            }
             models.forEach{f->context.getSharedPreferences(f,Context.MODE_PRIVATE).all.forEach{(k,v)->
                 if(modelKey(f,k)&&v is String){line(JSONObject().put("model",f).put("key",k).put("value",v));count++}
             }}
@@ -83,9 +89,15 @@ object LocalBackup{
             context.contentResolver.openInputStream(uri)!!.use{input->temp.outputStream().use{input.copyTo(it)}}
             val header=temp.bufferedReader(Charsets.UTF_8).use{it.readLine()}?:error("空文件")
             val h=runCatching{JSONObject(header)}.getOrNull()
-            if(h?.optString("format")!="MotoDashStream")return restoreLegacy(context,Uri.fromFile(temp))
-            val version=requireNotNull(h).getInt("version");require(version in 5..9)
-            val md=digest();var count=0L;var ended=false
+            if(h?.optString("format")!="MotoDashStream"){
+                require(!AssetCaptureRuntime.ENABLED&&AssetRestoreGuard.pending(context)==null){"旧备份缺少资产归属"}
+                return restoreLegacy(context,Uri.fromFile(temp))
+            }
+            val version=requireNotNull(h).getInt("version");require(version in 5..10)
+            val isAsset=version==10
+            require(isAsset||AssetRestoreGuard.pending(context)==null){"上次资产恢复未完成"}
+            require(isAsset||!AssetCaptureRuntime.ENABLED){"旧备份缺少资产身份；请先在迁移前恢复"}
+            val md=digest();var count=0L;var ended=false;var streamSha=""
             val ids=HashSet<String>();var modelConflicts=0
             fun validateModel(o:JSONObject){
                 val f=o.getString("model");val k=o.getString("key");require(modelKey(f,k))
@@ -109,36 +121,74 @@ object LocalBackup{
                 val o=JSONObject(l)
                 if(i==0){require(o.getString("format")=="MotoDashStream")}
                 else if(o.has("end")){
-                    require(o.getLong("end")==count&&o.getString("sha256")==hex(md.digest()));ended=true;return@forEachIndexed
+                    require(o.getLong("end")==count&&o.getString("sha256")==hex(md.digest()));streamSha=o.getString("sha256");ended=true;return@forEachIndexed
                 }else if(o.has("table")){
                     val t=tables.single{it.name==o.getString("table")};val v=values(t,o.getJSONArray("row"),version)
                     if(t==sessions)require(ids.add(v.getAsString("id")))
                     if(t==points)require(v.getAsString("id") in ids)
                     count++
-                }else{validateModel(o);count++}
+                }else if(o.has("asset_table")){require(isAsset);AssetBackupMetadata.parse(o);count++}
+                else{validateModel(o);count++}
                 md.update((l+"\n").toByteArray(Charsets.UTF_8))
             }}
             require(ended&&stopped())
+            fun eachAsset(emit:(AssetBackupMetadata.Row)->Unit){
+                temp.bufferedReader(Charsets.UTF_8).useLines{lines->lines.drop(1).forEach{l->val o=JSONObject(l);if(o.has("asset_table"))emit(AssetBackupMetadata.parse(o))}}
+            }
+            if(isAsset){
+                val index=AssetBackupMetadata.validate(::eachAsset)
+                require(modelConflicts==0){"资产模型已存在不同版本，请先保留当前备份"}
+                require(AssetCatalogService.available()){"资产备份已校验；正式恢复入口尚未开放"}
+                require(AssetRestoreGuard.pending(context)?.let{it==streamSha}!=false)
+                fun checkRows(db:SQLiteDatabase,allowed:List<Table>,archive:Boolean){
+                    require(AssetBackupMetadata.compatible(db,archive,::eachAsset)){"本机资产档案与备份不一致"}
+                    temp.bufferedReader(Charsets.UTF_8).useLines{lines->lines.drop(1).forEach{l->
+                        val o=JSONObject(l);val t=allowed.firstOrNull{it.name==o.optString("table")}?:return@forEach
+                        val v=values(t,o.getJSONArray("row"),version)
+                        val keyCols=when(t){sessions->listOf("id");points->listOf("id","second");logs->listOf("pack","fingerprint");cells->listOf("pack","at");else->listOf("pack","at","event")}
+                        db.rawQuery("SELECT "+t.cols.joinToString(",")+" FROM "+t.name+" WHERE "+keyCols.joinToString(" AND "){"$it=?"},keyCols.map{v.getAsString(it)}.toTypedArray()).use{q->
+                            if(q.moveToFirst())t.cols.forEachIndexed{i,key->
+                                val same=if(v.get(key)==null)q.isNull(i)else if(q.isNull(i))false else when(t.types[i]){
+                                    'S','X'->v.getAsString(key)==q.getString(i);'I'->v.getAsLong(key)==q.getLong(i);else->v.getAsDouble(key)==q.getDouble(i)
+                                };require(same){"原始记录主键冲突"}
+                            }
+                        }
+                        val pack=v.getAsString("pack")
+                        val sw=pack?.let{index.scopes[it]}
+                        if(sw!=null)when(t){
+                            sessions->{val record=SessionRecord(v.getAsString("id"),pack!!,SessionKind.valueOf(v.getAsString("kind")),v.getAsLong("start"),v.getAsLong("end"),startSoc=v.getAsInteger("soc0"),maxDelta=v.getAsInteger("delta"),maxTemp=v.getAsInteger("temp"));require(index.session(record).confirmed)}
+                            logs->require(sw.contains(v.getAsLong("captured")))
+                            cells,telemetry->require(sw.contains(v.getAsLong("at")))
+                            else->Unit
+                        }
+                    }}
+                }
+                SessionStore.backupAccess(context){checkRows(it,listOf(sessions,points),false)}
+                BmsArchiveStore.backupAccess(context){checkRows(it,listOf(logs,cells,telemetry),true)}
+            }
             if(!preview(context,ids,modelConflicts))return "已取消恢复，未修改历史"
             require(stopped())
+            if(isAsset)AssetRestoreGuard.begin(context,streamSha)
             var added=0L;var skipped=0L
-            fun restoreTables(d:SQLiteDatabase,allowed:List<Table>){
+            fun restoreTables(d:SQLiteDatabase,allowed:List<Table>,archive:Boolean){
+                if(isAsset){if(archive)AssetBackupMetadata.prepareArchive(d)else AssetBackupMetadata.prepareSession(d)}
                 d.beginTransaction()
                 try{
                     val inserted=HashSet<String>()
                     temp.bufferedReader(Charsets.UTF_8).useLines{lines->lines.drop(1).forEach{l->
                         val o=JSONObject(l);val t=allowed.firstOrNull{it.name==o.optString("table")}?:return@forEach
                         val v=values(t,o.getJSONArray("row"),version)
-                        if(t==points&&v.getAsString("id") !in inserted){skipped++;return@forEach}
+                        if(t==points&&v.getAsString("id") !in inserted&&!isAsset){skipped++;return@forEach}
                         if(d.insertWithOnConflict(t.name,null,v,SQLiteDatabase.CONFLICT_IGNORE)!=-1L){
                             added++;if(t==sessions)inserted.add(v.getAsString("id"))
                         }else skipped++
                     }}
+                    if(isAsset){if(archive)AssetBackupMetadata.applyArchive(d,::eachAsset)else AssetBackupMetadata.applySession(d,::eachAsset)}
                     d.setTransactionSuccessful()
                 }finally{d.endTransaction()}
             }
-            SessionStore.backupAccess(context){restoreTables(it,listOf(sessions,points))}
-            BmsArchiveStore.backupAccess(context){restoreTables(it,listOf(logs,cells,telemetry))}
+            SessionStore.backupAccess(context){restoreTables(it,listOf(sessions,points),false)}
+            BmsArchiveStore.backupAccess(context){restoreTables(it,listOf(logs,cells,telemetry),true)}
             temp.bufferedReader(Charsets.UTF_8).useLines{lines->lines.drop(1).forEach{l->
                 val o=JSONObject(l);if(!o.has("model"))return@forEach
                 val f=o.getString("model");val k=o.getString("key");val v=o.getString("value")
@@ -168,6 +218,7 @@ object LocalBackup{
                 }else skipped++ // Range aggregates may overlap; retain existing model. 
             }}
             AdvancedStore.invalidate();RangeLearningStore.invalidate();BatteryEngineStore.invalidate();AlarmHistory.invalidate();NoticeCenter.invalidate();NoticeCenter.load(context);ChargeBills.load(context);ChargeGrouping.load(context)
+            if(isAsset)AssetRestoreGuard.complete(context,streamSha)
             return "恢复完成 · 新增 $added · 跳过 $skipped（已有模型不覆盖）"
         }finally{temp.delete()}
     }

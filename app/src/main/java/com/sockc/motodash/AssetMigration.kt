@@ -59,6 +59,7 @@ internal object LegacyMigrationBackup{
  */
 internal object AssetMigration{
     const val RUNTIME_ENABLED=false
+    internal fun prepareMetadata(db:SQLiteDatabase)=prepare(db)
     private fun prepare(db:SQLiteDatabase){
         AssetSchema.prepare(db)
         db.beginTransaction()

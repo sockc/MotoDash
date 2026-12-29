@@ -42,7 +42,7 @@ internal object AssetSwitchCoordinator{
     fun connectionAllowed(c:Context):Boolean{
         if(!AssetCaptureRuntime.ENABLED)return true
         if(!AssetActivationPolicy.READY||!AssetMigration.RUNTIME_ENABLED)return false
-        return !busy.get()&&!prefs(c).getBoolean(PENDING,false)
+        return !busy.get()&&!prefs(c).getBoolean(PENDING,false)&&AssetRestoreGuard.pending(c)==null
     }
     fun bmsAllowed(c:Context,address:String):Boolean{
         if(!AssetCaptureRuntime.ENABLED)return true
@@ -67,7 +67,7 @@ internal object AssetSwitchCoordinator{
             snap.index.session(r).confirmed&&snap.index.scopes[r.pack]?.until==null}
     }
     suspend fun apply(c:Context,expected:String,command:AssetCommand):Result<AssetCatalog> = withContext(Dispatchers.Main.immediate){
-        if(!AssetCatalogService.available())return@withContext Result.failure(IllegalStateException("资产功能未启用"))
+        if(!AssetCatalogService.available()||AssetRestoreGuard.pending(c)!=null)return@withContext Result.failure(IllegalStateException("资产功能未启用或备份恢复待完成"))
         if(!busy.compareAndSet(false,true))return@withContext Result.failure(IllegalStateException("已有资产操作"))
         try{
             if(command is AssetCommand.ViewBattery){
@@ -112,7 +112,7 @@ internal object AssetSwitchCoordinator{
         check(prefs(c).edit().remove(PENDING).commit())
     }
     suspend fun recover(c:Context):Result<Unit> = withContext(Dispatchers.Main.immediate){
-        if(!AssetCatalogService.available()||!stationary()||!busy.compareAndSet(false,true))
+        if(!AssetCatalogService.available()||AssetRestoreGuard.pending(c)!=null||!stationary()||!busy.compareAndSet(false,true))
             return@withContext Result.failure(IllegalStateException("请停止监控后恢复"))
         try{
             withContext(Dispatchers.IO){replay(c)}
