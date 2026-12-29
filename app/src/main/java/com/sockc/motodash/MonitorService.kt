@@ -93,6 +93,7 @@ class MonitorService:Service(){
     private var vehicleWaitingSince:Long?=null
     private var vehicleDemand=false
     private var presenceVehicleUntil=0L
+    private var presenceGeneration=""
     private fun manageVehicle(t:Long,wanted:Boolean){
         if(!wanted||!AssetCaptureRuntime.canUseVehicle()){
             if(VehicleProbeService.managed.value)stopService(Intent(this,VehicleProbeService::class.java))
@@ -175,7 +176,17 @@ class MonitorService:Service(){
             // The presence window can initiate a bounded attempt; once a ride is active or
             // fresh native motion is available, expiry alone is not a reason to end its GATT.
             val presenceRide=presenceVehicleUntil>0&&(rideGate.admitted||motion?.kmh?.let{it>=2}==true)
-            val vehicleWanted=speedMode!=SpeedMode.GPS&&(aa||baseDemand.enabled||mode==GpsMode.BATTERY_ONLY&&phone&&b!=null||NiuAutoSession.hold(t)||timedAa||t<presenceVehicleUntil||presenceRide)
+            if(presenceVehicleUntil>0){
+                val valid=SmartPresence.windowValid(this@MonitorService,presenceGeneration)
+                // Revocation ends the extra warmup, not an already admitted ride on the same target.
+                val retainRide=rideGate.admitted&&PresenceVisitGate.sameBms(address,AutoWake.saved(this@MonitorService))
+                if(valid)SmartPresence.monitorEvidence(this@MonitorService,presenceGeneration,VehicleProbeService.state.value.connected,b!=null,aa)
+                if((!valid&&!retainRide)||(t>=presenceVehicleUntil&&!presenceRide)){
+                    presenceVehicleUntil=0;presenceGeneration=""
+                }else if(!valid){presenceVehicleUntil=minOf(presenceVehicleUntil,t)}
+            }
+            val presenceDemand=presenceVehicleUntil>0&&(t<presenceVehicleUntil||presenceRide)
+            val vehicleWanted=speedMode!=SpeedMode.GPS&&(aa||baseDemand.enabled||mode==GpsMode.BATTERY_ONLY&&phone&&b!=null||NiuAutoSession.hold(t)||timedAa||presenceDemand)
             manageVehicle(t,vehicleWanted)
             val normalDemand=speedHandoff.step(baseDemand,speedMode,verifiedVehicleSpeed.value,t,vehicleWaitingSince,manual||b?.power?.let{it>=100}==true)
             val routeEnabled=prefs.getBoolean("record_gps_route",false)
@@ -341,13 +352,18 @@ class MonitorService:Service(){
                 return START_NOT_STICKY
             }
             val alreadyForeground=foreground
+            if(isPresence&&(scanning||alreadyForeground&&!PresenceVisitGate.sameBms(target,address)||!AssetSwitchCoordinator.bmsAllowed(this,target))){
+                SmartPresence.finishDelivery(this,intent,false)
+                if(!foreground)stopSelf()
+                return START_NOT_STICKY
+            }
             if(!startMonitor()){
                 if(isPresence)SmartPresence.finishDelivery(this,intent,false)
                 return START_NOT_STICKY
             }
             // If a manual/AA start won the race, don't replace an existing monitor,
             // scan, current ride/charge or connection. This is the normal AUTO_CONNECT path.
-            if(isPresence&&!alreadyForeground)presenceVehicleUntil=now()+SmartPresence.VEHICLE_WINDOW_MS
+            if(isPresence){presenceVehicleUntil=now()+SmartPresence.VEHICLE_WINDOW_MS;presenceGeneration=intent.getStringExtra(SmartPresence.GENERATION).orEmpty()}
             if((!isPresence||!alreadyForeground)&&AutoWakePolicy.shouldConnect(target,address,scanning)){
                 selectAddress(target,null)
                 AutoWake.stage("已唤醒 · 正在连接已保存 BMS")
@@ -364,6 +380,7 @@ class MonitorService:Service(){
     }
     private fun selectAddress(target:String,channel:String?){
         if(!AssetSwitchCoordinator.bmsAllowed(this,target)){status("BMS 必须先绑定到当前监控电池");return}
+        if(address!=null&&address!=target){presenceVehicleUntil=0;presenceGeneration=""}
         if(address!=target){chargeTrackers.values.forEach{it.invalidateInterval()?.let(::saveCharge)};AdvancedStore.invalidateAllIntervals(this);finishSession("连接目标变更")}
         address=target;hasConnectionTarget.value=true;retry=0;profileIndex=0;snapshotAt=0L;reconnectSleeping=false;transportFailures=0;protocolFailures=0;sleepingStop=false;gpsPolicy.reset();missingSince=null
         val pack=SessionStore.pack(target)
@@ -374,6 +391,7 @@ class MonitorService:Service(){
         connect()
     }
     private fun scan(){
+        presenceVehicleUntil=0;presenceGeneration=""
         chargeTrackers.values.forEach{it.invalidateInterval()?.let(::saveCharge)};AdvancedStore.invalidateAllIntervals(this)
         address=null;hasConnectionTarget.value=false;reconnectSleeping=false;gpsPolicy.reset();closeLink();stopScan();data.update{it.copy(pack=null,devices=emptyList(),battery=null,batteryAt=0,status="扫描中…",logs=AntLogPage())}
         val scanner=runCatching{adapter.bluetoothLeScanner}.getOrNull()
