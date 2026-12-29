@@ -13,7 +13,7 @@ public class NiuRc88GuardTest {
     private static final String ENTRY="com.niu.cloud/com.niu.cloud.launch.WelComeActivity";
     private static final String CATEGORY="android.intent.category.LAUNCHER";
     private static void script(Path dir,String name,String body)throws Exception{
-        Path f=dir.resolve(name);Files.writeString(f,"#!/bin/sh\n"+body+"\n",StandardCharsets.UTF_8);
+        Path f=dir.resolve(name);Files.write(f,("#!/bin/sh\n"+body+"\n").getBytes(StandardCharsets.UTF_8));
         assertTrue(f.toFile().setExecutable(true));
     }
     private RootOps.Result fixture(Path d,RootOps.Task previous,boolean dark,Map<String,String> env)throws Exception{

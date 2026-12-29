@@ -67,7 +67,7 @@ jobs:
           [[ "$actual" == "$EXPECTED" ]]
           [[ "$actual" == "28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33" ]]
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > dist/badging.txt
-          grep -F "package: name='com.sockc.motodash' versionCode='106' versionName='0.35-asset-smart-rc8.8'" dist/badging.txt
+          grep -F "package: name='com.sockc.motodash' versionCode='107' versionName='0.35-asset-smart-rc8.8'" dist/badging.txt
           cp "$apk" dist/MotoDash-v0.35-asset-smart-rc8.8.apk
           (cd dist && sha256sum MotoDash-v0.35-asset-smart-rc8.8.apk > SHA256SUMS)
           echo "signed=true" >> "$GITHUB_OUTPUT"
@@ -148,7 +148,7 @@ jobs:
             adb shell dumpsys package com.sockc.motodash | grep 'versionCode=105'
             adb shell run-as com.sockc.motodash cat files/asset_rc8_review_upgrade_marker | grep v034-existing-appdata
             adb install -r app/build/outputs/apk/debug/app-debug.apk
-            adb shell dumpsys package com.sockc.motodash | grep 'versionCode=106'
+            adb shell dumpsys package com.sockc.motodash | grep 'versionCode=107'
             adb shell run-as com.sockc.motodash cat files/asset_rc8_review_upgrade_marker | grep v034-existing-appdata
             gradle --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.sockc.motodash.BatteryPagesTest,com.sockc.motodash.SurfaceThemeTest,com.sockc.motodash.BatteryEngineStoreTest,com.sockc.motodash.EnergyPersistence019Test,com.sockc.motodash.ConfigBackup020Test,com.sockc.motodash.NiuAutoSettingsTest,com.sockc.motodash.DeviceOverviewTest,com.sockc.motodash.HomeOverviewTest,com.sockc.motodash.HomeEntryTest,com.sockc.motodash.NoticeInboxTest,com.sockc.motodash.CorrectionUiTest,com.sockc.motodash.Rc7IntegrationTest,com.sockc.motodash.Rc8IntegrationTest,com.sockc.motodash.AssetRc1Test,com.sockc.motodash.AssetRc2Test,com.sockc.motodash.AssetRc3Test,com.sockc.motodash.AssetRc4Test,com.sockc.motodash.NiuAssetScopeTest,com.sockc.motodash.AssetRc5Test,com.sockc.motodash.AssetDevicePageTest,com.sockc.motodash.AssetBackupTest,com.sockc.motodash.AssetRc7Test,com.sockc.motodash.AssetPreflightTest,com.sockc.motodash.NiuGrantMigrationTest,com.sockc.motodash.AssetFinalGuardTest,com.sockc.motodash.AssetReviewTest,com.sockc.motodash.AssetMaintenanceFenceTest,com.sockc.motodash.LiveBackupRc84Test,com.sockc.motodash.NoticeDataRc85Test,com.sockc.motodash.CounterGapArchiveRc85Test,com.sockc.motodash.CounterGapArchiveRc86Test,com.sockc.motodash.BatteryEngineRc86StoreTest,com.sockc.motodash.BatteryEngineRc87StoreTest
             bash scripts/export_v183_renders.sh
