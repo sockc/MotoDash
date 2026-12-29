@@ -130,7 +130,11 @@ class BatteryPagesTest{
         compose.onNodeWithTag("calendar-month-next").performClick()
         compose.onNodeWithTag("calendar-day-"+second).performScrollTo().performClick()
         compose.runOnIdle{assertEquals(HistoryDateSelection.range(first,second),state.selection)}
-        compose.onNodeWithTag("calendar-sort-2").performScrollTo().performClick()
+        compose.onNodeWithTag("calendar-sort-3").performScrollTo().assertIsDisplayed().performTouchInput{click()}
+        compose.onNodeWithTag("calendar-sort-3").assertIsSelected()
+        compose.runOnIdle{assertEquals(3,state.sort)}
+        compose.onNodeWithTag("calendar-sort-2").performScrollTo().assertIsDisplayed().performTouchInput{click()}
+        compose.onNodeWithTag("calendar-sort-2").assertIsSelected()
         compose.onNodeWithText("完成").performClick()
         compose.runOnIdle{assertEquals(2,state.sort)}
         compose.onNodeWithTag("history-date-next").performClick()

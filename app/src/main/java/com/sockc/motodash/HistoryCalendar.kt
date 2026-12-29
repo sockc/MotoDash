@@ -3,7 +3,6 @@ package com.sockc.motodash
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -253,8 +252,15 @@ private fun calendarAmount(value:HistoryCalendarValue?,unit:String):String{
                 TextButton(onClick={state.showAll=!state.showAll;state.resetPage()}){Text(if(state.showAll)"仅当前" else "查看全部")}
             }
             OutlinedTextField(state.query,{state.query=it;state.resetPage()},singleLine=true,label={Text("日期 / 电池 / 类型")},modifier=Modifier.fillMaxWidth().testTag("history-query"))
-            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                sortLabels.forEachIndexed{i,label->FilterChip(state.sort==i,{state.sort=i;state.resetPage()},label={Text(label)},modifier=Modifier.testTag("calendar-sort-$i"))}
+            // Keep every sort option inside the dialog's width. A nested horizontal
+            // scroller can clip a chip after vertical scrolling, leaving it untappable.
+            sortLabels.withIndex().chunked(2).forEach{row->
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                    row.forEach{(i,label)->
+                        FilterChip(state.sort==i,{state.sort=i;state.resetPage()},label={Text(label,fontSize=12.sp)},
+                            modifier=Modifier.weight(1f).testTag("calendar-sort-$i"))
+                    }
+                }
             }
         }
     },confirmButton={TextButton(onClick=onClose,enabled=pending==null){Text("完成")}},dismissButton={TextButton(onClick={
