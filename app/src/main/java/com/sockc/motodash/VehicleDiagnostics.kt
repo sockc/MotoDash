@@ -26,6 +26,18 @@ object VehicleDiagnostics {
     private fun pair(key:String)=key.split('/').let{if(it.size==4)it[0]+"/"+it[2] else ""}
     fun canSubscribe(key:String,active:Set<String>):Boolean=active.isEmpty()||
         (active.size==1&&pair(key) in dual&&active.all{pair(it) in dual&&pair(it)!=pair(key)})
+    /** Refresh is not an additional subscription. Only the exact active speed
+     * characteristic may be refreshed, preserving any other permitted channel. */
+    fun canRefresh(key:String,active:Set<String>):Boolean{
+        if(key !in active||active.size !in 1..2)return false
+        val fields=key.split('/')
+        return fields.size==4&&NiuSpeedCandidate.matches(fields[0],fields[2])&&
+            active.all{pair(it) in dual}&&active.map(::pair).distinct().size==active.size
+    }
+    fun subscriptionAllowed(key:String,active:Set<String>,enable:Boolean,refresh:Boolean):Boolean=
+        if(refresh)enable&&canRefresh(key,active)
+        else if(enable)key !in active&&canSubscribe(key,active)
+        else key in active
     const val MAX_FRAMES=512
     const val MAX_BYTES=256
     fun candidate(name:String)=name.contains("NIU",ignoreCase=true)

@@ -21,7 +21,15 @@ internal class NiuTimedInit(
     private fun dark():Boolean=c.getSystemService(PowerManager::class.java)?.isInteractive==false
     private fun aa():Boolean=MonitorService.data.value.let{it.active&&(it.aaConnected||AutoWake.carVisible.value)}
     private fun demand()=aa()||!NiuAutoSettings.aaLinked(c)||locked()&&dark()
-    private fun admitted(t:Long)=TimedInitPolicy.admit(NiuAutoSettings.aaLinked(c),aa(),locked()&&dark(),VehicleMotion.assess(t).possibleMotion())
+    private fun launchMode():Int {
+        val keyguard=c.getSystemService(KeyguardManager::class.java)?:return TimedInitPolicy.PRESENTATION_TRANSIENT
+        val power=c.getSystemService(PowerManager::class.java)?:return TimedInitPolicy.PRESENTATION_TRANSIENT
+        return TimedInitPolicy.presentationMode(keyguard.isDeviceLocked||keyguard.isKeyguardLocked,power.isInteractive)
+    }
+    private fun admitted(t:Long):Boolean {
+        val mode=launchMode()
+        return mode!=TimedInitPolicy.PRESENTATION_TRANSIENT&&TimedInitPolicy.admit(NiuAutoSettings.aaLinked(c),aa(),mode==TimedInitPolicy.PRESENTATION_DARK,VehicleMotion.assess(t).possibleMotion())
+    }
     private fun authorized(g:NiuAutoSession.Grant)=NiuAutoSession.valid(g)&&g.scope==NiuVehicleScope.resolve(c,g.address)&&
         (!g.persistent||NiuAutoSettings.matches(c,g.address,true))&&
         c.getSharedPreferences("motodash",Context.MODE_PRIVATE).getString(VehicleProbeService.SAVED_ADDRESS,null)==g.address
@@ -35,6 +43,8 @@ internal class NiuTimedInit(
     @Volatile private var lastSpeedAt=-1L
     private var nextReviewAt=0L
     private var preflightChecks=0
+    private var lastPreflightAt=-1L
+    private var wasAdmitted=false
     private var running=false
     private var manualEnded=false
     private var lastAa=false
@@ -72,7 +82,7 @@ internal class NiuTimedInit(
     }
     fun attach(){
         detach()
-        attached=true;manualEnded=false;lastAa=false;manualObservation.clear();wasDemand=false;wasDark=false;wasMoving=false;lastData=-1;lastSpeedAt=-1;nextReviewAt=0;preflightChecks=0;postAt=-1;postSpeed=0;postOther=0
+        attached=true;manualEnded=false;lastAa=false;manualObservation.clear();wasDemand=false;wasDark=false;wasMoving=false;lastData=-1;lastSpeedAt=-1;nextReviewAt=0;preflightChecks=0;lastPreflightAt=-1;wasAdmitted=false;postAt=-1;postSpeed=0;postOther=0
         policy.attach(now());policy.demand(true,now());admissionWakeUsed=false;prepareLockAdmission()
         if(!NiuAutoSession.rootBusy.get()&&demand())NiuAutoSession.holdUntil(now()+30000)
         h.post(tick)
@@ -128,6 +138,12 @@ internal class NiuTimedInit(
         val darkNow=locked()&&dark()
         val movingNow=motion.moving()
         val activeAa=aa()
+        val admittedNow=admitted(t)
+        // A genuinely safe new screen/motion/AA state may advance a prior rejected
+        // preflight, but rapid toggles may not restart the Root polling loop.
+        if(!running&&!manualEnded&&preflightChecks>0&&admittedNow&&!wasAdmitted&&lastPreflightAt>=0&&t-lastPreflightAt>=15000L)
+            nextReviewAt=minOf(nextReviewAt,t+1000L)
+        wasAdmitted=admittedNow
         if(manualEnded&&((darkNow&&!wasDark)||(movingNow&&!wasMoving&&wanted)||(activeAa&&!lastAa)||(wanted&&!wasDemand))){
             manualObservation.newDemand(t)
         }
@@ -138,7 +154,7 @@ internal class NiuTimedInit(
         val telemetryFresh=evidenceAt>=0&&t-evidenceAt in 0L until TimedInitPolicy.LOSS_MS
         val manualDue=manualEnded&&manualObservation.due(t,wanted,telemetryFresh)
         val next=if(manualEnded)manualObservation.nextAt() else nextReviewAt
-        val rootDue=if(!running&&wanted&&next>0&&(manualEnded&&!telemetryFresh||!manualEnded&&policy.needsObservation(t,movingNow))) (next-t).coerceAtLeast(0) else -1L
+        val rootDue=if(!running&&wanted&&next>0&&(manualEnded&&!telemetryFresh||!manualEnded&&admittedNow&&policy.needsObservation(t,movingNow))) (next-t).coerceAtLeast(0) else -1L
         val u=NiuAutoSession.ui.value
         if(u.nextReviewMs!=rootDue)NiuAutoSession.ui.value=u.copy(nextReviewMs=rootDue)
         if(manualDue&&!running&&NiuAutoSession.rootBusy.compareAndSet(false,true)){
@@ -151,7 +167,7 @@ internal class NiuTimedInit(
                     if(attached&&gen==generation&&currentGrant()===g){
                         NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(rootState=state?.classification?:"ROOT_UNAVAILABLE")
                         if(state?.verified==true){
-                            manualEnded=false;manualObservation.clear();preflightChecks=0;nextReviewAt=now();policy.resume(now())
+                            manualEnded=false;manualObservation.clear();preflightChecks=0;lastPreflightAt=-1;nextReviewAt=now();policy.resume(now())
                             log("官方已由用户停止 · 恢复按需监听")
                         }else if(manualObservation.sleeping()){
                             log("官方保留用户使用或状态未知 · 有界复核结束，等待新的车机/移动/锁屏需求")
@@ -165,7 +181,7 @@ internal class NiuTimedInit(
         if(wanted&&!manualEnded&&!running&&activeAa&&policy.canRenewAa(t,movingNow))policy.resume(t)
         if(postAt>=0&&t-postAt>=15000&&postSpeed<3&&postOther<3&&NiuAutoSession.ui.value.postState=="WAITING_SILENT")
             NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(postState=if(lastData<postAt)"WAITING_NO_VALID_DATA" else "WAITING_FOR_RIDE")
-        if(!running&&!manualEnded&&wanted&&t>=nextReviewAt&&admitted(t)&&policy.shouldLaunch(t,movingNow,activeAa)&&
+        if(!running&&!manualEnded&&wanted&&t>=nextReviewAt&&admittedNow&&policy.shouldLaunch(t,movingNow,activeAa)&&
             !NiuAutoSession.rootBusy.get()){
             // A recent valid notification suppresses a launch unless speed is missing during evidence of motion.
             if((lastSpeedAt<0||t-lastSpeedAt>=TimedInitPolicy.LOSS_MS)&&(lastData<0||t-lastData >=TimedInitPolicy.LOSS_MS||movingNow)){
@@ -253,27 +269,38 @@ internal class NiuTimedInit(
                     }
                     rootState=before.classification
                     if(!before.verified){manual=!before.retryable;preflightReason=if(before.retryable)"PROC_TRANSIENT" else "OFFICIAL_RUNNING_OR_UNPROVEN";message="官方已在运行或无法核验 · 不接管 · "+before.diagnostic;return@run}
-                    val lockedDark=locked()&&dark()
+                    // Snapshot Android presentation and task as a pair, then recheck
+                    // the pair before reserving an actual-launch token. A transition
+                    // requests a new preflight instead of reusing stale dark mode.
+                    val mode=launchMode()
+                    val lockedDark=mode==TimedInitPolicy.PRESENTATION_DARK
+                    val launchPresentationEpoch=userPresentEpoch
                     fun taskSnapshot():RootOps.Task?=userTask(root.foregroundTimed())?:if(locked()&&dark())userTask(root.lockedFocusTimed())else null
-                    val foregroundCheck=root.foregroundTimedCheck()
-                    val directPrevious=userTask(foregroundCheck.task)
-                    val previous=directPrevious?:if(lockedDark)userTask(root.lockedFocusTimed())else null
-                    val previousFromLockFocus=previous!=null&&directPrevious==null
-                    if(previous?.niu()==true){manual=true;message="官方已在前台 · 不接管";return@run}
-                    if(previous==null&&!lockedDark){preflightReason=foregroundCheck.reason;message="前台任务无法核验 · 不启动 · "+foregroundCheck.reason;return@run}
-                    if((previous==null&&!(locked()&&dark()))||!authorized(g)||generation!=gen||!attached||!eligible()||(!manualRequest&&!admitted(now()))||VehicleMotion.assess(now()).possibleMotion()&&!(locked()&&dark())||
-                        (lastSpeedAt>=0&&now()-lastSpeedAt<TimedInitPolicy.LOSS_MS)||(lastData>=0&&now()-lastData<TimedInitPolicy.LOSS_MS&&!moving(now()))){
-                        message="启动前条件变化 · 已取消";return@run
+                    fun currentPresentation()=launchMode()==mode&&userPresentEpoch==launchPresentationEpoch
+                    fun launchStillEligible():Boolean=authorized(g)&&generation==gen&&attached&&eligible()&&currentPresentation()&&
+                        (manualRequest||admitted(now()))&&(!VehicleMotion.assess(now()).possibleMotion()||lockedDark)&&
+                        !(lastSpeedAt>=0&&now()-lastSpeedAt<TimedInitPolicy.LOSS_MS)&&
+                        !(lastData>=0&&now()-lastData<TimedInitPolicy.LOSS_MS&&!moving(now()))
+                    if(mode==TimedInitPolicy.PRESENTATION_TRANSIENT||!launchStillEligible()){
+                        preflightReason="ANDROID_PRESENTATION_UNSAFE";message="屏幕/行驶状态或授权变化 · 等待安全时机";return@run
+                    }
+                    val foregroundCheck=root.launchTaskCheck(lockedDark)
+                    val previous=userTask(foregroundCheck.task)
+                    val previousFromLockFocus=previous!=null&&lockedDark
+                    if(previous?.niu()==true){manual=true;preflightReason="OFFICIAL_FOREGROUND";message="官方已在前台 · 不接管";return@run}
+                    if(previous==null&&(!lockedDark||foregroundCheck.reason!="KNOWN_NO_PHYSICAL_TASK")){
+                        preflightReason=foregroundCheck.reason;message="前台任务/屏幕无法核验 · 不启动 · "+foregroundCheck.reason;return@run
+                    }
+                    if(!launchStillEligible()){
+                        preflightReason="PRESENTATION_CHANGED_BEFORE_RESERVE";message="启动前屏幕/任务或行驶条件变化 · 已取消";return@run
                     }
                     val reservation=NiuAutoSettings.reserveTimedToken(c)
                     if(reservation==null){preflightReason="GLOBAL_BUDGET";message="全局启动频率保护 · 未启动";return@run}
-                    if(!authorized(g)||generation!=gen||!attached||!eligible()||
-                        (lastSpeedAt>=0&&now()-lastSpeedAt<TimedInitPolicy.LOSS_MS)||VehicleMotion.assess(now()).possibleMotion()&&!(locked()&&dark())){
+                    if(!launchStillEligible()){
                         NiuAutoSettings.refundRejectedTimed(c,reservation)
-                        preflightReason="CANCELLED_BEFORE_COMMAND";message="启动前授权或连接变化 · 已取消";return@run
+                        preflightReason="PRESENTATION_CHANGED_BEFORE_COMMAND";message="启动前授权、屏幕或连接变化 · 已取消";return@run
                     }
                     val launchStarted=now()
-                    val launchPresentationEpoch=userPresentEpoch
                     val activeClockStart=SystemClock.uptimeMillis()
                     launchRequestedAt=launchStarted
                     val result=root.startTimed(entry.component,entry.category,previous,lockedDark,entry.uid)
@@ -282,8 +309,8 @@ internal class NiuTimedInit(
                     launchMs=launchAt-launchStarted
                     if(result.preLaunchRejected()){
                         val refunded=NiuAutoSettings.refundRejectedTimed(c,reservation)
-                        preflightReason="GUARD_"+result.code
-                        message="启动前复核失败 · 未启动 · exit="+result.code+" · quotaRefund="+refunded
+                        preflightReason="GUARD_"+result.code+"_"+result.guardPhase()
+                        message="启动前复核失败 · 未启动 · phase="+result.guardPhase()+" · exit="+result.code+" · expected="+(if(lockedDark)"LOCKED_DARK" else "AWAKE")+" · quotaRefund="+refunded
                         manual=result.code==43||result.code==45
                         return@run
                     }
@@ -451,8 +478,8 @@ internal class NiuTimedInit(
                     NiuAutoSession.holdUntil(0)
                     if(generation!=gen||!attached||currentGrant()!==g){attemptFrames.clear();return@post}
                     if(actualRequest||uncertainRequest)policy.launch(launchRequestedAt.coerceAtLeast(started))
-                    if(actualRequest||uncertainRequest)preflightChecks=0 else preflightChecks=(preflightChecks+1).coerceAtMost(20)
-                    nextReviewAt=now()+(if(actualRequest||uncertainRequest)TimedInitPolicy.COOLDOWN_MS else TimedInitPolicy.reviewDelay(preflightChecks,false))
+                    if(actualRequest||uncertainRequest){preflightChecks=0;lastPreflightAt=-1}else{preflightChecks=(preflightChecks+1).coerceAtMost(20);lastPreflightAt=now()}
+                    nextReviewAt=now()+(if(actualRequest||uncertainRequest)TimedInitPolicy.COOLDOWN_MS else TimedInitPolicy.preflightDelay(preflightChecks,preflightReason))
                     if(manual){manualEnded=true;manualObservation.enter(now());policy.abandon()}
                     val old=NiuAutoSession.ui.value
                     NiuAutoSession.ui.value=old.copy(launches=old.launches+(if(actualLaunch)1 else 0),

@@ -14,6 +14,22 @@ class VehicleDiagnosticsTest {
         assertFalse(VehicleDiagnostics.canSubscribe(hid,setOf(a,b)))
         assertFalse(VehicleDiagnostics.canSubscribe(a,setOf(a)))
     }
+    @Test fun sameChannelRefreshIsNotASecondSubscription() {
+        val a=NiuSpeedCandidate.SERVICE+"/45/"+NiuSpeedCandidate.CHARACTERISTIC+"/47"
+        val otherInstance=NiuSpeedCandidate.SERVICE+"/46/"+NiuSpeedCandidate.CHARACTERISTIC+"/48"
+        val b="61751276-fdd6-11ed-be56-0242ac120002/3/7ee484ea-fbc4-11ed-be56-0242ac120002/4"
+        val hid="1812/1/2a4d/2"
+        assertFalse(VehicleDiagnostics.subscriptionAllowed(a,setOf(a),true,false))
+        assertTrue(VehicleDiagnostics.subscriptionAllowed(a,setOf(a),true,true))
+        assertTrue(VehicleDiagnostics.subscriptionAllowed(a,setOf(a,b),true,true))
+        assertFalse(VehicleDiagnostics.subscriptionAllowed(b,setOf(a,b),true,true))
+        assertFalse(VehicleDiagnostics.subscriptionAllowed(otherInstance,setOf(a),true,true))
+        assertFalse(VehicleDiagnostics.subscriptionAllowed(a,emptySet(),true,true))
+        assertFalse(VehicleDiagnostics.subscriptionAllowed(a,setOf(b),true,true))
+        assertFalse(VehicleDiagnostics.subscriptionAllowed(a,setOf(a,hid),true,true))
+        assertFalse(VehicleDiagnostics.subscriptionAllowed(a,setOf(a),false,true))
+        assertTrue(VehicleDiagnostics.subscriptionAllowed(a,setOf(a),false,false))
+    }
     @Test fun callbackCountsAndReport() {
         val x=VehicleRxStats().step(true,false,1).step(false,false,2).step(true,true,3)
         assertEquals(2L,x.modern)

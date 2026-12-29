@@ -19,6 +19,12 @@ final class RootOps {
             Matcher m=Pattern.compile("(?m)^md_guard_rejected=([0-9]+)$").matcher(output);
             return !launchRequested()&&m.find()&&m.group(1).equals(Integer.toString(code))&&!m.find();
         }
+        String guardPhase(){
+            if(!preLaunchRejected())return "UNCONFIRMED";
+            Matcher m=Pattern.compile("(?m)^md_guard_phase=([A-Z_]+)$").matcher(output);
+            if(!m.find())return "LEGACY";
+            String phase=m.group(1);return m.find()?"UNCONFIRMED":phase;
+        }
         boolean coldLaunched(){return launched()&&Pattern.compile("(?m)^LaunchState: COLD\\s*$").matcher(output).find();}
         boolean root(){return ok()&&output.trim().equals("0");}
         String launchDiagnostic(){
@@ -136,8 +142,9 @@ final class RootOps {
     /** Force-stop proof must distinguish a recognized empty physical display
      * from absent, ambiguous, malformed or failed dumpsys. Neither an omitted
      * task line nor a second parse failure proves no user task. */
-    static String guardedForegroundScript(boolean lockedFocus){
-        return (lockedFocus?darkPowerScript()+" || exit 63; ":"")+
+    static String guardedForegroundScript(boolean lockedFocus){return guardedForegroundScript(lockedFocus,true);}
+    private static String guardedForegroundScript(boolean lockedFocus,boolean requireLegacyDark){
+        return (lockedFocus&&requireLegacyDark?darkPowerScript()+" || exit 63; ":"")+
             "activities=$(dumpsys activity activities) || exit 66; "+
             "front=$(printf '%s\\n' \"$activities\" | awk '"+
             "/^[[:space:]]*Display #[0-9]+/ {d=$2; if(d==\"#0\") physical++; next} "+
@@ -167,12 +174,33 @@ final class RootOps {
     }
     Task foregroundTimed(){return foregroundTimedCheck().task;}
     Task lockedFocusTimed(){return parseTask(run(guardedForegroundScript(true)+"printf 'front=%s\\n' \"$front\"",2));}
+    /** Launch-only power guard. A recognized opposite mode is not a Root error.
+     * Conflicting/unknown dumpsys values are never treated as an unlocked or dark phone.
+     * The existing stricter stop guard is intentionally untouched. */
+    static String launchPowerScript(boolean lockedDark){
+        return "power=$(dumpsys power) || exit 68; "+
+            "wake=$(printf '%s\\n' \"$power\" | awk '/^[[:space:]]*mWakefulness[[:space:]]*=/ {v=$0; sub(/^[[:space:]]*mWakefulness[[:space:]]*=[[:space:]]*/,\"\",v); sub(/[[:space:]]*$/,\"\",v); if(v!=\"Awake\"&&v!=\"Asleep\"&&v!=\"Dozing\"&&v!=\"Dreaming\") bad=1; else if(!seen[v]++) {n++;state=v}} END {if(bad||n!=1) exit 1; print state}') || exit 67; "+
+            (lockedDark?"case \"$wake\" in Asleep|Dozing) ;; *) exit 63;; esac; ":"case \"$wake\" in Awake) ;; *) exit 63;; esac; ");
+    }
+    /** Same foreground proof used for the initial launch snapshot and final shell guard. */
+    TaskCheck launchTaskCheck(boolean lockedDark){
+        Result r=run(launchPowerScript(lockedDark)+"( "+guardedForegroundScript(lockedDark,false)+"printf 'front=%s\\n' \"$front\" ); task_rc=$?; "+launchPowerScript(lockedDark)+"exit $task_rc",3);
+        Task task=parseTask(r);
+        String reason=task!=null?"EXACT_PHYSICAL_TASK":r.code==65?"KNOWN_NO_PHYSICAL_TASK":
+            r.code==63?"POWER_MODE_CHANGED":r.code==67?"POWER_UNRECOGNIZED":r.code==68?"POWER_QUERY_FAILED":
+            r.code==61?"AMBIGUOUS_OR_UNRECOGNIZED_PHYSICAL_TASK":"ROOT_OR_PARSE_"+r.code;
+        return new TaskCheck(task,reason);
+    }
     static String timedLauncherCommand(String component,String category,Task previous){return timedLauncherCommand(component,category,previous,false);}
     static String timedLauncherCommand(String component,String category,Task previous,boolean lockedFocus){
         String base=launcherCommand(component,category);
-        if(base==null||previous!=null&&(!previous.valid()||previous.niu()))return null;
-        String guard=previous==null?darkPowerScript()+" || exit 63; ":
-            foregroundScript(lockedFocus)+"[ \"$front\" = '"+previous.token()+"' ] || exit 64; ";
+        if(base==null||previous==null&&!lockedFocus||previous!=null&&(!previous.valid()||previous.niu()))return null;
+        String guard=launchPowerScript(lockedFocus);
+        if(previous==null){
+            // Only explicit empty physical task evidence on a confirmed dark phone.
+            guard+="( "+guardedForegroundScript(true,false)+"true ); task_rc=$?; [ \"$task_rc\" = 65 ] || { [ \"$task_rc\" = 0 ] && exit 64; exit \"$task_rc\"; }; ";
+        }else guard+=guardedForegroundScript(lockedFocus,false)+"[ \"$front\" = '"+previous.token()+"' ] || exit 64; ";
+        guard+=launchPowerScript(lockedFocus);
         return guard+base.replace("am start -W ","am start -W --display 0 --activity-no-animation ");
     }
     Result startTimed(String component,String category,Task previous,boolean lockedFocus,int uid){
@@ -209,10 +237,17 @@ final class RootOps {
         if(at<0)throw new IllegalArgumentException();
         // Explicit marker proves that no launch command was entered. A root
         // timeout/ambiguous response cannot refund the persisted launch budget.
-        return shellBirthCommand()+prewarmSnapshotCommand()+"( "+guard+"; "+cmd.substring(0,at)+"true ); gate=$?; "+
-            "if [ $gate -ne 0 ]; then printf 'md_guard_rejected=%s\\n' \"$gate\"; exit $gate; fi; "+
-            "( "+bootClockCommand("md_boot_start")+"true ); gate=$?; if [ $gate -ne 0 ]; then printf 'md_guard_rejected=%s\\n' \"$gate\"; exit $gate; fi; echo md_launch_request=1; "+cmd.substring(at)+"; launch_rc=$?; "+
+        String presentation=cmd.substring(0,at)+"true";
+        return shellBirthCommand()+prewarmSnapshotCommand()+launchGate(guard,"OFFICIAL_STATE")+
+            launchGate(presentation,"PRESENTATION")+
+            launchGate(guard,"FINAL_OFFICIAL_STATE")+
+            launchGate(bootClockCommand("md_boot_start")+"true","CLOCK")+
+            launchGate(presentation,"FINAL_PRESENTATION")+
+            "echo md_launch_request=1; "+cmd.substring(at)+"; launch_rc=$?; "+
             "( "+bootClockCommand("md_boot_end")+"true ) || true; exit $launch_rc";
+    }
+    private static String launchGate(String cmd,String phase){
+        return "( "+cmd+" ); gate=$?; if [ $gate -ne 0 ]; then printf 'md_guard_phase="+phase+"\\nmd_guard_rejected=%s\\n' \"$gate\"; exit $gate; fi; ";
     }
     static String shellBirthCommand(){
         // $ is the just-created su command shell; validate its own stat start

@@ -4,6 +4,10 @@ package com.sockc.motodash;
 final class TimedInitPolicy {
     static final long LOSS_MS=10000, WINDOW_MS=300000, COOLDOWN_MS=60000;
     static final int MAX_ATTEMPTS=3;
+    static final int PRESENTATION_TRANSIENT=0,PRESENTATION_DARK=1,PRESENTATION_AWAKE=2;
+    static int presentationMode(boolean locked,boolean interactive){
+        return locked&&!interactive?PRESENTATION_DARK:!locked&&interactive?PRESENTATION_AWAKE:PRESENTATION_TRANSIENT;
+    }
     private long episode=-1,lastAttempt=-1,lastSpeed=-1,lastOther=-1,connectedAt=-1;
     private boolean aa, verified, abandoned;
     private int attempts;
@@ -64,6 +68,23 @@ final class TimedInitPolicy {
     static long reviewDelay(int checks,boolean userActive){
         if(userActive)return checks<=6?5000L:Math.min(60000L,5000L*(1L<<Math.min(4,checks-6)));
         return checks<=3?1000L:Math.min(60000L,15000L*(1L<<Math.min(2,checks-4)));
+    }
+    /** Preflight failures do not consume a launch token. Guard disagreements
+     * still consume review budget: avoid a rapid retry storm or indefinite
+     * one-minute Root polling. New safe presentation demand may rearm later. */
+    static long preflightDelay(int checks,String reason){
+        if(reason!=null&&(reason.startsWith("GUARD_")||reason.startsWith("POWER_")||
+            reason.contains("PRESENTATION")||reason.contains("PHYSICAL_TASK")||reason.startsWith("ROOT_OR_PARSE_"))){
+            switch(Math.max(1,checks)){
+                case 1:return 5000L;
+                case 2:return 15000L;
+                case 3:return 30000L;
+                case 4:return 60000L;
+                case 5:return 120000L;
+                default:return 300000L;
+            }
+        }
+        return checks>=6?300000L:reviewDelay(checks,false);
     }
     boolean canRenew(long now,boolean moving){return moving&&exhausted(now)&&lastAttempt>=0&&now-lastAttempt>=WINDOW_MS;}
     static boolean admit(boolean linked,boolean aa,boolean lockedDark,boolean moving){

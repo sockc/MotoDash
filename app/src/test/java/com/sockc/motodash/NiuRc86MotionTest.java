@@ -29,15 +29,18 @@ public class NiuRc86MotionTest {
         assertEquals(VehicleMotionPolicy.State.UNKNOWN,d(32000,20,1000,NONE,-1,450,1000).state);
         assertFalse(TimedInitPolicy.admit(true,true,false,d(10000,NONE,-1,NONE,-1,450,9990).possibleMotion()));
     }
+    private VehicleAaRecoveryPolicy.Action attempt(VehicleAaRecoveryPolicy p,long now,boolean moving,boolean fresh){
+        VehicleAaRecoveryPolicy.Action a=p.review(now,moving,fresh);p.completed(now,a,true);return a;
+    }
     @Test public void recoveryCycleBoundAndQuietDataSuppressRootReview(){
         VehicleAaRecoveryPolicy p=new VehicleAaRecoveryPolicy();
-        assertEquals(VehicleAaRecoveryPolicy.Action.NONE,p.review(10000,true,false));
-        assertEquals(VehicleAaRecoveryPolicy.Action.RESUBSCRIBE,p.review(40000,true,false));
-        assertEquals(VehicleAaRecoveryPolicy.Action.RECONNECT,p.review(130000,true,false));
-        assertEquals(VehicleAaRecoveryPolicy.Action.NONE,p.review(220000,true,false));
+        assertEquals(VehicleAaRecoveryPolicy.Action.NONE,attempt(p,10000,true,false));
+        assertEquals(VehicleAaRecoveryPolicy.Action.RESUBSCRIBE,attempt(p,40000,true,false));
+        assertEquals(VehicleAaRecoveryPolicy.Action.RECONNECT,attempt(p,130000,true,false));
+        assertEquals(VehicleAaRecoveryPolicy.Action.NONE,attempt(p,220000,true,false));
         assertEquals(340000,p.nextAt(220000));
-        assertEquals(VehicleAaRecoveryPolicy.Action.RESUBSCRIBE,p.review(340000,true,false));
-        assertEquals(VehicleAaRecoveryPolicy.Action.NONE,p.review(430000,false,false));
+        assertEquals(VehicleAaRecoveryPolicy.Action.RESUBSCRIBE,attempt(p,340000,true,false));
+        assertEquals(VehicleAaRecoveryPolicy.Action.NONE,attempt(p,430000,false,false));
         TimedInitPolicy t=new TimedInitPolicy();t.attach(1000);t.demand(true,1000);
         assertTrue(t.needsObservation(20000,false));
         t.frame(20000,true,false);
