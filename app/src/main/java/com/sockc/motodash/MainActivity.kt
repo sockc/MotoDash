@@ -813,9 +813,15 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
 @Composable internal fun DeviceOverview(d:Dashboard,vehicle:VehicleState,live:Boolean,settings:DashboardSettings,update:(DashboardSettings)->Unit,
     onScan:()->Unit,onConnect:(String,AntChannel)->Unit,onStop:()->Unit,onVehicle:(String,String?)->Unit,now:Long,openAa:()->Unit){
     val context=LocalContext.current
+    val assets=rememberAssetCatalog()
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)){
-        ConnectionPanel(d,live,onScan,onConnect,onStop)
-        VehiclePanel(vehicle,onVehicle)
+        if(assets!=null){
+            AssetManagementLive(assets,!d.active&&!vehicle.active)
+            DeviceDisclosure("当前连接操作","BMS / 原车"){VehiclePanel(vehicle,onVehicle);ConnectionPanel(d,live,onScan,onConnect,onStop)}
+        }else{
+            VehiclePanel(vehicle,onVehicle)
+            ConnectionPanel(d,live,onScan,onConnect,onStop)
+        }
         DeviceCard("aa","Android Auto",DevicePresentation.aa(d.aaConnected),AaMode.summary(context)){
             DeviceLink("车机显示设置",tag="device-aa-settings",onClick=openAa)
         }

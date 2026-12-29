@@ -99,6 +99,7 @@ class VehicleProbeService:Service(){
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
         val command=intent ?: run{stopSelf();return START_NOT_STICKY}
         val action=command.action
+        if(action!=STOP&&!AssetSwitchCoordinator.connectionAllowed(this)){if(!foreground)stopSelf();return START_NOT_STICKY}
         if(action==null||action==STOP){if(action==STOP){NiuAutoSettings.pause(this);smartInit.cancel("用户主动断开 · 长期授权暂停");paused=true;MonitorService.verifiedVehicleSpeed.value=null};stopSelf();return START_NOT_STICKY}
         if(action==CLEAR){MonitorService.verifiedVehicleSpeed.value=null;state.update{it.copy(frames=emptyList(),received=0,startedAt=now(),candidate=CandidateSpeedStats(),channels=emptyMap(),events=emptyList())};event("capture cleared; active subscriptions retained");if(!foreground)stopSelf();return START_NOT_STICKY}
         if(!allowed()){setStatus("缺少蓝牙权限");stopSelf();return START_NOT_STICKY}

@@ -66,6 +66,38 @@ internal class AssetRepository(private val db:SQLiteDatabase,private val insideM
     private fun <T> read(sql:String,args:Array<String>?=null,decode:(Cursor)->T):List<T>{
         val out=mutableListOf<T>();db.rawQuery(sql,args).use{while(it.moveToNext())out.add(decode(it))};return out
     }
+    fun rename(ref:AssetRef,name:String,at:Long)=tx{
+        requireLive(ref);requireAfterLifecycle(ref,at)
+        check(db.update(table(ref.kind),values("name" to AssetRules.name(name)),"id=?",arrayOf(ref.id.value))==1)
+        event("EDIT",ref,at)
+    }
+    fun editVehicle(v:VehicleAsset,at:Long)=tx{
+        val old=vehicles().single{it.id==v.id}
+        require(v.createdAt==old.createdAt&&v.archivedAt==old.archivedAt&&v.odometerBaselineMeters==old.odometerBaselineMeters)
+        val ref=AssetRef(AssetKind.VEHICLE,v.id);requireLive(ref);requireAfterLifecycle(ref,at)
+        if(v.nominalMv!=old.nominalMv)require(installations().none{it.vehicle==v.id&&it.until==null})
+        check(db.update("asset_vehicles",values("name" to AssetRules.name(v.name),"brand" to AssetRules.text(v.brand),"model" to AssetRules.text(v.model),"nominal_mv" to v.nominalMv),"id=?",arrayOf(v.id.value))==1)
+        event("EDIT",ref,at)
+    }
+    fun editBattery(v:BatteryAsset,at:Long)=tx{
+        val old=batteries().single{it.id==v.id}
+        require(v.createdAt==old.createdAt&&v.archivedAt==old.archivedAt)
+        val ref=AssetRef(AssetKind.BATTERY,v.id);requireLive(ref);requireAfterLifecycle(ref,at)
+        if(v.nominalMv!=old.nominalMv||v.ratedMah!=old.ratedMah||v.series!=old.series||v.parallel!=old.parallel||v.chemistry!=old.chemistry)
+            require(installations().none{it.battery==v.id&&it.until==null}&&selection().monitoredBattery!=v.id){"先拆卸并停止监控再修改电池规格"}
+        check(db.update("asset_batteries",values("name" to AssetRules.name(v.name),"brand" to AssetRules.text(v.brand),"model" to AssetRules.text(v.model),
+            "chemistry" to AssetRules.text(v.chemistry),"nominal_mv" to v.nominalMv,"rated_mah" to v.ratedMah,"nominal_wh" to v.nominalWh,
+            "series" to v.series,"parallel" to v.parallel,"manufactured_ms" to v.manufacturedAt,"enabled_ms" to v.enabledAt),"id=?",arrayOf(v.id.value))==1)
+        event("EDIT",ref,at)
+    }
+    fun editDevice(v:DeviceAsset,at:Long)=tx{
+        val old=devices().single{it.id==v.id}
+        require(v.createdAt==old.createdAt&&v.archivedAt==old.archivedAt&&v.kind==old.kind&&v.normalizedAddress==old.normalizedAddress&&v.verifiedIdentity==old.verifiedIdentity){"设备身份不可修改；更换请重新绑定"}
+        val ref=AssetRef(AssetKind.DEVICE,v.id);requireLive(ref);requireAfterLifecycle(ref,at)
+        require(v.protocol==old.protocol||bindings().none{it.device==v.id&&it.until==null})
+        check(db.update("asset_devices",values("name" to AssetRules.name(v.name),"protocol" to AssetRules.text(v.protocol)),"id=?",arrayOf(v.id.value))==1)
+        event("EDIT",ref,at)
+    }
     fun vehicles():List<VehicleAsset> =read("SELECT * FROM asset_vehicles ORDER BY created_ms,id"){q->
         VehicleAsset(q.asset("id")!!,q.str("name"),q.str("brand"),q.str("model"),q.intOrNull("nominal_mv"),q.longOrNull("odometer_baseline_m"),q.longOrNull("created_ms")!!,q.longOrNull("archived_ms"))
     }

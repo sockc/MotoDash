@@ -263,6 +263,7 @@ class MonitorService:Service(){
         handler.post(sampleHistory);return true
     }
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
+        if(intent?.action!=STOP&&!AssetSwitchCoordinator.connectionAllowed(this)){if(!foreground)stopSelf();return START_NOT_STICKY}
         when(intent?.action){
             STOP -> {DashboardWeb.stop();stopSelf();return START_NOT_STICKY}
             WEB_ON -> {if(foreground)DashboardWeb.start(this);else stopSelf();return START_NOT_STICKY}
@@ -306,6 +307,7 @@ class MonitorService:Service(){
         return START_NOT_STICKY
     }
     private fun selectAddress(target:String,channel:String?){
+        if(!AssetSwitchCoordinator.bmsAllowed(this,target)){status("BMS 必须先绑定到当前监控电池");return}
         if(address!=target)finishSession("连接目标变更")
         address=target;hasConnectionTarget.value=true;retry=0;profileIndex=0;snapshotAt=0L;reconnectSleeping=false;transportFailures=0;protocolFailures=0;sleepingStop=false;gpsPolicy.reset();missingSince=null
         val pack=SessionStore.pack(target)

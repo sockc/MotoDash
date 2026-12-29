@@ -131,4 +131,5 @@ internal object AssetCaptureRuntime{
         return r.beginSession(record.id,record.kind,stamp,record.start)
     }
     fun finish(id:String){if(ENABLED)router?.finish(id)}
+    fun hasOpenSessions()=ENABLED&&router?.hasSessions()==true
 }

@@ -132,5 +132,6 @@ internal class AssetCaptureRouter(initial:CaptureTopology){
             bms.scope.vehicle==speed.scope.vehicle&&bms.scope.battery==speed.scope.battery
     @Synchronized fun finish(id:String)=sessions.remove(id)
     @Synchronized fun activeSession(id:String)=sessions[id]
+    @Synchronized fun hasSessions()=sessions.isNotEmpty()
     @Synchronized fun current(source:CaptureSource)=topology.endpoint(source)
 }
