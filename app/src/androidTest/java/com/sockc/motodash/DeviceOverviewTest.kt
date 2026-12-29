@@ -26,9 +26,10 @@ class DeviceOverviewTest{
             var d by remember{mutableStateOf(Dashboard(status="离车休眠",chosen=address,antChannel=AntChannel.A))}
             SideEffect{setDashboard={d=it}}
             MaterialTheme{
-                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())){
+                val scroll=rememberScrollState()
+                Column(Modifier.fillMaxSize().verticalScroll(scroll)){
                     DeviceOverview(d,VehicleState(),d.status=="BMS 已连接",DashboardSettings(),{},
-                        {scanCount++},{addr,channel->connected=addr;assertEquals(AntChannel.A,channel)},{stopCount++},{act,_->vehicleAction=act},0L,{aaNavigation++})
+                        {scanCount++},{addr,channel->connected=addr;assertEquals(AntChannel.A,channel)},{stopCount++},{act,_->vehicleAction=act},0L,{aaNavigation++},parentScroll=scroll)
                 }
             }
         }
@@ -38,10 +39,18 @@ class DeviceOverviewTest{
         compose.onAllNodesWithText("蚂蚁 BMS").assertCountEquals(1)
         compose.onNodeWithText("连接上次设备").performScrollTo().performClick()
         compose.runOnIdle{assertEquals(address,connected)}
+        compose.onNodeWithText("扫描设备").assertDoesNotExist()
+        compose.onNodeWithText("扫描并连接").assertDoesNotExist()
+        compose.onNodeWithTag("device-bms-settings").performScrollTo().performClick()
+        compose.onNodeWithText("连接通道与详情").assertExists()
         compose.onNodeWithText("扫描设备").performScrollTo().performClick()
         compose.runOnIdle{assertEquals(1,scanCount)}
+        compose.onNodeWithTag("device-detail-back").performScrollTo().performClick()
+        compose.onNodeWithTag("device-connection-vehicle").performScrollTo().performClick()
+        compose.onNodeWithText("自动初始化").assertExists()
         compose.onNodeWithText("扫描并连接").performScrollTo().performClick()
         compose.runOnIdle{assertEquals(VehicleProbeService.SCAN,vehicleAction)}
+        compose.onNodeWithTag("device-detail-back").performScrollTo().performClick()
         compose.onNodeWithTag("device-aa-settings").performScrollTo().performClick()
         compose.runOnIdle{assertEquals(1,aaNavigation)}
         compose.onNodeWithText("复制全部诊断").assertDoesNotExist()
@@ -49,10 +58,45 @@ class DeviceOverviewTest{
         compose.onNodeWithText("复制全部诊断").assertExists()
         compose.onNodeWithTag("diag-aa").performScrollTo().performClick()
         compose.onNodeWithText("复制全部车机诊断").assertExists()
-        compose.onNodeWithTag("device-diagnostics").performScrollTo().performClick()
+        compose.onNodeWithTag("device-detail-back").performScrollTo().performClick()
         compose.onNodeWithText("复制全部车机诊断").assertDoesNotExist()
         compose.runOnIdle{setDashboard(Dashboard(status="BMS 已连接",active=true,chosen=address,antChannel=AntChannel.A))}
         compose.onNodeWithText("断开监控").performScrollTo().performClick()
         compose.runOnIdle{assertEquals(1,stopCount)}
+    }
+    @Test fun quickWakeRowsHaveEqualHeightsAndSeparateSettingsNavigation(){
+        var updates=0
+        compose.setContent{
+            var settings by remember{mutableStateOf(DashboardSettings(autoConnect=true))}
+            MaterialTheme{
+                val scroll=rememberScrollState()
+                Column(Modifier.fillMaxSize().verticalScroll(scroll)){
+                    DeviceOverview(Dashboard(),VehicleState(),false,settings,{settings=it;updates++},
+                        {},{_,_->},{},{_,_->},0L,{},parentScroll=scroll)
+                }
+            }
+        }
+        compose.onNodeWithText("靠近信号阈值").assertDoesNotExist()
+        fun rowHeight(tag:String):Float{
+            val row=compose.onNodeWithTag(tag+"-row")
+            row.performScrollTo()
+            return row.fetchSemanticsNode().boundsInRoot.height
+        }
+        val phone=rowHeight("wake-phone")
+        assertTrue(phone>0)
+        assertEquals(phone,rowHeight("wake-car"),1f)
+        assertEquals(phone,rowHeight("wake-presence"),1f)
+        compose.onNodeWithTag("wake-phone-switch",useUnmergedTree=true).performScrollTo().performClick()
+        compose.runOnIdle{assertEquals(1,updates)}
+        compose.onNodeWithTag("device-detail-back").assertDoesNotExist()
+        compose.onNodeWithTag("wake-presence-label",useUnmergedTree=true).performScrollTo().performClick()
+        compose.onNodeWithText("靠近信号阈值").assertExists()
+        compose.onNodeWithText("靠近确认时间").assertExists()
+        compose.onNodeWithText("Android Auto 协同").assertExists()
+        compose.onNodeWithTag("device-detail-back").performScrollTo().performClick()
+        compose.onNodeWithText("靠近信号阈值").assertDoesNotExist()
+        compose.onNodeWithTag("wake-car-label",useUnmergedTree=true).performScrollTo().performClick()
+        compose.onNodeWithText("后台权限与定位").assertExists()
+        compose.onNodeWithTag("device-detail-back").assertExists()
     }
 }

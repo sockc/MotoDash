@@ -34,7 +34,7 @@ import androidx.compose.ui.unit.sp
                 }
             },enabled=info.longEnabled||ready)
         }
-        DeviceDisclosure("初始化设置",if(aaLinked)"车机关联" else "单连接初始化","device-init-settings"){
+        DeviceDisclosure("初始化设置",if(aaLinked)"车机关联" else "单连接初始化","device-init-settings",autoOpen=true){
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             Column(Modifier.weight(1f)){
                 Text("关联 Android Auto")
