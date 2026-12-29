@@ -36,15 +36,16 @@ object LocalBackup{
     @Synchronized fun start(context:Context,uri:Uri,importing:Boolean){
         if(state.value.busy||ConfigBackup.state.value.busy||AssetPreflightRunner.state.value.running)return
         if(!importing&&AssetRestoreGuard.pending(context)!=null){state.value=BackupStatus(message="资产恢复未完成，请重试同一备份后再导出");return}
-        if(!stopped()){state.value=BackupStatus(message="请先停止 BMS 与小牛监控");return}
-        if(!AssetOperationFence.tryEnter(AssetOperationFence.Owner.HISTORY_BACKUP))return
-        if(!stopped()){AssetOperationFence.leave(AssetOperationFence.Owner.HISTORY_BACKUP);return}
+        if(importing&&!stopped()){state.value=BackupStatus(message="请先停止 BMS 与小牛监控");return}
+        val owner=if(importing||stopped())AssetOperationFence.Owner.HISTORY_BACKUP else AssetOperationFence.Owner.HISTORY_EXPORT
+        if(!AssetOperationFence.tryEnter(owner))return
+        if(owner==AssetOperationFence.Owner.HISTORY_BACKUP&&!stopped()){AssetOperationFence.leave(owner);return}
         state.value=BackupStatus(true,if(importing)"正在校验并恢复…" else "正在备份…")
         val app=context.applicationContext
         scope.launch{
-            val result=runCatching{if(importing)restore(app,uri) else export(app,uri)}
-            state.value=BackupStatus(message=result.getOrElse{"操作未完整完成，请检查文件并重试；未删除现有记录"})
-            try{if(importing){SessionStore.load(app);BmsArchiveStore.refreshAfterRestore()}}finally{AssetOperationFence.leave(AssetOperationFence.Owner.HISTORY_BACKUP)}
+            val result=runCatching{if(importing)restore(app,uri) else export(app,uri,owner==AssetOperationFence.Owner.HISTORY_EXPORT)}
+            val refreshed=try{runCatching{if(importing){SessionStore.load(app);BmsArchiveStore.refreshAfterRestore()}}}finally{AssetOperationFence.leave(owner)}
+            state.value=BackupStatus(message=if(refreshed.isFailure)"恢复后的刷新未完成，请重新打开 App" else result.getOrElse{"操作未完整完成，请检查文件并重试；未删除现有记录"})
         }
     }
     private val models=listOf("motodash_advanced_v1","range_learning","motodash_alarm_history",ChargeBills.FILE,ChargeGrouping.FILE,BatteryEngineStore.FILE,NoticeCenter.FILE)
@@ -59,9 +60,13 @@ object LocalBackup{
     }
     private fun digest()=java.security.MessageDigest.getInstance("SHA-256")
     private fun hex(bytes:ByteArray)=bytes.joinToString(""){"%02x".format(java.util.Locale.ROOT,it.toInt() and 255)}
-    private fun export(context:Context,uri:Uri):String{
+    private fun export(context:Context,uri:Uri,live:Boolean):String{
         val md=digest();var count=0L
         val assets=SessionStore.backupAccess(context){AssetBackupMetadata.hasCatalog(it)}
+        if(live){
+            require(!assets&&!AssetCaptureRuntime.ENABLED){"资产档案备份需停止监控"}
+            return exportLiveLegacy(context,uri)
+        }
         if(assets)AssetVehicleProfiles.flushCurrent(context)
         context.contentResolver.openOutputStream(uri,"wt")!!.bufferedWriter(Charsets.UTF_8).use{w->
             fun line(obj:JSONObject){val s=obj.toString()+"\n";md.update(s.toByteArray(Charsets.UTF_8));w.write(s)}
@@ -86,6 +91,43 @@ object LocalBackup{
             w.write(JSONObject().put("end",count).put("sha256",hex(md.digest())).toString()+"\n")
         }
         return "备份完成 · $count 行及模型 · SHA-256 校验"
+    }
+    /** Sequential, independently consistent per-store snapshots. Copy only
+     * committed raw history on each owning worker; stream to external storage
+     * after releasing both workers. No live-session mutation or BLE pause. */
+    private fun exportLiveLegacy(context:Context,uri:Uri):String{
+        val file=java.io.File.createTempFile("motodash-live-history-",".db",context.cacheDir)
+        try{
+            fun bytes(db:SQLiteDatabase)=java.io.File(db.path).length()+java.io.File(db.path+"-wal").length()
+            val needed=SessionStore.backupAccess(context){bytes(it)}+BmsArchiveStore.backupAccess(context){bytes(it)}
+            require(android.os.StatFs(context.cacheDir.absolutePath).availableBytes>=maxOf(64L*1024*1024,needed*3)){"快照空间不足"}
+            SQLiteDatabase.openOrCreateDatabase(file,null).use{snapshot->
+                SessionStore.backupAccess(context){db->
+                    require(!AssetBackupMetadata.hasCatalog(db))
+                    AssetPreflightRunner.clone(db,snapshot,listOf("sessions","points"))
+                }
+                BmsArchiveStore.backupAccess(context){db->AssetPreflightRunner.clone(db,snapshot,listOf("logs","cells","telemetry"))}
+                // Model preferences are their own immutable snapshots; not a
+                // claim that independent databases share one physical timestamp.
+                val modelSnapshots=models.associateWith{context.getSharedPreferences(it,Context.MODE_PRIVATE).all}
+                val md=digest();var count=0L
+                context.contentResolver.openOutputStream(uri,"wt")!!.bufferedWriter(Charsets.UTF_8).use{w->
+                    fun line(obj:JSONObject){val text=obj.toString()+"\n";md.update(text.toByteArray(Charsets.UTF_8));w.write(text)}
+                    line(JSONObject().put("format","MotoDashStream").put("version",9))
+                    tables.forEach{t->
+                        snapshot.rawQuery("SELECT "+t.cols.joinToString(",")+" FROM "+t.name,null).use{q->
+                            while(q.moveToNext()){
+                                val row=JSONArray();t.types.forEachIndexed{i,type->row.put(when(type){'S'->q.getString(i);'X'->if(q.isNull(i))JSONObject.NULL else q.getString(i);'I'->q.getLong(i);'N','Q'->if(q.isNull(i))JSONObject.NULL else q.getDouble(i);else->q.getDouble(i)})}
+                                line(JSONObject().put("table",t.name).put("row",row));count++
+                            }
+                        }
+                    }
+                    modelSnapshots.forEach{(f,entries)->entries.forEach{(k,v)->if(modelKey(f,k)&&v is String){line(JSONObject().put("model",f).put("key",k).put("value",v));count++}}}
+                    w.write(JSONObject().put("end",count).put("sha256",hex(md.digest())).toString()+"\n")
+                }
+                return "监控中备份完成 · $count 行及模型 · 各库独立快照，当前会话仅含已保存记录"
+            }
+        }finally{SQLiteDatabase.deleteDatabase(file)}
     }
     private suspend fun restore(context:Context,uri:Uri):String{
         // Copy to private storage, validate complete stream before writing anything.

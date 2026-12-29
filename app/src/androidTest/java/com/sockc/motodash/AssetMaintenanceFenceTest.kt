@@ -21,4 +21,15 @@ class AssetMaintenanceFenceTest {
         }finally{AssetOperationFence.leave(backup)}
         assertFalse(AssetOperationFence.held())
     }
+    @Test fun liveExportsDoNotBlockConnectionsOrAllowConcurrentRestore(){
+        for(owner in listOf(AssetOperationFence.Owner.HISTORY_EXPORT,AssetOperationFence.Owner.CONFIG_EXPORT)){
+            assertTrue(AssetOperationFence.tryEnter(owner))
+            try{
+                assertFalse(AssetOperationFence.blocksConnections())
+                assertFalse(AssetOperationFence.tryEnter(AssetOperationFence.Owner.SWITCH))
+                assertFalse(AssetOperationFence.tryEnter(AssetOperationFence.Owner.HISTORY_BACKUP))
+                assertFalse(AssetOperationFence.tryEnter(AssetOperationFence.Owner.CONFIG_BACKUP))
+            }finally{AssetOperationFence.leave(owner)}
+        }
+    }
 }

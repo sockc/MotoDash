@@ -272,6 +272,15 @@ class VehicleProbeService:Service(){
             if(enabled)subscriptions[key(c)]=c else {runCatching{g.setCharacteristicNotification(c,false)};subscriptions.remove(key(c))}
             state.update{it.copy(pending=false,subscriptions=subscriptions.keys.toSet(),status=if(subscriptions.isNotEmpty())"被动监听中 · 等待车辆数据" else "已停止监听",candidate=if(NiuSpeedCandidate.matches(c.service.uuid.toString(),c.uuid.toString()))it.candidate.clearLive() else it.candidate)}
             if(NiuSpeedCandidate.matches(c.service.uuid.toString(),c.uuid.toString())){
+                if(enabled){
+                    val enabledKey=key(c)
+                    handler.postDelayed({
+                        if(gatt===g&&enabledKey in subscriptions&&state.value.channels[enabledKey]?.accepted.let{it==null||it==0L}){
+                            setStatus("原车已订阅 · 暂无通知帧（停车可能静默）")
+                            event("vehicle subscribed; zero frames after 10s; retain link")
+                        }
+                    },10000)
+                }
                 if(enabled)state.value.selectedAddress?.takeIf{it==prefs.getString(SAVED_ADDRESS,null)}?.let{addr->
                     smartInit.subscribed(g,addr,runCatching{g.device.bondState==BluetoothDevice.BOND_BONDED}.getOrDefault(false))
                 }else smartInit.detached()
@@ -306,7 +315,8 @@ class VehicleProbeService:Service(){
         }
         state.update{s->
             val frame=VehicleDiagnostics.frame(t-s.startedAt,c.uuid.toString(),value,gps,result.kmh,gpsAge).copy(bmsVoltage=battery?.voltage,bmsCurrent=battery?.current,bmsPower=battery?.power,bmsAgeMs=battery?.let{t-dash.batteryAt})
-            s.copy(frames=VehicleDiagnostics.append(s.frames,frame),received=s.received+1,candidate=s.candidate.step(result,t,gps,gpsAge))
+            s.copy(frames=VehicleDiagnostics.append(s.frames,frame),received=s.received+1,candidate=s.candidate.step(result,t,gps,gpsAge),
+                status=if(result.kind==NiuSpeedCandidate.Kind.CANDIDATE)"原车车速数据接收中" else if(s.received==0L)"收到车辆通知 · 等待有效数据" else s.status)
         }
     }}
     override fun onDestroy(){
@@ -315,6 +325,7 @@ class VehicleProbeService:Service(){
         super.onDestroy()
     }
 }
+
 
 
 

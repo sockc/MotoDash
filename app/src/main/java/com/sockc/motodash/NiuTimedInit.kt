@@ -138,7 +138,7 @@ internal class NiuTimedInit(
         }
         if(wanted&&!manualEnded&&!running&&activeAa&&policy.canRenew(t,moving(t)))policy.resume(t)
         if(postAt>=0&&t-postAt>=15000&&postSpeed<3&&postOther<3&&NiuAutoSession.ui.value.postState=="WAITING_SILENT")
-            NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(postState="WAITING_FOR_RIDE")
+            NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(postState=if(lastData<postAt)"WAITING_NO_VALID_DATA" else "WAITING_FOR_RIDE")
         if(!running&&!manualEnded&&wanted&&admitted(t)&&policy.shouldLaunch(t,moving(t),NiuAutoSettings.aaLinked(c)&&activeAa)&&
             !NiuAutoSession.rootBusy.get()){
             // A recent valid notification suppresses a launch unless speed is missing during evidence of motion.
@@ -194,6 +194,7 @@ internal class NiuTimedInit(
             var proofAttempts=0
             var proofToken:String?=null
             var proofObserved:String?=null
+            var pendingCohort:String?=null
             var stopDetail="NOT_ATTEMPTED"
             try{
                 run {
@@ -293,24 +294,31 @@ internal class NiuTimedInit(
                             if(proofAttempts>=5||now()>proofLimit){
                                 message="官方进程归属核验超时 · 不停止";manual=true;return@run
                             }
-                            val proof=root.captureTimedIdentity(entry.uid)
+                            val proof=root.captureTimedCohort(entry.uid)
                             proofAttempts++
                             proofState=proof.reason
                             val token=proof.token
                             if(token!=null){
                                 proofObserved=token
-                                if(!RootOps.bornDuring(token,launchStarted,minOf(now(),birthLimit),hz)){
+                                if(!RootOps.cohortBornDuring(token,launchStarted,minOf(now(),birthLimit),hz)){
                                     proofState="BIRTH_OUTSIDE_WINDOW"
                                     message="进程启动时间不属于本次冷启动 · 不停止";manual=true;return@run
                                 }
-                                val birth=RootOps.birthElapsedMs(token,hz,launchStarted,minOf(now(),birthLimit))
+                                val birth=RootOps.cohortBirthElapsedMs(token,hz,launchStarted,minOf(now(),birthLimit))
                                 if(birth<0){message="进程时钟无法核验 · 不停止";manual=true;return@run}
-                                timerStart=birth;deadline=TimedInitPolicy.runDeadline(timerStart,seconds)
-                                timerOrigin="PROCESS_BIRTH"
-                                proofToken=token
+                                // More than one genuine main requires two matching observations.
+                                // Never acquire a new cohort once ownership has been committed.
+                                if(token.contains(',')&&pendingCohort!=token){
+                                    pendingCohort=token
+                                    proofState+=" · 待连续核验"
+                                }else{
+                                    timerStart=birth;deadline=TimedInitPolicy.runDeadline(timerStart,seconds)
+                                    timerOrigin=if(token.contains(','))"COHORT_LATEST_BIRTH" else "PROCESS_BIRTH"
+                                    proofToken=token
+                                }
                             }else if(!proof.retryable){
                                 message="官方进程归属未确认 · 不停止";manual=true;return@run
-                            }
+                            }else pendingCohort=null
                         }
                         if(!safeForeground(taskSnapshot())){
                             manual=true;message="官方前台变化或任务不明确 · 用户优先";return@run
@@ -322,7 +330,7 @@ internal class NiuTimedInit(
                     val identity=proofToken?:return@run
                     if(!authorized(g)||now()-started>seconds*1000L+40000){message="授权或执行窗口已结束 · 不停止";return@run}
                     actualMs=now()-timerStart
-                    val stopped=root.stopTimed(identity,entry.uid,locked()&&dark(),null)
+                    val stopped=root.stopTimedCohort(identity,entry.uid,locked()&&dark())
                     stopDetail="exit="+stopped.code
                     if(!stopped.ok()){manual=true;message="停止保护触发 · 不重复执行 · "+stopped.diagnostic(false);return@run}
                     stoppedAt=now()
@@ -348,7 +356,7 @@ internal class NiuTimedInit(
                     NiuAutoSession.holdUntil(0)
                     if(generation!=gen||!attached||currentGrant()!==g)return@post
                     if(actualLaunch)NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(launches=NiuAutoSession.ui.value.launches+1)
-                    if(manual){manualEnded=true;manualChecks=0;nextManualCheck=now()+60000;policy.abandon()}
+                    if(manual){manualEnded=true;manualChecks=0;nextManualCheck=now()+15000;policy.abandon()}
                     if(verified){
                         postAt=stoppedAt;postSpeed=0;postOther=0;postUiAt=-1
                         NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(verified=true,postState="WAITING_SILENT")
@@ -356,7 +364,7 @@ internal class NiuTimedInit(
                     NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(restore=restoreState,proof=proofState,proofChecks=proofAttempts,
                         stopDetail=stopDetail,launchMs=launchMs,restoreMs=restoreMs,runMs=actualMs,verifiedMs=verifiedMs,targetSeconds=seconds,timerOrigin=timerOrigin)
                     log(message+" · restore=$restoreState · proof=$proofState · proofAttempts=$proofAttempts"+
-                        (proofObserved?.let{" · pid="+it.substringBefore(':')+" startTicks="+it.substringAfter(':')}?:"")+" · stop=$stopDetail"+
+                        (proofObserved?.let{" · verifiedMainCount="+it.split(',').size}?:"")+" · stop=$stopDetail"+
                         (if(launchMs>=0)" · 启动 ${launchMs}ms" else "")+
                         (if(restoreMs>=0)" · 恢复命令 ${restoreMs}ms" else "")+
                         (if(actualMs>=0)" · 进程启动至停止请求 ${actualMs}ms / 目标 ${seconds}s" else ""))

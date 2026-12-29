@@ -28,8 +28,8 @@ internal object NiuAutoSession {
         val reason:String="—",val postState:String="NOT_VERIFIED",val attempts:Int=0,
         val restore:String="NOT_ATTEMPTED",val proof:String="NOT_ATTEMPTED",val proofChecks:Int=0,
         val stopDetail:String="NOT_ATTEMPTED",val launchMs:Long=-1,val restoreMs:Long=-1,val runMs:Long=-1,
-        val verifiedMs:Long=-1,val targetSeconds:Int=0,val timerOrigin:String="NOT_CONFIRMED") {
-        fun report()="Smart BLE V0.34.2 · mode=$mode authorized=$authorized longEnabled=$longEnabled manualPause=$manualPause attempts=$attempts launches=$launches stopReason=$reason stopVerified=$verified postStopState=$postState validSinceVerifiedStop=$postSpeed qualifiedOtherSinceStop=$postOther restore=$restore proof=$proof proofChecks=$proofChecks stop=$stopDetail timer=$timerOrigin targetSeconds=$targetSeconds launchMs=$launchMs restoreMs=$restoreMs runMs=$runMs verifiedMs=$verifiedMs · $status"
+        val verifiedMs:Long=-1,val targetSeconds:Int=0,val timerOrigin:String="NOT_CONFIRMED",val linkPhase:String="DETACHED") {
+        fun report()="Smart BLE V${BuildConfig.VERSION_NAME} · link=$linkPhase · mode=$mode authorized=$authorized longEnabled=$longEnabled manualPause=$manualPause attempts=$attempts launches=$launches stopReason=$reason stopVerified=$verified postStopState=$postState validSinceVerifiedStop=$postSpeed qualifiedOtherSinceStop=$postOther restore=$restore proof=$proof proofChecks=$proofChecks stop=$stopDetail timer=$timerOrigin targetSeconds=$targetSeconds launchMs=$launchMs restoreMs=$restoreMs runMs=$runMs verifiedMs=$verifiedMs · $status"
     }
     val ui=MutableStateFlow(Ui())
     fun valid(g:Grant?,now:Long=SystemClock.elapsedRealtime())=
@@ -119,6 +119,7 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
                 if(!NiuAutoSettings.enable(c,target)){log("无法保存长期授权 · 未启用");return@post}
                 NiuAutoSession.install(c,target,false,true)
                 if(link!=null&&address==target){
+                    NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(linkPhase=if(frameStats.qualifiedOther>0||frameStats.valid>0)"VALID_DATA" else if(frameStats.rx>0)"RAW_FRAME_ONLY" else "SUBSCRIBED_NO_FRAME")
                     timed.attach()
                     MonitorService.verifiedVehicleSpeed.value?.takeIf{it.fresh(now())}?.let{timed.frame(it.at,true,false)}
                 }
@@ -138,7 +139,7 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
         detached()
         link=l;address=addr;bonded=isBonded;subscribedAt=now();frameStats=ProbeStats()
         NiuAutoSession.prepare(c,addr,isBonded)
-        NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(verified=false,postSpeed=0,postOther=0,reason="—",postState="NOT_VERIFIED")
+        NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(verified=false,postSpeed=0,postOther=0,reason="—",postState="NOT_VERIFIED",linkPhase="SUBSCRIBED_NO_FRAME")
         if(eligible(NiuAutoSession.grant,l,epoch))timed.attach()
     }
     // A lock/unlock broadcast changes launch admission, never revokes in-flight ownership.
@@ -146,12 +147,17 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
     fun frame(l:BluetoothGatt,value:ByteArray,speed:Boolean,at:Long){
         if(link!==l)return
         val oldOther=frameStats.qualifiedOther;frameStats.receive(value,at-subscribedAt)
+        val qualified=speed||frameStats.qualifiedOther>oldOther
+        val u=NiuAutoSession.ui.value
+        val phase=if(qualified||u.linkPhase=="VALID_DATA")"VALID_DATA" else "RAW_FRAME_ONLY"
+        if(u.linkPhase!=phase)NiuAutoSession.ui.value=u.copy(linkPhase=phase)
         timed.frame(at,speed,frameStats.qualifiedOther>oldOther)
     }
     fun detached(){
         timed.detach();epoch++;link=null;address=null;bonded=false
-        if(NiuAutoSession.ui.value.verified)NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(postState="LINK_ENDED")
+        NiuAutoSession.ui.value=NiuAutoSession.ui.value.let{it.copy(linkPhase="DETACHED",postState=if(it.verified)"LINK_ENDED" else it.postState)}
     }
     fun destroy(){closed=true;detached()}
 }
+
 

@@ -2168,21 +2168,21 @@ private data class AnomalyListItem(val anomaly:BatteryAnomaly?=null,val alarm:Al
     if(!stopped)Text("先停止 BMS 及小牛监控。",fontSize=11.sp,color=muted)
     }
     if(section=="backup"){
+    val config by ConfigBackup.state.collectAsState()
     Text("本地历史备份",fontWeight=FontWeight.Bold)
     var pendingUri by remember{mutableStateOf<Uri?>(null)}
     val export=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")){uri->if(uri!=null)LocalBackup.start(context,uri,false)}
     val restore=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->pendingUri=uri}
-    OutlinedButton(onClick={export.launch("MotoDash-backup-"+java.time.LocalDate.now()+".mdbackup")},enabled=stopped&&!backup.busy,modifier=Modifier.fillMaxWidth()){Text("备份全部历史")}
-    OutlinedButton(onClick={restore.launch(arrayOf("application/json","text/plain","application/octet-stream"))},enabled=stopped&&!backup.busy,modifier=Modifier.fillMaxWidth()){Text("恢复备份（保留已有记录）")}
+    OutlinedButton(onClick={export.launch("MotoDash-backup-"+java.time.LocalDate.now()+".mdbackup")},enabled=(!AssetCaptureRuntime.ENABLED||stopped)&&!backup.busy&&!config.busy,modifier=Modifier.fillMaxWidth()){Text("备份全部历史")}
+    OutlinedButton(onClick={restore.launch(arrayOf("application/json","text/plain","application/octet-stream"))},enabled=stopped&&!backup.busy&&!config.busy,modifier=Modifier.fillMaxWidth()){Text("恢复备份（保留已有记录）")}
     if(pendingUri!=null)AlertDialog(onDismissRequest={pendingUri=null},title={Text("校验历史备份？")},text={Text("先校验文件并预览冲突，确认后仅导入缺失记录。两类数据库独立提交，失败可重新导入。文件需来自可信来源。")},confirmButton={TextButton(onClick={pendingUri?.let{LocalBackup.start(context,it,true)};pendingUri=null}){Text("确认恢复")}},dismissButton={TextButton(onClick={pendingUri=null}){Text("取消")}})
     backup.preview?.let{preview->AlertDialog(onDismissRequest={LocalBackup.confirm(false)},title={Text("历史恢复预览")},text={Text("新增会话 "+preview.newSessions+" 条 · 同ID已有 "+preview.existingSessions+" 条 · 模型差异 "+preview.modelConflicts+" 项。现有会话不覆盖，模型按原安全合并策略处理。")},confirmButton={TextButton({LocalBackup.confirm(true)}){Text("恢复")}},dismissButton={TextButton({LocalBackup.confirm(false)}){Text("取消")}})}
     if(backup.message.isNotEmpty())Text(backup.message,color=if(backup.busy)mint else muted,fontSize=12.sp)
-    Text("完整备份历史与学习数据，支持旧版恢复。",fontSize=12.sp,color=muted)
-    val config by ConfigBackup.state.collectAsState()
+    Text("监控中可备份已保存的历史与学习数据（各数据库独立快照）；恢复需先停止 BMS 与原车监控。",fontSize=12.sp,color=muted)
     val configExport=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")){uri->if(uri!=null)ConfigBackup.start(context,uri,false)}
     val configRestore=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null)ConfigBackup.start(context,uri,true)}
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-        OutlinedButton(onClick={configExport.launch("MotoDash-config-"+java.time.LocalDate.now()+".json")},enabled=stopped&&!backup.busy&&!config.busy,modifier=Modifier.weight(1f)){Text("备份配置")}
+        OutlinedButton(onClick={configExport.launch("MotoDash-config-"+java.time.LocalDate.now()+".json")},enabled=!backup.busy&&!config.busy,modifier=Modifier.weight(1f)){Text("备份配置")}
         OutlinedButton(onClick={configRestore.launch(arrayOf("application/json","text/plain","application/octet-stream"))},enabled=stopped&&!backup.busy&&!config.busy,modifier=Modifier.weight(1f)){Text("恢复配置")}
     }
     config.preview?.let{preview->AlertDialog(onDismissRequest={ConfigBackup.finish(context,null)},title={Text("配置恢复预览")},text={Text("新增 "+preview.added+" 项 · 冲突 "+preview.conflicts+" 项 · 相同 "+preview.same+" 项 · 壁纸 "+preview.wallpapers+" 张（已有不同壁纸 "+preview.wallpaperConflicts+" 张）。可仅补缺或明确覆盖；不修改历史、配对和密钥。")},

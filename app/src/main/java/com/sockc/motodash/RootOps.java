@@ -230,6 +230,96 @@ final class RootOps {
         if(cmd==null)return new IdentityCheck(null,"INVALID_UID",false);
         return parseTimedIdentity(run(cmd+"printf 'identity=%s\\nsource=%s\\nchildren=%s unrelated=%s\\n' \"$identity\" \"$source\" \"$children\" \"$unrelated\"",2));
     }
+    /** Resolve a cold-launch cohort rather than insisting that Android exposes
+     * exactly one main PID. Every main member is checked by argv, UID and
+     * start ticks, and the canonical cohort must match again at force-stop. */
+    static String timedCohortCommand(int uid){
+        if(uid<10000||uid>=100000)return null;
+        return "hits=$(pidof "+PKG+" 2>/dev/null); rc=$?; [ $rc -eq 0 ] || { [ $rc -eq 1 ] && [ -z \"$hits\" ]; } || exit 79; "+
+            "rows=$(ps -A -o PID,NAME) || exit 79; "+
+            "exact=$(printf '%s\\n' \"$rows\" | awk '$2==\""+PKG+"\" || index($2,\""+PKG+":\")==1 {print $1}'); "+
+            "args=$(ps -A -o PID,ARGS 2>/dev/null) || args=''; "+
+            "extra=$(printf '%s\\n' \"$args\" | awk '$2==\""+PKG+"\" || index($2,\""+PKG+":\")==1 {print $1}'); "+
+            "p=$(printf '%s\\n' \"$hits\" \"$exact\" \"$extra\" | awk '{for(i=1;i<=NF;i++) if(!seen[$i]++) print $i}' | sort -n); "+
+            "set -- $p; [ $# -gt 0 ] || exit 72; [ $# -le 64 ] || { echo candidates=$#; exit 80; }; "+
+            "cohort=''; mains=0; children=0; excluded=0; candidates=$#; "+
+            "for candidate in \"$@\"; do case \"$candidate\" in ''|*[!0-9]*) exit 74;; esac; "+
+            "name=$(cat /proc/$candidate/cmdline | tr '\\000' '\\n' | head -n 1); "+
+            "u=$(cat /proc/$candidate/status | awk '$1==\"Uid:\" {print $2 \":\" $3; exit}'); "+
+            "[ -n \"$name\" ] && [ -n \"$u\" ] || exit 75; "+
+            "case \"$name\" in '"+PKG+"') kind=main;; '"+PKG+":'*) kind=child;; *) "+
+            "case \"$u\" in '"+uid+":'*|*':"+uid+"') exit 77;; esac; "+
+            "printf '%s\\n' \"$exact\" \"$extra\" | grep -Fxq \"$candidate\" && exit 76; excluded=$((excluded+1)); continue;; esac; "+
+            "[ \"$u\" = '"+uid+":"+uid+"' ] || exit 77; "+
+            "if [ \"$kind\" = child ]; then children=$((children+1)); continue; fi; "+
+            "st=$(cat /proc/$candidate/stat) || exit 75; case \"$st\" in \"$candidate (\"*) ;; *) exit 78;; esac; "+
+            "rest=${st##*) }; set -- $rest; [ $# -ge 20 ] || exit 78; shift 19; ticks=$1; "+
+            "case \"$ticks\" in ''|*[!0-9]*) exit 78;; esac; "+
+            "mains=$((mains+1)); [ $mains -le 8 ] || { echo mains=$mains; exit 81; }; "+
+            "cohort=${cohort:+$cohort,}$candidate:$ticks; done; "+
+            "[ $mains -gt 0 ] || exit 72; ";
+    }
+    static boolean validCohort(String cohort){
+        if(cohort==null||!cohort.matches("[0-9]{1,10}:[0-9]{1,20}(,[0-9]{1,10}:[0-9]{1,20}){0,7}"))return false;
+        long previous=0;
+        try{
+            for(String member:cohort.split(",")){
+                long pid=Long.parseLong(member.substring(0,member.indexOf(':')));
+                long ticks=Long.parseLong(member.substring(member.indexOf(':')+1));
+                if(pid<=previous||ticks<=0)return false;
+                previous=pid;
+            }
+        }catch(NumberFormatException e){return false;}
+        return true;
+    }
+    static IdentityCheck parseTimedCohort(Result r){
+        if(r.ok()){
+            Matcher m=Pattern.compile("(?m)^cohort=([^\\r\\n]+)$").matcher(r.output);
+            Matcher counts=Pattern.compile("(?m)^mains=([0-9]+) children=([0-9]+) excluded=([0-9]+) candidates=([0-9]+)$").matcher(r.output);
+            if(m.find()&&counts.find()){
+                String group=m.group(1);
+                if(validCohort(group)&&counts.group(1).equals(Integer.toString(group.split(",").length))&&counts.group(2).length()<=2&&counts.group(3).length()<=2&&counts.group(4).length()<=2&&Integer.parseInt(counts.group(1))+Integer.parseInt(counts.group(2))+Integer.parseInt(counts.group(3))==Integer.parseInt(counts.group(4))&&!m.find())
+                    return new IdentityCheck(group,"COHORT main="+counts.group(1)+" children="+counts.group(2)+" excluded="+counts.group(3)+" candidates="+counts.group(4),false);
+            }
+            return new IdentityCheck(null,"COHORT_PARSE",true);
+        }
+        if(r.code==79)return new IdentityCheck(null,"PROCESS_LIST_UNAVAILABLE",true);
+        if(r.code==80)return new IdentityCheck(null,"CANDIDATE_LIMIT",true);
+        if(r.code==81)return new IdentityCheck(null,"MAIN_LIMIT",true);
+        IdentityCheck old=parseTimedIdentity(r);
+        return new IdentityCheck(null,old.reason,old.retryable||r.code==73||r.code==76);
+    }
+    IdentityCheck captureTimedCohort(int uid){
+        String cmd=timedCohortCommand(uid);
+        if(cmd==null)return new IdentityCheck(null,"INVALID_UID",false);
+        return parseTimedCohort(run(cmd+"printf 'cohort=%s\\nmains=%s children=%s excluded=%s candidates=%s\\n' \"$cohort\" \"$mains\" \"$children\" \"$excluded\" \"$candidates\"",2));
+    }
+    static boolean cohortBornDuring(String cohort,long start,long end,long hz){
+        if(!validCohort(cohort))return false;
+        for(String member:cohort.split(","))if(!bornDuring(member,start,end,hz))return false;
+        return true;
+    }
+    static long cohortBirthElapsedMs(String cohort,long hz,long earliest,long latest){
+        if(!validCohort(cohort))return -1;
+        long birth=-1;
+        for(String member:cohort.split(",")){
+            long b=birthElapsedMs(member,hz,earliest,latest);
+            if(b<0)return -1;
+            birth=Math.max(birth,b);
+        }
+        return birth;
+    }
+    static String stopTimedCohortCommand(String cohort,int uid,boolean locked){
+        String proof=timedCohortCommand(uid);
+        if(proof==null||!validCohort(cohort))return null;
+        String frontGuard="("+foregroundScript()+"case \"$front\" in "+PKG+"/*) exit 63;; *) exit 0;; esac)";
+        return proof+"[ \"$cohort\" = '"+cohort+"' ] || exit 57; "+
+            frontGuard+(locked?" || "+darkPowerScript():"")+" || exit 63; am force-stop --user 0 "+PKG;
+    }
+    Result stopTimedCohort(String cohort,int uid,boolean locked){
+        String cmd=stopTimedCohortCommand(cohort,uid,locked);
+        return cmd==null?new Result("none",-8,"","ownership unavailable"):run(cmd,5);
+    }
     // Android elapsedRealtime and proc starttime are boot-relative; sysconf provides
     // USER_HZ rather than assuming a kernel tick frequency. Allow two quantization ticks.
     static boolean bornDuring(String identity,long startMs,long endMs,long hz){
