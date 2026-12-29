@@ -168,7 +168,7 @@ internal class NiuTimedInit(
         if(!running&&!manualEnded&&wanted&&t>=nextReviewAt&&admitted(t)&&policy.shouldLaunch(t,movingNow,activeAa)&&
             !NiuAutoSession.rootBusy.get()){
             // A recent valid notification suppresses a launch unless speed is missing during evidence of motion.
-            if((lastSpeedAt<0||t-lastSpeedAt>=TimedInitPolicy.LOSS_MS)&&(lastData<0||t-lastData >=TimedInitPolicy.LOSS_MS||movingNow))){
+            if((lastSpeedAt<0||t-lastSpeedAt>=TimedInitPolicy.LOSS_MS)&&(lastData<0||t-lastData >=TimedInitPolicy.LOSS_MS||movingNow)){
                 val seconds=NiuAutoSettings.stopSeconds(c)
                 if(NiuAutoSession.deadline(g)-t>=seconds*1000L+40000&&
                     NiuAutoSession.rootBusy.compareAndSet(false,true)){
