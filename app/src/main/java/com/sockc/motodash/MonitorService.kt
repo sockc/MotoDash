@@ -44,6 +44,8 @@ class MonitorService:Service(){
     private var address:String?=null
     private var scanning=false; private var scanSession:ScanCallback?=null; private var ready=false; private var pending=false; private var retry=0
     private var generation=0L;private var pendingAt=0L
+    private var assetBms:CaptureToken?=null
+    private var assetGps:CaptureToken?=null
     private var waitingMtu=false;private var profileIndex=0;private var profile:AntLinkProfile?=null
     private var route:AntRoute?=null;private var preferredRoute:String?=null;private var routeCount=1
     private var antChannel=AntChannel.STANDARD
@@ -55,13 +57,13 @@ class MonitorService:Service(){
     private var aaConnection:LiveData<Int>?=null
     private val aaObserver=Observer<Int>{value->data.update{it.copy(aaConnected=value==CarConnection.CONNECTION_TYPE_PROJECTION)}}
     private val rideGate=RideGate();private var lastEnergy:EnergySample?=null
-    private fun selectedSpeed(t:Long)=SpeedSelector.choose(SpeedMode.parse(prefs.getString("speed_mode",null)),t,gpsReading,verifiedVehicleSpeed.value,fusedReading)
+    private fun selectedSpeed(t:Long)=SpeedSelector.choose(SpeedMode.parse(prefs.getString("speed_mode",null)),t,gpsReading,verifiedVehicleSpeed.value,fusedReading)?.takeIf{AssetCaptureRuntime.speedAllowed(it.source)}
     private var vehicleAttempts=0
     private var vehicleAttemptAt:Long?=null
     private var vehicleWaitingSince:Long?=null
     private var vehicleDemand=false
     private fun manageVehicle(t:Long,wanted:Boolean){
-        if(!wanted){
+        if(!wanted||!AssetCaptureRuntime.canUseVehicle()){
             if(VehicleProbeService.managed.value)stopService(Intent(this,VehicleProbeService::class.java))
             vehicleDemand=false;vehicleAttempts=0;vehicleAttemptAt=null;vehicleWaitingSince=null
             return
@@ -91,8 +93,14 @@ class MonitorService:Service(){
     private fun manualWake()=RecordMode.parse(prefs.getString("record_mode",null))==RecordMode.MANUAL&&manualRide.value
     private val tracker=SessionTracker()
     private val chargeTrackers=mutableMapOf<String,PersistentChargeTracker>()
+    private fun saveCaptured(record:SessionRecord,point:SessionPoint?){
+        if(!AssetCaptureRuntime.ENABLED){SessionStore.save(this,record,point);return}
+        val owner=AssetCaptureRuntime.pin(record)?:return
+        SessionStore.saveOwned(this,record,point,owner)
+    }
     private fun saveCharge(update:ChargeUpdate){
-        SessionStore.save(this,update.record,update.point)
+        saveCaptured(update.record,update.point)
+        if(AssetCaptureRuntime.ENABLED&&update.record.evidence?.chargeProof?.phase in setOf(ChargePhase.COMPLETE,ChargePhase.REVIEW))AssetCaptureRuntime.finish(update.record.id)
         val r=update.record
         if(r.qualified){
             when(r.evidence?.chargeProof?.phase){
@@ -139,7 +147,7 @@ class MonitorService:Service(){
             if(!nextDemand.enabled){if(gpsRunning)stopGps()}else if(wake||t-lastGpsAttempt>=15000L&&(!gpsRunning||t-lastGpsCallback>=15000L))startGps()
             val speed=selectedSpeed(t)
             val k=packKey
-            val allow=rideGate.step(t,RecordMode.parse(prefs.getString("record_mode",null)),aa,manualRide.value,speed?.kmh,b?.power?.toDouble(),b?.current)
+            val allow=AssetCaptureRuntime.canUseVehicle()&&rideGate.step(t,RecordMode.parse(prefs.getString("record_mode",null)),aa,manualRide.value,speed?.kmh,b?.power?.toDouble(),b?.current)
             val wall=System.currentTimeMillis()
             // Recording modes affect rides only; charge and battery health remain independent.
             val historySpeed=speed?.takeIf{it.source!=SpeedSource.VEHICLE||t-it.at<=1500}
@@ -149,14 +157,21 @@ class MonitorService:Service(){
             val physicalPoint=k?.let{batteryLog.observedPoint(it,d.batteryAt)}
             val energy=if(allow&&historySpeed!=null&&k!=null&&b!=null)EnergySample(k,historySpeed.source,t,historySpeed.kmh,b.power.toDouble()) else null
             val priorTrip=tracker.liveRide
-            tracker.step(sample.takeIf{allow},keepRide=allow,trackCharge=false).forEach{SessionStore.save(this@MonitorService,it)}
+            tracker.step(sample.takeIf{allow},keepRide=allow,trackCharge=false).forEach{saveCaptured(it.record,it.point)}
+            if(priorTrip!=null&&priorTrip.id!=tracker.liveRide?.id)AssetCaptureRuntime.finish(priorTrip.id)
             // Do not start a parallel charge session during an admitted ride.
             val charges=if(k!=null&&SessionStore.state.value.loaded)chargeTrackers.getOrPut(k){
                 val latest=SessionStore.state.value.rows.filter{it.pack==k}.maxByOrNull{it.start}
                 PersistentChargeTracker().apply{restore(latest?.takeIf{it.id !in ChargeBills.state.value})}
             }else null
             val verified=k?.let{BatteryEngineStore.load(this@MonitorService,it)}?.let{it.verifiedIn&&it.verifiedOut}==true
+            val priorCharge=if(AssetCaptureRuntime.ENABLED)charges?.captureRecord else null
             charges?.step(sample?.copy(elapsed=d.batteryAt,wall=wall-(t-d.batteryAt)),allow&&tracker.liveRide!=null,verified,ChargeBills.state.value.keys)?.forEach(::saveCharge)
+            if(AssetCaptureRuntime.ENABLED){
+                if(priorCharge!=null&&priorCharge.id!=charges?.captureRecord?.id)AssetCaptureRuntime.finish(priorCharge.id)
+                charges?.captureRecord?.let{AssetCaptureRuntime.pin(it)}
+                tracker.liveRide?.let{AssetCaptureRuntime.pin(it)}
+            }
             val updatedTrip=tracker.liveRide
             if(priorTrip?.qualified==true&&priorTrip.id!=updatedTrip?.id){NoticeCenter.record(this@MonitorService,NoticeRules.session(priorTrip,NoticeKind.RIDE_END));CorrectionNoticeQueue.sessionFinished(this@MonitorService,priorTrip)}
             val rideDistance=if(updatedTrip!=null&&priorTrip!=null&&updatedTrip.id==priorTrip.id)(updatedTrip.km-priorTrip.km).coerceAtLeast(0.0) else 0.0
@@ -317,7 +332,9 @@ class MonitorService:Service(){
     private fun stopLogs(message:String){logIndex=null;logSentAt=0;data.update{it.copy(logs=it.logs.stop(message))}}
     private fun finishSession(reason:String="监控停止"){
         val wasRide=tracker.liveRide!=null||rideGate.admitted
-        tracker.finish(gap=true)?.let{SessionStore.save(this,it);NoticeCenter.record(this,NoticeRules.session(it.record,NoticeKind.RIDE_END));CorrectionNoticeQueue.sessionFinished(this,it.record)}
+        val ending=tracker.liveRide
+        tracker.finish(gap=true)?.let{saveCaptured(it.record,it.point);NoticeCenter.record(this,NoticeRules.session(it.record,NoticeKind.RIDE_END));CorrectionNoticeQueue.sessionFinished(this,it.record)}
+        ending?.let{AssetCaptureRuntime.finish(it.id)}
         rideGate.reset(reason);lastEnergy=null;RangeLearningStore.step(this,null,System.currentTimeMillis())
         packKey=null;reminders.reset()
         data.update{it.copy(session=null,tripLive=null,recording=false,reminders=emptySet(),rideEndReason=if(wasRide)reason else it.rideEndReason)}
@@ -325,18 +342,23 @@ class MonitorService:Service(){
     private fun closeLink(allowRideResume:Boolean=false){
         pauseCharge();AdvancedStore.pause(this);batteryLog.reset();BatteryEngineStore.pause(this)
         flushSnapshot();generation++;pendingAt=0L;waitingMtu=false;profile=null;route=null;notifyCharacteristic=null;infoPending=false;linkRx=0;linkWrites=0
-        val resume=allowRideResume&&rideGate.admitted&&tracker.liveRide!=null&&address?.let{SessionStore.pack(it)}==packKey
+        val resume=allowRideResume&&rideGate.admitted&&tracker.liveRide!=null&&(if(AssetCaptureRuntime.ENABLED)tracker.liveRide?.pack==packKey else address?.let{SessionStore.pack(it)}==packKey)
         if(resume){
-            tracker.step(null,keepRide=true).forEach{SessionStore.save(this,it)}
+            tracker.step(null,keepRide=true).forEach{saveCaptured(it.record,it.point)}
             lastEnergy=null;RangeLearningStore.step(this,null,System.currentTimeMillis());reminders.reset()
             data.update{it.copy(session=tracker.active,tripLive=tracker.liveRide,reminders=emptySet())}
         }else finishSession(if(allowRideResume)"连接中断" else "监控停止或切换设备")
         stopLogs("连接断开，保留已读取记录");ready=false;pending=false;lastWriteWasLog=false;characteristic=null;assembler.clear();lastBattery=null;lastBatteryAt=0
+        AssetCaptureRuntime.close(assetBms);assetBms=null
         val old=gatt;gatt=null;runCatching{old?.disconnect();old?.close()};data.update{it.copy(battery=null,batteryAt=0)}
     }
     private fun connect(){
         reconnectSleeping=false;stopScan();closeLink(allowRideResume=true);val addr=address?:return
-        packKey=SessionStore.pack(addr)
+        if(AssetCaptureRuntime.ENABLED){
+            assetBms=runCatching{AssetCaptureRuntime.open(this,CaptureSource.BMS,addr,System.currentTimeMillis())}.getOrNull()
+            if(assetBms==null){status("BMS 资产归属未确认");return}
+        }
+        packKey=AssetCaptureRuntime.pack(assetBms,SessionStore.pack(addr))
         data.update{it.copy(pack=packKey,extendedHistory=if(it.pack==packKey)it.extendedHistory else emptyList())}
         status("连接中… · "+antChannel.title)
         diag{it.copy(attempts=it.attempts+1,stage="CONNECT",mtu=null,properties="",profile="",linkNotifications=0,linkWriteCallbacks=0,subscription="",services="")}
@@ -461,6 +483,7 @@ class MonitorService:Service(){
     }
     private fun receive(g:BluetoothGatt,c:BluetoothGattCharacteristic,value:ByteArray){handler.post{
         if(gatt!==g||c.uuid!=notifyCharacteristic?.uuid)return@post
+        if(!AssetCaptureRuntime.accepts(assetBms,System.currentTimeMillis()))return@post
         linkRx++;diag{it.packet(now(),"RX "+route?.rx?.toString(16).orEmpty(),value).copy(notifications=it.notifications+1,linkNotifications=linkRx)}
         for(frame in assembler.feedFrames(value)){
             if(AntProtocol.u(frame,2)==0x13){
@@ -494,6 +517,7 @@ class MonitorService:Service(){
     private val listener=LocationListener{l->
         val now=now();val t=l.elapsedRealtimeNanos/1000000
         if(!gpsRunning||!gpsDemand.enabled||t<lastGpsAttempt)return@LocationListener
+        if(!AssetCaptureRuntime.accepts(assetGps,System.currentTimeMillis()))return@LocationListener
         val source=if(l.provider==LocationManager.GPS_PROVIDER)SpeedSource.GPS else SpeedSource.FUSED
         val old=if(source==SpeedSource.GPS)gpsReading else fusedReading
         val accurate=l.hasAccuracy()&&l.accuracy<=25f&&now-t in 0..2999
@@ -518,6 +542,7 @@ class MonitorService:Service(){
         data.update{it.copy(speed=selected?.kmh,gpsAt=selected?.at?:0L,speedSource=selected?.source,gpsStatus=selected?.source?.label?:"定位中")}
     }
     private fun stopGps(){
+        AssetCaptureRuntime.close(assetGps);assetGps=null
         gpsRunning=false;gpsReading=null;fusedReading=null;gpsReference.value=null;routeFix=null;routeFixElapsed=0L
         runCatching{loc.removeUpdates(listener)}
         diag{it.copy(gpsSampleAt=0L,gpsAccuracy=null,gpsSpeedAccuracy=null)}
@@ -525,6 +550,7 @@ class MonitorService:Service(){
         data.update{it.copy(speed=selected?.kmh,gpsAt=selected?.at?:0L,speedSource=selected?.source,gpsStatus=gpsDemand.reason)}
     }
     private fun startGps(){
+        AssetCaptureRuntime.close(assetGps);assetGps=null
         lastGpsAttempt=now();lastGpsCallback=lastGpsAttempt
         if(gpsRunning)runCatching{loc.removeUpdates(listener)}
         gpsRunning=false;gpsReading=null;fusedReading=null;gpsReference.value=null;routeFix=null;routeFixElapsed=0L
@@ -543,6 +569,10 @@ class MonitorService:Service(){
             }catch(ex:Exception){
                 gpsBlock="GPS 启动受限 · BMS 继续工作";data.update{it.copy(gpsStatus=gpsBlock!!)};return
             }
+        }
+        if(AssetCaptureRuntime.ENABLED){
+            assetGps=runCatching{AssetCaptureRuntime.open(this,CaptureSource.GPS,null,System.currentTimeMillis())}.getOrNull()
+            if(assetGps==null){gpsBlock="GPS 资产归属未确认";return}
         }
         val providers=runCatching{loc.allProviders}.getOrDefault(emptyList())
         for(provider in listOf(LocationManager.GPS_PROVIDER,"fused").filter{it in providers}){

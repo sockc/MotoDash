@@ -1,0 +1,123 @@
+package com.sockc.motodash
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+
+/** Registry of immutable physical-source partitions in the original SessionStore.
+ * Existing BMS tables retain their original schema and raw values. All their rows
+ * using such a partition inherit this battery/device attribution. Legacy hashes
+ * are never overwritten and the registry is not a second statistics database. */
+internal object AssetCaptureRegistry{
+    fun prepare(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE IF NOT EXISTS asset_capture_scopes(
+            storage_key TEXT PRIMARY KEY NOT NULL CHECK(length(storage_key)=64),
+            source TEXT NOT NULL,
+            vehicle_id TEXT REFERENCES asset_vehicles(id),
+            battery_id TEXT REFERENCES asset_batteries(id),
+            device_id TEXT REFERENCES asset_devices(id),
+            binding_id TEXT REFERENCES asset_bindings(id),
+            installation_id TEXT REFERENCES asset_installations(id),
+            created_ms INTEGER NOT NULL CHECK(created_ms>0))""")
+        db.execSQL("CREATE TRIGGER IF NOT EXISTS asset_capture_scope_no_update BEFORE UPDATE ON asset_capture_scopes BEGIN SELECT RAISE(ABORT,'immutable capture scope'); END")
+        db.execSQL("CREATE TRIGGER IF NOT EXISTS asset_capture_scope_no_delete BEFORE DELETE ON asset_capture_scopes BEGIN SELECT RAISE(ABORT,'immutable capture scope'); END")
+    }
+    fun read(db:SQLiteDatabase,key:String):CaptureScope? =
+        db.rawQuery("SELECT source,vehicle_id,battery_id,device_id,binding_id,installation_id FROM asset_capture_scopes WHERE storage_key=?",arrayOf(key)).use{q->
+            if(!q.moveToFirst())null else{
+                fun id(i:Int)=if(q.isNull(i))null else AssetId.parse(q.getString(i))
+                CaptureScope(CaptureSource.valueOf(q.getString(0)),id(1),id(2),id(3),id(4),id(5))
+            }
+        }
+    /** Called only for a scope resolved from the actual bound endpoint, on the existing DB worker. */
+    fun register(db:SQLiteDatabase,scope:CaptureScope,at:Long){
+        AssetRules.time(at)
+        val current=CaptureTopology.resolve(AssetRepository(db),at).endpoint(scope.source)?.scope
+        require(current==scope){"Capture scope no longer matches asset relations"}
+        prepare(db)
+        val prior=read(db,scope.storageKey)
+        if(prior!=null){check(prior==scope);return}
+        db.insertOrThrow("asset_capture_scopes",null,ContentValues().apply{
+            put("storage_key",scope.storageKey);put("source",scope.source.name)
+            put("vehicle_id",scope.vehicle?.value);put("battery_id",scope.battery?.value);put("device_id",scope.device?.value)
+            put("binding_id",scope.binding?.value);put("installation_id",scope.installation?.value);put("created_ms",at)
+        })
+    }
+    /** Session attribution and the original session checkpoint share one SQLite transaction. */
+    fun rememberSession(db:SQLiteDatabase,record:SessionRecord,owner:CaptureSession){
+        check(db.inTransaction())
+        require(owner.id==record.id&&owner.kind==record.kind&&owner.start==record.start&&
+            record.pack==owner.scope.storageKey&&read(db,record.pack)==owner.scope&&owner.scope.source==CaptureSource.BMS)
+        if(owner.kind==SessionKind.RIDE)require(owner.scope.vehicle!=null&&owner.scope.installation!=null)
+        val repo=AssetRepository(db,true)
+        val ownership=owner.ownership()
+        val existing=repo.ownership(ownership.type,record.id)
+        if(existing==null){
+            // Never attach an unowned legacy row to an asset after the fact.
+            require(!db.rawQuery("SELECT 1 FROM sessions WHERE id=?",arrayOf(record.id)).use{it.moveToFirst()})
+        }
+        repo.rememberOwnership(ownership)
+    }
+}
+
+/** Candidate adapter attached at the existing ingress points. Intentionally closed
+ * until RC4 statistics, quiesced migration, backup and switching acceptance. No
+ * production asset table access, extra polling or changes to hardware traffic. */
+internal object AssetCaptureRuntime{
+    const val ENABLED=false
+    private var router:AssetCaptureRouter?=null
+    private val active=mutableMapOf<CaptureSource,CaptureToken>()
+    private val last=mutableMapOf<CaptureSource,CaptureStamp>()
+    // Main-thread service coordination; the worker receives immutable session ownership.
+    fun open(c:Context,source:CaptureSource,address:String?,at:Long):CaptureToken?{
+        if(!ENABLED)return null
+        check(AssetMigration.RUNTIME_ENABLED){"Asset capture requires completed migration"}
+        val topology=SessionStore.backupAccess(c){db->
+            val verified=db.rawQuery("SELECT state FROM asset_migration_run WHERE id=1",null).use{it.moveToFirst()&&it.getString(0)=="VERIFIED"}
+            check(verified)
+            val next=CaptureTopology.resolve(AssetRepository(db),at)
+            val endpoint=next.endpoint(source)
+            if(endpoint!=null&&endpoint.address==address?.uppercase(java.util.Locale.ROOT))AssetCaptureRegistry.register(db,endpoint.scope,at)
+            next
+        }
+        val r=router?:AssetCaptureRouter(topology).also{router=it}
+        if(!r.transition(topology))return null
+        val endpoint=r.current(source)?:return null
+        val token=r.connect(source,endpoint.scope.device,address,at)?:return null
+        active[source]=token;last.remove(source)
+        return token
+    }
+    fun accepts(token:CaptureToken?,at:Long):Boolean{
+        if(!ENABLED)return true
+        val actual=token?:return false
+        val stamp=router?.stamp(actual,at)?:return false
+        last[actual.scope.source]=stamp
+        return true
+    }
+    fun close(token:CaptureToken?){
+        if(!ENABLED||token==null)return
+        router?.disconnect(token)
+        if(active[token.scope.source]==token){active.remove(token.scope.source);last.remove(token.scope.source)}
+    }
+    fun pack(token:CaptureToken?,legacy:String):String =
+        if(!ENABLED)legacy else requireNotNull(token).scope.storageKey
+    fun canUseVehicle():Boolean = !ENABLED||router?.current(CaptureSource.BMS)?.scope?.installation!=null
+    fun speedAllowed(source:SpeedSource):Boolean{
+        if(!ENABLED)return true
+        val bms=last[CaptureSource.BMS]?:return false
+        val speed=last[if(source==SpeedSource.VEHICLE)CaptureSource.VEHICLE_BLE else CaptureSource.GPS]?:return false
+        return router?.paired(bms,speed)==true
+    }
+    fun pin(record:SessionRecord):CaptureSession?{
+        if(!ENABLED)return null
+        val r=router?:return null
+        r.activeSession(record.id)?.let{return it.takeIf{s->s.scope.storageKey==record.pack&&s.start==record.start&&s.kind==record.kind}}
+        val observed=last[CaptureSource.BMS]?:return null
+        if(observed.scope.storageKey!=record.pack)return null
+        // The existing tracker timestamps its session at the sample tick. The
+        // physical BMS frame can precede that tick; no second BLE read is needed.
+        val stamp=r.stamp(observed.token,maxOf(observed.observedAt,record.start))?:return null
+        return r.beginSession(record.id,record.kind,stamp,record.start)
+    }
+    fun finish(id:String){if(ENABLED)router?.finish(id)}
+}

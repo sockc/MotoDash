@@ -70,13 +70,17 @@ object SessionStore{
         }
     }
     fun save(context:Context,checkpoint:SessionCheckpoint)=save(context,checkpoint.record,checkpoint.point)
-    fun save(context:Context,r:SessionRecord,p:SessionPoint?){
+    fun save(context:Context,r:SessionRecord,p:SessionPoint?)=saveInternal(context,r,p,null)
+    internal fun saveOwned(context:Context,r:SessionRecord,p:SessionPoint?,owner:CaptureSession)=saveInternal(context,r,p,owner)
+    private fun saveInternal(context:Context,r:SessionRecord,p:SessionPoint?,owner:CaptureSession?){
         val app=context.applicationContext
         worker.execute{
             runCatching{
                 val d=db(app)
                 d.beginTransaction()
                 try{
+                    if(owner!=null)AssetCaptureRegistry.rememberSession(d,r,owner)
+                    else check(!AssetCaptureRuntime.ENABLED){"Missing asset capture ownership"}
                     val values=ContentValues().apply{
                         put("id",r.id);put("pack",r.pack);put("kind",r.kind.name);put("start",r.start);put("end",r.end);put("seconds",r.seconds);put("km",r.km)
                         put("discharge",r.dischargeWh);put("charge",r.chargeWh);put("ah",r.chargeAh);put("soc0",r.startSoc);put("soc1",r.endSoc)

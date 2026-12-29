@@ -150,7 +150,9 @@ class VehicleProbeService:Service(){
         val old=scanCallback;scanCallback=null
         if(old!=null)runCatching{adapter.bluetoothLeScanner?.stopScan(old)}
     }
+    private var assetVehicle:CaptureToken?=null
     private fun closeLink(){
+        AssetCaptureRuntime.close(assetVehicle);assetVehicle=null
         smartInit.detached()
         MonitorService.verifiedVehicleSpeed.value=null
         val old=gatt;gatt=null;discovered=false;subscriptions.clear();pending=null;operation++
@@ -182,6 +184,10 @@ class VehicleProbeService:Service(){
     }
     private fun connect(d:VehicleDevice){
         stopScan();closeLink()
+        if(AssetCaptureRuntime.ENABLED){
+            assetVehicle=runCatching{AssetCaptureRuntime.open(this,CaptureSource.VEHICLE_BLE,d.address,System.currentTimeMillis())}.getOrNull()
+            if(assetVehicle==null){setStatus("车辆资产归属未确认");return}
+        }
         state.update{it.copy(status="小牛连接中…",selectedAddress=d.address,selectedName=d.name,connected=false,discovering=true,characteristics=emptyList(),frames=emptyList(),received=0,startedAt=now(),candidate=CandidateSpeedStats(),events=emptyList(),channels=emptyMap())}
         event("connectGatt LE")
         val link=try{adapter.getRemoteDevice(d.address).connectGatt(this,false,callback,BluetoothDevice.TRANSPORT_LE)}
@@ -269,6 +275,7 @@ class VehicleProbeService:Service(){
     }
     private fun receive(g:BluetoothGatt,c:BluetoothGattCharacteristic,value:ByteArray?,modern:Boolean,t:Long){handler.post{
         if(gatt!==g)return@post
+        if(!AssetCaptureRuntime.accepts(assetVehicle,System.currentTimeMillis()))return@post
         val id=key(c)
         val accepted=value!=null&&id in subscriptions
         state.update{val stats=it.channels[id]?:VehicleRxStats();it.copy(channels=it.channels+(id to stats.step(modern,accepted,t-it.startedAt)))}

@@ -19,6 +19,7 @@ internal class PersistentChargeTracker(private val ids:()->String={UUID.randomUU
     private var previous:SessionSample?=null
     private var lastSaved=0L
     private var persisted=false
+    internal val captureRecord get()=record // Includes the unqualified initial interval for asset switch protection.
     val active get()=record?.takeIf{it.qualified&&previous!=null&&it.evidence?.chargeProof?.phase==ChargePhase.CHARGING}
     val present get()=record?.takeIf{it.qualified&&previous!=null&&it.evidence?.chargeProof?.open==true}
     fun restore(r:SessionRecord?){
