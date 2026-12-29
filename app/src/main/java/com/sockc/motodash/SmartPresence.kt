@@ -35,6 +35,9 @@ internal object SmartPresence {
     internal const val TARGET="presence_target"
     private const val ADDRESS="address"
     private const val SCOPE="binding"
+    private const val BMS="bound_bms"
+    private const val REGISTERED="scan_registered"
+    private const val OBSERVING="cdm_observing"
     private const val ENABLED="enabled"
     private const val REBOOT="reboot"
     private const val AA="aa_coop"
@@ -47,7 +50,9 @@ internal object SmartPresence {
     val status=MutableStateFlow("等待配置")
     private var policy:PresenceProximity?=null
     private var policyGeneration=""
-    private var invalidConsent=false
+    @Volatile private var invalidConsent=false
+    private var lastRadioLog=-1L
+    private var lastMonitorState=""
     private fun adapter(c:Context)=c.getSystemService(BluetoothManager::class.java)?.adapter
     private fun scope(c:Context,address:String)=NiuVehicleScope.resolve(c,address)?.let{it.profile+":"+it.binding}
     fun supported()=Build.VERSION.SDK_INT>=31
@@ -60,7 +65,7 @@ internal object SmartPresence {
         .getString(VehicleProbeService.SAVED_ADDRESS,null)?.takeIf{BluetoothAdapter.checkBluetoothAddress(it)}
     fun target(c:Context):String?{
         val mac=saved(c)?:return null
-        if(!supported()||!AutoWake.bluetoothPermission(c)||scope(c,mac)==null)return null
+        if(!supported()||!AutoWake.bluetoothPermission(c)||scope(c,mac)==null||AutoWake.saved(c)==null)return null
         return mac.takeIf{runCatching{adapter(c)?.let{it.isEnabled&&it.getRemoteDevice(mac).bondState==BluetoothDevice.BOND_BONDED}==true}.getOrDefault(false)}
     }
     fun savedVehicle(c:Context)=saved(c)!=null
@@ -68,17 +73,29 @@ internal object SmartPresence {
     private fun storedAddress(c:Context)=prefs(c).getString(ADDRESS,"").orEmpty()
     private fun enabled(c:Context)=supported()&&settings(c).enabled
     private fun sameTarget(c:Context,mac:String)=enabled(c)&&mac.isNotEmpty()&&
-        mac.equals(storedAddress(c),true)&&mac.equals(target(c),true)&&prefs(c).getString(SCOPE,"")==scope(c,mac)
+        mac.equals(storedAddress(c),true)&&mac.equals(target(c),true)&&prefs(c).getString(SCOPE,"")==scope(c,mac)&&sameBms(c)
+    private fun sameBms(c:Context)=PresenceVisitGate.sameBms(prefs(c).getString(BMS,null),AutoWake.saved(c))
+    private fun busy(c:Context)=LocalBackup.state.value.busy||ConfigBackup.state.value.busy||!AssetSwitchCoordinator.connectionAllowed(c)
     private fun report(c:Context,message:String){
         status.value=message
-        // Do not persist raw addresses, RSSI samples or unbounded scan diagnostics.
         prefs(c).edit().putString("last_status",message).apply()
+        event(c,message)
     }
+    @Synchronized private fun event(c:Context,message:String){
+        val p=prefs(c)
+        val old=p.getString("events","").orEmpty()
+        val stamp=java.text.SimpleDateFormat("MM-dd HH:mm:ss",java.util.Locale.ROOT).format(java.util.Date())
+        val power=c.getSystemService(android.os.PowerManager::class.java)?.isInteractive
+        val locked=c.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked
+        val entry="$stamp pid=${android.os.Process.myPid()} interactive=$power locked=$locked $message"
+        p.edit().putString("events",(entry+"\n"+old).take(12000)).apply()
+    }
+    fun registrationSummary(c:Context)="扫描："+(if(prefs(c).getBoolean(REGISTERED,false))"已注册" else "未注册")+" · 伴侣观察："+(if(prefs(c).getBoolean(OBSERVING,false))"已申请" else "未申请")
     fun latestStatus(c:Context)=prefs(c).getString("last_status",null)?:status.value
     fun report(c:Context):String{
         val p=prefs(c);val s=settings(c)
-        return "Smart Presence · enabled=${s.enabled} threshold=${s.threshold}dBm confirm=${s.seconds}s departure=30s reboot=${s.reboot} aa=${s.aa} companion=${associated(c)} visit=${gate(c).state} requests=${gate(c).requests}\n"+
-            (p.getString("last_status",null)?:status.value)
+        return "Smart Presence RC8.17 · registered=${p.getBoolean(REGISTERED,false)} observing=${p.getBoolean(OBSERVING,false)} bmsMatch=${sameBms(c)} · enabled=${s.enabled} threshold=${s.threshold}dBm confirm=${s.seconds}s departure=30s reboot=${s.reboot} aa=${s.aa} companion=${associated(c)} visit=${gate(c).state} requests=${gate(c).requests}\n"+
+            (p.getString("last_status",null)?:status.value)+"\n"+p.getString("events","").orEmpty()
     }
     private fun gate(c:Context):PresenceVisitGate{
         val p=prefs(c)
@@ -115,7 +132,7 @@ internal object SmartPresence {
     @Synchronized fun disable(c:Context,reason:String="已关闭靠近唤醒"){
         invalidConsent=true // cancellation precedes scanner teardown, including storage failure
         val g=generation(c);val address=storedAddress(c)
-        val ok=prefs(c).edit().putBoolean(ENABLED,false).remove(GENERATION).remove(ADDRESS).remove(SCOPE).commit()
+        val ok=prefs(c).edit().putBoolean(ENABLED,false).remove(GENERATION).remove(ADDRESS).remove(SCOPE).remove(BMS).putBoolean(REGISTERED,false).putBoolean(OBSERVING,false).commit()
         stopScan(c,g);stopObserve(c,address);policy=null
         save(c,PresenceVisitGate(PresenceVisitGate.State.ARMED))
         if(ok)invalidConsent=false
@@ -124,23 +141,25 @@ internal object SmartPresence {
     @Synchronized fun arm(c:Context):Boolean{
         val mac=target(c)?:run{report(c,"需要已配对的当前车辆及蓝牙权限");return false}
         val binding=scope(c,mac)?:return false
+        val bms=AutoWake.saved(c)?:return false
+        if(busy(c)||!AssetSwitchCoordinator.bmsAllowed(c,bms)){report(c,"当前 BMS 或资产操作不可用");return false}
         // New explicit opt-in; stop old registration and reject any queued old scan intent.
         disable(c)
         val g=UUID.randomUUID().toString()
         invalidConsent=true
         if(!save(c,PresenceVisitGate(PresenceVisitGate.State.ARMED))||
-            !prefs(c).edit().putBoolean(ENABLED,true).putString(ADDRESS,mac).putString(SCOPE,binding)
+            !prefs(c).edit().putBoolean(ENABLED,true).putString(ADDRESS,mac).putString(SCOPE,binding).putString(BMS,bms)
                 .putString(GENERATION,g).remove("boot_suspended").commit()){report(c,"布防保存失败");return false}
         invalidConsent=false
         register(c,"手动布防")
-        return true
+        return prefs(c).getBoolean(REGISTERED,false)
     }
     @Synchronized fun vehicleBindingChanged(c:Context){
         if(!enabled(c))return
         val mac=saved(c)
         val nextScope=mac?.let{scope(c,it)}
-        if(!storedAddress(c).equals(mac,true)||(nextScope!=null&&prefs(c).getString(SCOPE,"")!=nextScope))
-            disable(c,"车辆或绑定已更换 · 请重新布防")
+        if(!storedAddress(c).equals(mac,true)||!sameBms(c)||(nextScope!=null&&prefs(c).getString(SCOPE,"")!=nextScope))
+            disable(c,"车辆/BMS 绑定已变化或需要新版确认 · 请重新布防")
     }
     fun associated(c:Context):Boolean{
         if(!supported())return false
@@ -153,42 +172,46 @@ internal object SmartPresence {
     }
     @Synchronized fun observe(c:Context):Boolean{
         val mac=storedAddress(c)
-        if(!sameTarget(c,mac)||!associated(c))return false
+        if(!sameTarget(c,mac)||!associated(c)||!prefs(c).getBoolean(REGISTERED,false)){prefs(c).edit().putBoolean(OBSERVING,false).apply();return false}
         return runCatching{
             val manager=c.getSystemService(CompanionDeviceManager::class.java)?:return false
             manager.startObservingDevicePresence(mac)
-            report(c,"已申请系统伴侣观察 · 靠近仍需 RSSI 核验")
-            true
-        }.getOrElse{report(c,"伴侣观察未启用 · "+it.javaClass.simpleName);false}
+            val ok=prefs(c).edit().putBoolean(OBSERVING,true).commit()
+            if(!ok)stopObserve(c,mac)
+            event(c,if(ok)"CDM_OBSERVE_REQUESTED" else "CDM_OBSERVE_NOT_PERSISTED")
+            ok
+        }.getOrElse{prefs(c).edit().putBoolean(OBSERVING,false).apply();event(c,"CDM_OBSERVE_FAILED "+it.javaClass.simpleName);false}
     }
     @Synchronized fun register(c:Context,reason:String){
         if(!enabled(c))return
         vehicleBindingChanged(c)
         if(!enabled(c))return
         val mac=storedAddress(c);val g=generation(c)
-        if(g.isEmpty()||!sameTarget(c,mac)){report(c,"等待当前车辆配对 / 蓝牙权限 · "+reason);return}
+        if(g.isEmpty()||!sameTarget(c,mac)){prefs(c).edit().putBoolean(REGISTERED,false).putBoolean(OBSERVING,false).commit();stopScan(c,g);stopObserve(c,mac);report(c,"等待当前车辆配对 / 蓝牙权限 · "+reason);return}
         val a=adapter(c)
         val scanner=runCatching{a?.bluetoothLeScanner}.getOrNull()
-        if(scanner==null){report(c,"等待开启蓝牙 · "+reason);return}
+        if(scanner==null){prefs(c).edit().putBoolean(REGISTERED,false).putBoolean(OBSERVING,false).commit();report(c,"等待开启蓝牙 · "+reason);return}
         // New generation also fences old queued results from interrupted registration.
         val nextGen=UUID.randomUUID().toString()
-        if(!prefs(c).edit().putString(GENERATION,nextGen).commit()){report(c,"注册保存失败");return}
-        stopScan(c,g);policy=null
+        if(!prefs(c).edit().putString(GENERATION,nextGen).putBoolean(REGISTERED,false).putBoolean(OBSERVING,false).commit()){report(c,"注册保存失败");return}
+        stopScan(c,g);stopObserve(c,mac);policy=null;lastRadioLog=-1;lastMonitorState=""
         val succeeded=runCatching{
             val pi=pending(c,nextGen,PendingIntent.FLAG_UPDATE_CURRENT)?:return@runCatching false
             val result=scanner.startScan(listOf(ScanFilter.Builder().setDeviceAddress(mac).build()),
                 ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_POWER).setReportDelay(0)
                     .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES).build(),pi)
-            report(c,if(result==0)"已注册低功耗靠近监听 · "+reason else "扫描注册未成功 · code="+result)
-            result==0
+            val registered=result==0&&prefs(c).edit().putBoolean(REGISTERED,true).commit()
+            report(c,if(registered)"已注册低功耗靠近监听 · "+reason else "扫描注册未成功 · code="+result)
+            registered
         }.getOrElse{report(c,"扫描注册失败 · "+it.javaClass.simpleName);false}
         if(!succeeded)stopScan(c,nextGen)
-        if(associated(c))observe(c)
+        if(succeeded&&associated(c))observe(c)
     }
     /** A real reboot invalidates elapsedRealtime; don't grant another wake on an old latched visit. */
     @Synchronized fun restored(c:Context,boot:Boolean){
         if(!enabled(c))return
         if(boot){
+            prefs(c).edit().putBoolean(REGISTERED,false).putBoolean(OBSERVING,false).commit()
             val old=gate(c)
             if(!save(c,PresenceVisitGate(if(old.latched())PresenceVisitGate.State.UNCERTAIN else PresenceVisitGate.State.ARMED)))return
             policy=null
@@ -210,14 +233,20 @@ internal object SmartPresence {
         g.absent=-1
         if(g.state==PresenceVisitGate.State.REQUESTED||g.state==PresenceVisitGate.State.STARTED)g.state=PresenceVisitGate.State.UNCERTAIN
         save(c,g);policy=null
+        prefs(c).edit().putBoolean(REGISTERED,false).putBoolean(OBSERVING,false).commit()
         stopScan(c,generation(c))
+        stopObserve(c,storedAddress(c))
         report(c,"蓝牙关闭 · 保留本次靠近状态")
     }
     @Synchronized fun manualRearm(c:Context):Boolean=arm(c)
     private fun scanAllowed(c:Context,g:String)=enabled(c)&&g.isNotEmpty()&&g==generation(c)&&
-        !prefs(c).getBoolean("boot_suspended",false)
+        !prefs(c).getBoolean("boot_suspended",false)&&prefs(c).getBoolean(REGISTERED,false)
     @Synchronized fun scanError(c:Context,g:String,error:Int){
-        if(scanAllowed(c,g))report(c,"系统扫描异常 · code="+error+" · 可手动重新布防")
+        if(scanAllowed(c,g)){
+            prefs(c).edit().putBoolean(REGISTERED,false).putBoolean(OBSERVING,false).commit()
+            stopScan(c,g);stopObserve(c,storedAddress(c));policy=null
+            report(c,"系统扫描异常 · code="+error+" · 可手动重新布防")
+        }
     }
     @Synchronized fun scan(c:Context,generation:String,r:ScanResult){
         if(!scanAllowed(c,generation)||!AutoWake.bluetoothPermission(c))return
@@ -246,42 +275,49 @@ internal object SmartPresence {
             if(g.state==PresenceVisitGate.State.REQUESTED||g.state==PresenceVisitGate.State.STARTED)policy=PresenceProximity(true)
             else {g.rearm();if(!save(c,g)){policy=null;return};report(c,"持续弱信号 ≥30 秒 · 可以再次靠近唤醒")}
         }
+        if(lastRadioLog<0||now-lastRadioLog>=(if(g.latched())60000L else 15000L)||triggered){
+            lastRadioLog=now;event(c,"RSSI=$rssi filtered=${Math.round(p.filtered)} visit=${g.state} requests=${g.requests}")
+        }
         val freshNear=rssi>=s.threshold&&p.filtered>=s.threshold
         if(!g.canRequest(now,freshNear))return
-        if(MonitorService.data.value.active||(!s.aa&&(AutoWake.carVisible.value||MonitorService.data.value.aaConnected))||
+        if((!s.aa&&(AutoWake.carVisible.value||MonitorService.data.value.aaConnected))||
             VehicleProbeService.paused){
             g.state=PresenceVisitGate.State.COMPLETED;save(c,g)
             report(c,"当前监控 / 手动暂停状态保留 · 不重复启动")
             return
         }
+        if(busy(c))return // temporary maintenance does not consume the visit budget
+        val bms=AutoWake.saved(c)?:return
+        if(!AssetSwitchCoordinator.bmsAllowed(c,bms))return
         val id=UUID.randomUUID().toString()
         g.request(now,id)
         if(!save(c,g)){report(c,"请求保存失败 · 未启动");return}
-        when(AutoWake.requestPresence(c,generation,id,mac)){
+        when(AutoWake.requestPresence(c,generation,id,mac,bms)){
             PresenceWakeResult.REQUESTED->report(c,"已请求采集服务 · 本次第 ${g.requests} 次")
             PresenceWakeResult.ALREADY_ACTIVE->{g.state=PresenceVisitGate.State.COMPLETED;save(c,g);report(c,"采集已运行 · 保留原连接")}
             PresenceWakeResult.DENIED->{g.denied(id);save(c,g);report(c,"后台启动未获准 · 有界退避 / 可手动连接")}
+            PresenceWakeResult.UNCERTAIN->{g.state=PresenceVisitGate.State.UNCERTAIN;save(c,g);report(c,"启动状态未确认 · 不重复请求")}
         }
     }
     @Synchronized fun appeared(c:Context,address:String){
-        if(!sameTarget(c,address)||!associated(c)||prefs(c).getBoolean("boot_suspended",false))return
+        if(!sameTarget(c,address)||!associated(c)||!prefs(c).getBoolean(OBSERVING,false)||prefs(c).getBoolean("boot_suspended",false))return
         val g=gate(c);val now=SystemClock.elapsedRealtime()
         val expired=g.expire(now);val absent=g.absent;val rearmed=g.present(now)
         if(absent>=0||expired||rearmed)save(c,g)
-        if(rearmed){policy=null;report(c,"伴侣离开 ≥30 秒 · 等待新靠近信号")}
+        if(rearmed){policy=null;report(c,"伴侣离开 ≥30 秒 · 等待新靠近信号")}else event(c,"CDM_APPEARED rearmed=false")
     }
     @Synchronized fun disappeared(c:Context,address:String){
-        if(!sameTarget(c,address)||!associated(c)||prefs(c).getBoolean("boot_suspended",false))return
+        if(!sameTarget(c,address)||!associated(c)||!prefs(c).getBoolean(OBSERVING,false)||prefs(c).getBoolean("boot_suspended",false))return
         val g=gate(c)
-        if(g.absent<0){g.absent(SystemClock.elapsedRealtime());save(c,g)}
+        if(g.absent<0){g.absent(SystemClock.elapsedRealtime());save(c,g);event(c,"CDM_DISAPPEARED pending")}
     }
     @Synchronized fun beginDelivery(c:Context,i:Intent):Boolean{
         val gen=i.getStringExtra(GENERATION).orEmpty();val id=i.getStringExtra(REQUEST).orEmpty();val mac=i.getStringExtra(TARGET).orEmpty()
-        if(!scanAllowed(c,gen)||!sameTarget(c,mac)||VehicleProbeService.paused||
+        if(!scanAllowed(c,gen)||!sameTarget(c,mac)||busy(c)||!PresenceVisitGate.sameBms(i.getStringExtra("presence_bms"),AutoWake.saved(c))||VehicleProbeService.paused||
             (!settings(c).aa&&(AutoWake.carVisible.value||MonitorService.data.value.aaConnected)))return false
         val g=gate(c)
         if(g.expire(SystemClock.elapsedRealtime())){save(c,g);return false}
-        return g.started(id)&&save(c,g)
+        return g.ticketFresh(SystemClock.elapsedRealtime(),id)&&g.started(id)&&save(c,g)
     }
     @Synchronized fun finishDelivery(c:Context,i:Intent,success:Boolean){
         if(i.getStringExtra(GENERATION)!=generation(c))return
@@ -291,6 +327,12 @@ internal object SmartPresence {
         save(c,g)
         report(c,if(success)"已唤醒采集 · 原车与保护板使用现有连接策略" else "服务启动未核实 · 本次靠近不重复启动")
     }
+    fun windowValid(c:Context,gen:String):Boolean=gen.isNotEmpty()&&scanAllowed(c,gen)&&sameTarget(c,storedAddress(c))
+    @Synchronized fun monitorEvidence(c:Context,gen:String,vehicle:Boolean,bms:Boolean,aa:Boolean){
+        if(!windowValid(c,gen))return
+        val state="MONITOR vehicle=$vehicle bms=$bms aa=$aa"
+        if(lastMonitorState!=state){lastMonitorState=state;event(c,state)}
+    }
     @Synchronized fun suppressCurrentVisit(c:Context){
         if(!enabled(c))return
         val g=gate(c)
@@ -299,7 +341,7 @@ internal object SmartPresence {
         report(c,"用户停止监控 · 再次离开并靠近才会唤醒")
     }
 }
-enum class PresenceWakeResult { REQUESTED,ALREADY_ACTIVE,DENIED }
+enum class PresenceWakeResult { REQUESTED,ALREADY_ACTIVE,DENIED,UNCERTAIN }
 
 @Suppress("DEPRECATION")
 class SmartPresenceScanReceiver:BroadcastReceiver(){
@@ -310,7 +352,7 @@ class SmartPresenceScanReceiver:BroadcastReceiver(){
         if(err!=0){SmartPresence.scanError(c,g,err);return}
         val results=if(Build.VERSION.SDK_INT>=33)i.getParcelableArrayListExtra(BluetoothLeScanner.EXTRA_LIST_SCAN_RESULT,ScanResult::class.java)
             else i.getParcelableArrayListExtra<ScanResult>(BluetoothLeScanner.EXTRA_LIST_SCAN_RESULT)
-        results?.sortedBy{it.timestampNanos}?.forEach{runCatching{SmartPresence.scan(c,g,it)}}
+        results?.sortedBy{it.timestampNanos}?.takeLast(64)?.forEach{runCatching{SmartPresence.scan(c,g,it)}}
     }
 }
 @Suppress("DEPRECATION","MissingPermission")
