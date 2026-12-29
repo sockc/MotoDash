@@ -15,7 +15,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.max
 
-internal enum class NoticeCategory(val label:String){PROTECTION("保护"),BATTERY("电池异常"),DATA("数据提醒"),CHARGE("充电"),RIDE("骑行"),DEVICE("设备")}
+internal enum class NoticeCategory(val label:String){PROTECTION("保护"),BATTERY("电池异常"),DATA("数据提醒"),CHARGE("充电"),RIDE("骑行"),DEVICE("连接")}
+internal enum class NoticeLevel(val label:String){SEVERE("严重警报"),WARNING("异常警告"),STATUS("状态通知"),DATA("数据记录")}
 internal enum class NoticeKind(val label:String,val category:NoticeCategory,val defaultSystem:Boolean=true,val canRecover:Boolean=false,val defaultCooldown:Int=60){
     PROTECT("BMS 保护",NoticeCategory.PROTECTION,true,true,0),
     WARNING("BMS 告警",NoticeCategory.BATTERY,true,true,0),
@@ -24,7 +25,7 @@ internal enum class NoticeKind(val label:String,val category:NoticeCategory,val 
     SOC_LOW("低电量提醒",NoticeCategory.BATTERY,true,true),
     JUMP("SOC/Ah 变化 · 证据待核对",NoticeCategory.DATA,true,false,60),
     CAPACITY_CORRECTION("疑似容量修正",NoticeCategory.DATA,true,false,60),
-    COUNTER("离线计数 / 计数异常",NoticeCategory.DATA,false),
+    COUNTER("计数记录 / 经核验异常",NoticeCategory.DATA,true),
     CHARGE_START("充入开始",NoticeCategory.CHARGE,false),
     CHARGE_PAUSE("充入暂停 / 停止观察",NoticeCategory.CHARGE,true),
     CHARGE_END("充入会话结束",NoticeCategory.CHARGE,true),
@@ -78,8 +79,19 @@ internal data class NoticeEntry(
     val id:String,val pack:String,val at:Long,val kind:NoticeKind,val title:String,val detail:String,
     val event:String?=null,val sessionId:String?=null,val activeKey:String?=null,val recovery:Boolean=false,
     val read:Boolean=false,val resolvedAt:Long?=null,val count:Int=1,val lastAt:Long=at,val lastSystemAt:Long?=null,
-    val systemStatus:String?=null,val lastAttemptAt:Long?=null,val mergedInto:String?=null
+    val systemStatus:String?=null,val lastAttemptAt:Long?=null,val mergedInto:String?=null,val classifiedLevel:NoticeLevel?=null
 ){
+    // Category identifies the source; level describes this occurrence. Protection cannot be downgraded by metadata.
+    val level get()=when{
+        recovery->NoticeLevel.STATUS
+        kind==NoticeKind.PROTECT->NoticeLevel.SEVERE
+        kind==NoticeKind.WARNING&&NoticeRules.isSafetyFlag(event?:title)->NoticeLevel.SEVERE
+        kind==NoticeKind.COUNTER->if(NoticeRules.counterWarning(event?:title))NoticeLevel.WARNING else NoticeLevel.DATA
+        classifiedLevel!=null->classifiedLevel
+        kind in setOf(NoticeKind.WARNING,NoticeKind.DELTA,NoticeKind.TEMP,NoticeKind.SOC_LOW,NoticeKind.JUMP,NoticeKind.CAPACITY_CORRECTION,NoticeKind.RANGE_LOW,NoticeKind.DEVICE_LINK)->NoticeLevel.WARNING
+        else->NoticeLevel.STATUS
+    }
+    val unread get()=!read&&level!=NoticeLevel.DATA
     val focus get()=event?.let{EventFocus.of(pack,at,it,title)}
     val open get()=activeKey!=null&&!recovery&&resolvedAt==null&&mergedInto==null
     companion object{
@@ -92,12 +104,12 @@ internal data class NoticeEntry(
             val at=o.getLong("at")
             val id=o.getString("id");require(id.matches(Regex("[a-f0-9]{24}"))&&at>0)
             val pack=o.getString("pack");require(pack.isNotBlank()&&pack.length<=128)
-            return NoticeEntry(id,pack,at,NoticeKind.valueOf(o.getString("kind")),o.getString("title"),o.getString("detail"),string("event"),string("session"),string("active"),o.optBoolean("recovery"),o.optBoolean("read"),time("resolved"),o.optInt("count",1).coerceAtLeast(1),time("last")?:at,time("system"),string("systemStatus"),time("attempt"),string("mergedInto"))
+            return NoticeEntry(id,pack,at,NoticeKind.valueOf(o.getString("kind")),o.getString("title"),o.getString("detail"),string("event"),string("session"),string("active"),o.optBoolean("recovery"),o.optBoolean("read"),time("resolved"),o.optInt("count",1).coerceAtLeast(1),time("last")?:at,time("system"),string("systemStatus"),time("attempt"),string("mergedInto"),string("level")?.let{NoticeLevel.valueOf(it)})
         }
     }
     fun encode()=JSONObject().put("id",id).put("pack",pack).put("at",at).put("kind",kind.name).put("title",title).put("detail",detail)
         .put("event",event.orEmpty()).put("session",sessionId.orEmpty()).put("active",activeKey.orEmpty()).put("recovery",recovery).put("read",read)
-        .put("resolved",resolvedAt?:0).put("count",count).put("last",lastAt).put("system",lastSystemAt?:0).put("systemStatus",systemStatus.orEmpty()).put("attempt",lastAttemptAt?:0).put("mergedInto",mergedInto.orEmpty())
+        .put("resolved",resolvedAt?:0).put("count",count).put("last",lastAt).put("system",lastSystemAt?:0).put("systemStatus",systemStatus.orEmpty()).put("attempt",lastAttemptAt?:0).put("mergedInto",mergedInto.orEmpty()).put("level",classifiedLevel?.name.orEmpty())
 }
 /** Normalize legacy low-SOC keys and only follow verified same-pack alias links.
  * Invalid or orphaned aliases become individually visible rather than hiding evidence. */
@@ -108,7 +120,10 @@ internal object NoticeProjection {
         val byId=rows.associateBy{it.id}
         fun compatible(a:NoticeEntry,b:NoticeEntry)=a.pack==b.pack&&(
             a.kind==NoticeKind.SOC_LOW&&b.kind==NoticeKind.SOC_LOW||
-            a.kind in setOf(NoticeKind.JUMP,NoticeKind.CAPACITY_CORRECTION)&&b.kind in setOf(NoticeKind.JUMP,NoticeKind.CAPACITY_CORRECTION))
+            a.kind==b.kind&&a.activeKey!=null&&a.activeKey==b.activeKey&&!a.recovery&&!b.recovery&&a.level==b.level||
+            a.kind in setOf(NoticeKind.JUMP,NoticeKind.CAPACITY_CORRECTION)&&b.kind in setOf(NoticeKind.JUMP,NoticeKind.CAPACITY_CORRECTION)||
+            a.kind==NoticeKind.COUNTER&&b.kind==NoticeKind.COUNTER&&a.level==NoticeLevel.DATA&&b.level==NoticeLevel.DATA&&
+            a.sessionId!=null&&a.sessionId==b.sessionId&&NoticeRules.normalCompensation(a.event)&&NoticeRules.normalCompensation(b.event))
         fun target(row:NoticeEntry):String?{
             var cur=row;val seen=hashSetOf(row.id)
             while(true){
@@ -133,12 +148,18 @@ internal object NoticeProjection {
 }
 internal data class NoticeState(val loaded:Boolean=false,val rows:List<NoticeEntry> = emptyList(),val error:String?=null){
     val visibleRows get()=rows.filter{it.mergedInto==null}
-    val unread get()=visibleRows.count{!it.read}
+    val unread get()=visibleRows.count{it.unread}
+    val severe get()=visibleRows.count{it.level==NoticeLevel.SEVERE&&it.open}
+    val warnings get()=visibleRows.count{it.level==NoticeLevel.WARNING&&(it.open||it.unread)}
 }
 /** Notification metadata is a pointer to original logs/sessions, never a replacement for them. */
 internal object NoticeRules {
+    // Only an explicit reported BMS safety flag is elevated, not a custom threshold or guessed cause.
+    fun isSafetyFlag(flag:String)=listOf("单体过压","单体欠压","单体高压","单体低压","总压过压","总压欠压","过温","高温","过流","短路").any{it in flag}
+    fun normalCompensation(event:String?)=event?.startsWith("正常计数补偿")==true
+    fun counterWarning(event:String)=event.startsWith("BMS 计数变化异常")
     fun flagKind(flag:String)=if(flag.startsWith("保护·"))NoticeKind.PROTECT else NoticeKind.WARNING
-    fun raw(pack:String,p:BatteryLogPoint):NoticeEntry?{
+    fun raw(pack:String,p:BatteryLogPoint,chargeSessionId:String?=null):NoticeEntry?{
         val e=p.event
         val detail="${p.soc}% · "+homeNum(p.remaining,3)+" Ah · "+homeNum(p.voltage,2)+" V · "+homeNum(p.current,2)+" A"
         val flag=e.substringAfter("BMS 触发 ",e.substringAfter("BMS 首次观察 ",e.substringAfter("BMS 恢复 ","")))
@@ -150,7 +171,9 @@ internal object NoticeRules {
             e.startsWith("SOC")||e.startsWith("Ah")->NoticeEntry.of(pack,p.at,NoticeKind.JUMP,e,
                 detail+(p.ahChange?.let{" · 剩余变化 "+homeNum(it,3)+" Ah"}.orEmpty())+(p.integratedAh?.let{" · 电流积分 "+homeNum(it,3)+" Ah"}.orEmpty()),event=e)
             e.startsWith("BMS 充入停止观察")->NoticeEntry.of(pack,p.at,NoticeKind.CHARGE_PAUSE,e,detail,event=e)
-            e.startsWith("BMS 离线")||e.startsWith("BMS 累计")->NoticeEntry.of(pack,p.at,NoticeKind.COUNTER,e,detail,event=e)
+            normalCompensation(e)||e.startsWith("BMS 离线")||e.startsWith("BMS 累计")||counterWarning(e)->NoticeEntry.of(pack,p.at,NoticeKind.COUNTER,e,
+                detail+(if(e.startsWith("BMS 离线"))" · 来源待核对，不等同电池故障" else ""),event=e,
+                sessionId=chargeSessionId.takeIf{normalCompensation(e)})
             else->null
         }
     }
@@ -165,7 +188,13 @@ internal object NoticeRules {
         return NoticeEntry.of(r.pack,at,kind,title,detail,sessionId=r.id,stable=r.id+"|"+kind.name).copy(id=SharedEvidence.eventId(r.pack,r.start,r.id+"|"+kind.name))
     }
     fun matchingActive(rows:List<NoticeEntry>,n:NoticeEntry)=n.activeKey!=null&&!n.recovery&&rows.any{it.pack==n.pack&&it.activeKey==n.activeKey&&it.open}
-    fun grouping(rows:List<NoticeEntry>,n:NoticeEntry)=if(n.kind!=NoticeKind.JUMP)null else rows.firstOrNull{it.pack==n.pack&&it.kind==n.kind&&it.title==n.title&&n.at-it.lastAt in 1..60000L}
+    fun grouping(rows:List<NoticeEntry>,n:NoticeEntry):NoticeEntry?=when{
+        n.kind==NoticeKind.JUMP->rows.firstOrNull{it.mergedInto==null&&it.pack==n.pack&&it.kind==n.kind&&it.title==n.title&&it.level==n.level&&n.at-it.lastAt in 1..60000L}
+        n.kind==NoticeKind.COUNTER&&n.sessionId!=null&&normalCompensation(n.event)->rows.firstOrNull{
+            it.mergedInto==null&&it.pack==n.pack&&it.kind==n.kind&&it.level==NoticeLevel.DATA&&it.sessionId==n.sessionId&&normalCompensation(it.event)&&n.at>=it.lastAt
+        }
+        else->null
+    }
     fun eligibleSystem(cooldown:Int,now:Long,rows:List<NoticeEntry>,n:NoticeEntry):Boolean{
         val last=rows.firstOrNull{it.pack==n.pack&&it.kind==n.kind&&(it.title==n.title||n.kind in setOf(NoticeKind.CHARGE_PAUSE,NoticeKind.SOC_LOW))&&it.recovery==n.recovery&&(it.lastSystemAt!=null||it.lastAttemptAt!=null)}?.let{it.lastAttemptAt?:it.lastSystemAt}
         return last==null||now<last||now-last>=cooldown*1000L
@@ -229,15 +258,22 @@ internal object NoticeCenter {
     }
     @Synchronized fun record(c:Context,n:NoticeEntry,allowSystem:Boolean=true,coalesce:Boolean=true){
         load(c);val s=state.value
-        if(s.error!=null||s.rows.any{it.id==n.id}||NoticeRules.matchingActive(s.rows,n))return
-        val group=if(coalesce)NoticeRules.grouping(s.rows,n)else null
+        if(s.error!=null||s.rows.any{it.id==n.id})return
+        val active=s.rows.firstOrNull{it.pack==n.pack&&it.activeKey==n.activeKey&&n.activeKey!=null&&!n.recovery&&it.open}
+        // Poll-based observers refresh continuously; only distinct raw BMS observations are counted.
+        if(active!=null&&(n.event?.startsWith("BMS ")!=true||n.kind !in setOf(NoticeKind.PROTECT,NoticeKind.WARNING)||n.at<=active.lastAt))return
+        val group=active?:if(coalesce)NoticeRules.grouping(s.rows,n)else null
         if(group!=null){
-            save(c,s.rows.map{if(it.id==group.id)it.copy(count=it.count+1,lastAt=n.at,read=false)else it})
+            save(c,listOf(n.copy(mergedInto=group.id,read=group.level==NoticeLevel.DATA))+s.rows.map{
+                if(it.id==group.id)it.copy(count=it.count+1,lastAt=maxOf(it.lastAt,n.at),read=if(group.level==NoticeLevel.DATA)it.read else false,
+                    title=if(group.kind==NoticeKind.COUNTER)"正常计数补偿 · 同一充入会话" else it.title,
+                    detail=if(group.kind==NoticeKind.COUNTER)"已保存各次原始证据；查看对应充入会话与原始采样。" else it.detail)else it
+            })
             return
         }
-        val allowed=allowSystem&&NoticePrefs.master(c)&&NoticePrefs.system(c,n.kind)&&(!n.recovery||NoticePrefs.recovery(c,n.kind))&&
+        val allowed=n.level!=NoticeLevel.DATA&&allowSystem&&NoticePrefs.master(c)&&NoticePrefs.system(c,n.kind)&&(!n.recovery||NoticePrefs.recovery(c,n.kind))&&
             NoticeRules.eligibleSystem(NoticePrefs.cooldown(c,n.kind),System.currentTimeMillis(),s.rows,n)
-        val entry=n.copy(systemStatus=if(allowed)"待提交系统" else null)
+        val entry=n.copy(read=n.read||n.level==NoticeLevel.DATA,systemStatus=if(allowed)"待提交系统" else null)
         save(c,listOf(entry)+s.rows)
         if(allowed&&state.value.error==null)submitSystem(c,entry)
     }
@@ -260,17 +296,21 @@ internal object NoticeCenter {
         if(a.kind!=BatteryAnomalyKind.CALIBRATION){
             val j=a.jumps.first()
             val n=NoticeEntry.of(pack,first.at,NoticeKind.JUMP,j.classification.label,
-                j.context.state.label+" · "+homeNum(j.changeAh,3)+" Ah 观测变化 · 积分 "+homeNum(j.integratedAh,3)+" Ah；不作为实测电量",event=first.event)
+                j.context.state.label+" · "+homeNum(j.changeAh,3)+" Ah 观测变化 · 积分 "+homeNum(j.integratedAh,3)+" Ah；不作为实测电量",event=first.event).copy(classifiedLevel=when(j.classification){
+                CorrectionClass.CONSISTENT,CorrectionClass.COUNTER_RESET->NoticeLevel.DATA
+                CorrectionClass.SOC_ONLY->if(j.before?.let{kotlin.math.abs(j.after.soc-it.soc)>=NoticePrefs.correctionSoc(c,pack)}==true)NoticeLevel.WARNING else NoticeLevel.DATA
+                else->NoticeLevel.WARNING
+            })
             // Integral-consistent observations remain available but aren't a system anomaly.
             if(preserveRead){
                 load(c);val stateNow=state.value;val old=stateNow.rows.firstOrNull{it.id==n.id}
                 if(stateNow.error==null&&(old!=null||inherited.isNotEmpty())){
                     val prior=listOfNotNull(old).ifEmpty{inherited}
-                    val updated=n.copy(read=prior.all{it.read},lastSystemAt=prior.mapNotNull{it.lastSystemAt}.maxOrNull(),
+                    val updated=n.copy(read=n.level==NoticeLevel.DATA||prior.all{it.read},lastSystemAt=prior.mapNotNull{it.lastSystemAt}.maxOrNull(),
                         lastAttemptAt=prior.mapNotNull{it.lastAttemptAt}.maxOrNull(),systemStatus=old?.systemStatus?:"历史核对 · 不补发")
                     if(updated!=old)save(c,listOf(updated)+stateNow.rows.filterNot{it.id==n.id})
                 }
-            }else record(c,n,allowSystem=allowSystem&&j.classification!=CorrectionClass.CONSISTENT,coalesce=false)
+            }else record(c,n,allowSystem=allowSystem&&n.level!=NoticeLevel.DATA,coalesce=false)
             return
         }
         load(c);val s=state.value
@@ -284,12 +324,13 @@ internal object NoticeCenter {
         var entry=NoticeEntry.of(pack,first.at,NoticeKind.CAPACITY_CORRECTION,"疑似容量修正",detail,event=first.event).copy(
             id=id,count=a.jumps.size,lastAt=a.end,lastSystemAt=old?.lastSystemAt,lastAttemptAt=old?.lastAttemptAt,systemStatus=old?.systemStatus,read=false)
         val crossed=kotlin.math.abs(value)>=NoticePrefs.correctionAh(c,pack)||socChange>=NoticePrefs.correctionSoc(c,pack)
+        entry=entry.copy(classifiedLevel=if(crossed)NoticeLevel.WARNING else NoticeLevel.DATA,read=!crossed)
         val related=a.jumps.map{SharedEvidence.eventId(pack,it.after.at,it.after.event)}.toSet()
         val older=s.rows.filter{it.id!=id&&it.id in related&&it.kind in setOf(NoticeKind.JUMP,NoticeKind.CAPACITY_CORRECTION)}
-        if(old!=null&&old.kind==NoticeKind.CAPACITY_CORRECTION&&old.count==a.jumps.size&&old.lastAt==a.end&&old.mergedInto==null&&older.all{it.mergedInto==id}&&old.detail==entry.detail)return
+        if(old!=null&&old.kind==NoticeKind.CAPACITY_CORRECTION&&old.count==a.jumps.size&&old.lastAt==a.end&&old.mergedInto==null&&older.all{it.mergedInto==id}&&old.detail==entry.detail&&old.classifiedLevel==entry.classifiedLevel)return
         if(preserveRead){
             val prior=(listOfNotNull(old)+older).ifEmpty{inherited}
-            entry=entry.copy(read=prior.isNotEmpty()&&prior.all{it.read},systemStatus=old?.systemStatus?:"历史归组 · 不补发",
+            entry=entry.copy(read=entry.level==NoticeLevel.DATA||prior.isNotEmpty()&&prior.all{it.read},systemStatus=old?.systemStatus?:"历史归组 · 不补发",
                 lastSystemAt=prior.mapNotNull{it.lastSystemAt}.maxOrNull(),lastAttemptAt=prior.mapNotNull{it.lastAttemptAt}.maxOrNull())
         }
         if(older.isNotEmpty()){
@@ -302,11 +343,11 @@ internal object NoticeCenter {
         save(c,listOf(entry)+s.rows.filterNot{it.id==id}.map{if(it.id in related&&it.kind in setOf(NoticeKind.JUMP,NoticeKind.CAPACITY_CORRECTION))it.copy(mergedInto=id)else it})
         if(send&&state.value.error==null)submitSystem(c,entry)
     }
-    fun raw(c:Context,pack:String,points:List<BatteryLogPoint>){
+    fun raw(c:Context,pack:String,points:List<BatteryLogPoint>,chargeSessionId:String?=null){
         val jumps=points.filter{CapacityCorrection.jumpLabel(it)}
         if(jumps.isNotEmpty())CorrectionNoticeQueue.enqueue(c,pack,jumps)
-        points.filter{it.event.startsWith("BMS ")}.forEach{p->
-            NoticeRules.raw(pack,p)?.let{n->
+        points.filter{it.event.startsWith("BMS ")||NoticeRules.normalCompensation(it.event)}.forEach{p->
+            NoticeRules.raw(pack,p,chargeSessionId)?.let{n->
                 if(n.recovery)n.activeKey?.let{resolve(c,pack,it,n.at)}
                 record(c,n)
             }
@@ -375,6 +416,14 @@ internal object NoticeCenter {
         if(s.error==null&&s.rows.any{it.id in ids&&!it.read})save(c,s.rows.map{if(it.id in ids)it.copy(read=true)else it})
         ids.forEach{NoticePublisher.dismiss(c,it)}
     }
+    @Synchronized fun readRows(c:Context,ids:Set<String>){
+        load(c);val s=state.value
+        if(s.error!=null)return
+        val roots=ids.map{resolveNotice(it)?.id?:it}.toSet()
+        val matched=s.rows.filter{it.id in roots||(it.mergedInto?.let{m->m in roots}==true)}.map{it.id}.toSet()
+        if(s.rows.any{it.id in matched&&!it.read})save(c,s.rows.map{if(it.id in matched)it.copy(read=true)else it})
+        matched.forEach{NoticePublisher.dismiss(c,it)}
+    }
     @Synchronized fun allRead(c:Context){
         load(c);val s=state.value
         if(s.error==null&&s.unread>0){save(c,s.rows.map{it.copy(read=true)});s.rows.filter{!it.read}.forEach{NoticePublisher.dismiss(c,it.id)}}
@@ -393,7 +442,7 @@ internal object NoticePublisher{
     private const val INFO="motodash_general_notice"
     private fun channel(n:NoticeEntry)=when{
         n.recovery->INFO
-        n.kind==NoticeKind.PROTECT->HIGH
+        n.level==NoticeLevel.SEVERE->HIGH
         n.kind in setOf(NoticeKind.DELTA,NoticeKind.TEMP,NoticeKind.SOC_LOW)->"battery_reminders"
         n.kind.category==NoticeCategory.BATTERY||n.kind==NoticeKind.DEVICE_LINK->WARNING
         n.kind.category==NoticeCategory.DATA->DATA
@@ -410,7 +459,7 @@ internal object NoticePublisher{
     }
     fun permitted(c:Context)=c.getSystemService(NotificationManager::class.java).areNotificationsEnabled()&&(Build.VERSION.SDK_INT<33||c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED)
     fun canNotify(c:Context,n:NoticeEntry):Boolean{
-        if(!permitted(c))return false
+        if(n.level==NoticeLevel.DATA||!permitted(c))return false
         prepare(c)
         return c.getSystemService(NotificationManager::class.java).getNotificationChannel(channel(n))?.importance!=NotificationManager.IMPORTANCE_NONE
     }

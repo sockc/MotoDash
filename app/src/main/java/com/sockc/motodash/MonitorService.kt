@@ -139,7 +139,7 @@ class MonitorService:Service(){
             val baseDemand=if(mode==GpsMode.SMART&&rideGate.admitted&&b!=null&&!requested.enabled)
                 GpsDemand(true,"骑行采集中 · 按需定位") else requested
             val timedAa=aa&&NiuAutoSettings.aaLinked(this@MonitorService)&&(NiuAutoSettings.authorizedSelection(this@MonitorService)||NiuAutoSession.grant?.let{it.timedEnabled&&NiuAutoSession.valid(it,t)}==true)
-            val vehicleWanted=speedMode!=SpeedMode.GPS&&(baseDemand.enabled||mode==GpsMode.BATTERY_ONLY&&(aa||phone&&b!=null)||NiuAutoSession.hold(t)||timedAa) 
+            val vehicleWanted=speedMode!=SpeedMode.GPS&&(aa||baseDemand.enabled||mode==GpsMode.BATTERY_ONLY&&phone&&b!=null||NiuAutoSession.hold(t)||timedAa) 
             manageVehicle(t,vehicleWanted)
             val normalDemand=speedHandoff.step(baseDemand,speedMode,verifiedVehicleSpeed.value,t,vehicleWaitingSince,manual||b?.power?.let{it>=100}==true)
             val routeEnabled=prefs.getBoolean("record_gps_route",false)
@@ -156,7 +156,8 @@ class MonitorService:Service(){
             val historySpeed=speed?.takeIf{it.source!=SpeedSource.VEHICLE||t-it.at<=1500}
             if(b!=null&&k!=null)AdvancedStore.sample(this@MonitorService,k,MeasureSample(d.batteryAt,wall-(t-d.batteryAt),b,historySpeed,allow))else AdvancedStore.pause(this@MonitorService)
             val sample=if(b!=null&&k!=null)SessionSample(k,t,wall,historySpeed?.kmh,b.power.toDouble(),b.current,b.soc,b.delta,(b.temperatures+listOf(b.mos,b.balanceTemp)).maxOrNull()?:b.mos,historySpeed?.source,b.counters.chargeAh,b.counters.dischargeAh,b.voltage,b.remaining,routeFix?.takeIf{routeEnabled&&allow&&t-routeFixElapsed in 0..2999},b.counters.chargeSeconds,historySpeed?.takeIf{kotlin.math.abs(it.at-d.batteryAt)<=1500}?.let{d.batteryAt}) else null
-            if(b!=null&&k!=null)BmsArchiveStore.saveTelemetry(this@MonitorService,k,batteryLog.step(k,d.batteryAt,wall-(t-d.batteryAt),b,historySpeed,allow),deliverNotices=true)else batteryLog.reset()
+            val logPoints=if(b!=null&&k!=null)batteryLog.step(k,d.batteryAt,wall-(t-d.batteryAt),b,historySpeed,allow)
+                else {batteryLog.reset();emptyList()}
             val physicalPoint=k?.let{batteryLog.observedPoint(it,d.batteryAt)}
             val energy=if(allow&&historySpeed!=null&&k!=null&&b!=null)EnergySample(k,historySpeed.source,t,historySpeed.kmh,b.power.toDouble()) else null
             val priorTrip=tracker.liveRide
@@ -169,8 +170,10 @@ class MonitorService:Service(){
             }else null
             val modelPack=if(AssetCaptureRuntime.ENABLED)AssetModelKeys.engine(assetBms?.scope)else k
             val verified=modelPack?.let{BatteryEngineStore.load(this@MonitorService,it)}?.let{it.verifiedIn&&it.verifiedOut}==true
-            val priorCharge=if(AssetCaptureRuntime.ENABLED)charges?.captureRecord else null
+            val priorCharge=charges?.captureRecord
             charges?.step(sample?.copy(elapsed=d.batteryAt,wall=wall-(t-d.batteryAt)),allow&&tracker.liveRide!=null,verified,ChargeBills.state.value.keys)?.forEach(::saveCharge)
+            if(k!=null&&logPoints.isNotEmpty())BmsArchiveStore.saveTelemetry(this@MonitorService,k,logPoints,deliverNotices=true,
+                gapContext=CounterGapContext(batteryLog.recoveryReason,CounterGapCharge.from(priorCharge,charges?.captureRecord),batteryLog.recoveryClock))
             if(AssetCaptureRuntime.ENABLED){
                 if(priorCharge!=null&&priorCharge.id!=charges?.captureRecord?.id)AssetCaptureRuntime.finish(priorCharge.id)
                 charges?.captureRecord?.let{AssetCaptureRuntime.pin(it)}
@@ -347,7 +350,7 @@ class MonitorService:Service(){
         data.update{it.copy(session=null,tripLive=null,recording=false,reminders=emptySet(),rideEndReason=if(wasRide)reason else it.rideEndReason)}
     }
     private fun closeLink(allowRideResume:Boolean=false){
-        pauseCharge();AdvancedStore.pause(this);batteryLog.reset();BatteryEngineStore.pause(this)
+        pauseCharge();AdvancedStore.pause(this);batteryLog.reset(if(gatt!=null)BatteryLogRecoveryReason.TRANSPORT_CLOSED else BatteryLogRecoveryReason.SAMPLE_UNAVAILABLE);BatteryEngineStore.pause(this)
         flushSnapshot();generation++;pendingAt=0L;waitingMtu=false;profile=null;route=null;notifyCharacteristic=null;infoPending=false;linkRx=0;linkWrites=0
         val resume=allowRideResume&&rideGate.admitted&&tracker.liveRide!=null&&(if(AssetCaptureRuntime.ENABLED)tracker.liveRide?.pack==packKey else address?.let{SessionStore.pack(it)}==packKey)
         if(resume){

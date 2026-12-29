@@ -941,10 +941,10 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         LaunchedEffect(Unit){withContext(Dispatchers.IO){NoticeCenter.reconcileHistorical(context)}}
         NoticeInbox(noticeState,pack.takeIf{b!=null},{noticeOpen=false;noticeDetail=null},{openNotice(it)},
             {NoticeCenter.allRead(context)},{noticeOpen=false;noticeDetail=null;batteryTab=4;logTab=1;tab=1},
-            {noticeOpen=false;noticeDetail=null;settingsFromNotice=true;settingsPage="通知与提醒";tab=4},assetCatalog,assetHistory)
+            {noticeOpen=false;noticeDetail=null;settingsFromNotice=true;settingsPage="通知与提醒";tab=4},assetCatalog,assetHistory,{ids->NoticeCenter.readRows(context,ids)})
         noticeDetail?.let{n->
             val focus=n.focus
-            if(focus!=null)EventInspectorDialog(n.pack,focus){noticeDetail=null}
+            if(focus!=null)EventInspectorDialog(n.pack,focus,n.sessionId){noticeDetail=null}
             else if(n.sessionId!=null)NoticeSessionDialog(n,combined,bills,links){noticeDetail=null}
             else AlertDialog(onDismissRequest={noticeDetail=null},title={Text(n.title)},text={Text(n.detail+"\n"+homeTime(n.at))},
                 confirmButton={TextButton(onClick={noticeDetail=null}){Text("关闭")}},
@@ -1510,7 +1510,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     }
 }
 private fun eventMatches(pack:String,at:Long,event:String,query:String)=query.isBlank()||event.contains(query,true)||formatBatteryTime(at,"yyyy-MM-dd HH:mm:ss").contains(query)||SharedEvidence.eventId(pack,at,event).contains(query,true)||pack.contains(query,true)
-@Composable internal fun EventInspectorDialog(pack:String,focus:EventFocus,close:()->Unit){
+@Composable internal fun EventInspectorDialog(pack:String,focus:EventFocus,linkedSessionId:String?=null,close:()->Unit){
     val context=LocalContext.current
     var minutes by remember(focus){mutableIntStateOf(5)}
     var cursor by remember(focus){mutableLongStateOf(focus.at)}
@@ -1530,8 +1530,9 @@ private fun eventMatches(pack:String,at:Long,event:String,query:String)=query.is
             BmsArchiveStore.anomalies(context,pack,area).firstOrNull{a->a.jumps.any{SharedEvidence.eventId(pack,it.after.at,it.after.event)==focus.id}}
         }.getOrNull()}
     }
-    if(sessionOpen)associatedCorrection?.context?.session?.let{r->
-        NoticeSessionDialog(NoticeEntry.of(pack,focus.at,NoticeKind.JUMP,focus.label,"关联实际会话 · 仅供上下文核对",sessionId=r.id),SessionStore.state.value.rows,bills,links){sessionOpen=false}
+    val sessionId=linkedSessionId?:associatedCorrection?.context?.session?.id
+    if(sessionOpen)sessionId?.let{id->
+        NoticeSessionDialog(NoticeEntry.of(pack,focus.at,NoticeKind.JUMP,focus.label,"关联实际会话 · 仅供上下文核对",sessionId=id),SessionStore.state.value.rows,bills,links){sessionOpen=false}
     }
     LaunchedEffect(pack,window,first,second){
         val loaded=withContext(Dispatchers.IO){runCatching{BmsArchiveStore.traces(context,pack,window,metrics) to BmsArchiveStore.eventEvidence(context,pack,focus,window)}}
@@ -1553,7 +1554,10 @@ private fun eventMatches(pack:String,at:Long,event:String,query:String)=query.is
                                 if(correction.context?.session!=null)TextButton(onClick={sessionOpen=true}){Text("查看关联会话")}
                             }
                         }
-                    }else Text(focus.label,color=amber,fontWeight=FontWeight.Bold)
+                    }else{
+                        Text(focus.label,color=amber,fontWeight=FontWeight.Bold)
+                        if(sessionId!=null)TextButton(onClick={sessionOpen=true}){Text("查看关联会话")}
+                    }
                     Text("当前事件 "+formatBatteryTime(focus.at)+" · 电池 "+pack.takeLast(8),fontSize=12.sp)
                     Text("事件 ID "+focus.id,fontSize=10.sp,color=muted)
                     Tabs(listOf("±1分钟","±5分钟","±15分钟","±30分钟"),listOf(1,5,15,30).indexOf(minutes)){minutes=listOf(1,5,15,30)[it];cursor=focus.at}
@@ -1580,6 +1584,9 @@ private fun eventMatches(pack:String,at:Long,event:String,query:String)=query.is
                             Text("SOC ${a.soc}% → ${z.soc}% · 剩余变化 "+fmt(z.remaining-a.remaining,3)+" Ah",fontSize=12.sp)
                             Text("累计计数差 充/放 "+fmt(evidence.counterIn,3)+" / "+fmt(evidence.counterOut,3)+" Ah · 积分 "+fmt(z.integratedAh,3)+" Ah",fontSize=12.sp)
                             Text("剩余变化与积分差 "+fmt(z.integratedAh?.let{z.remaining-a.remaining-it},3)+" Ah",fontSize=12.sp)
+                        }else if(evidence.counterGap!=null&&focus.label.contains("计数")){
+                            val g=evidence.counterGap!!
+                            Text("跨间隔计数参考 充/放 "+fmt(g.input,3)+" / "+fmt(g.output,3)+" Ah · 非连续电流积分",fontSize=12.sp,color=muted)
                         }else Text("无连续相邻证据，不能推算事件变化量。",fontSize=12.sp,color=muted)
                     }
                 }

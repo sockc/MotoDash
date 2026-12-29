@@ -21,7 +21,9 @@ internal data class EventFocus(val at:Long,val label:String,val id:String,val me
         }
     }
 }
-internal data class EventEvidence(val before:BatteryLogPoint?,val exact:BatteryLogPoint?,val after:BatteryLogPoint?,val adjacent:Boolean){
+internal data class EventEvidence(val before:BatteryLogPoint?,val exact:BatteryLogPoint?,val after:BatteryLogPoint?,val adjacent:Boolean,
+    /** Counter endpoints across an explicit reconnect; never a continuous current integral. */
+    val counterGap:CounterReconciliation.Delta?=null){
     val counterIn:Double? get()=if(adjacent)counter(before?.cumIn,exact?.cumIn) else null
     val counterOut:Double? get()=if(adjacent)counter(before?.cumOut,exact?.cumOut) else null
     private fun counter(a:Double?,b:Double?)=if(a!=null&&b!=null&&a.isFinite()&&b.isFinite()&&b>=a)b-a else null
@@ -31,13 +33,19 @@ internal class EventEvidenceBuilder(private val at:Long){
     private var exact:BatteryLogPoint?=null
     private var after:BatteryLogPoint?=null
     private var adjacent=false
+    private var gap:CounterReconciliation.Delta?=null
     fun accept(sample:CanonicalLogSample){
         val p=sample.point
         when{
             p.at<at->before=p
-            p.at==at->{exact=p;adjacent=!sample.breakBefore&&before?.let{at-it.at in 1..2500L}==true}
+            p.at==at->{
+                exact=p;adjacent=!sample.breakBefore&&before?.let{at-it.at in 1..2500L}==true
+                gap=if(!sample.counterBreak&&p.event=="连接/恢复")before?.let{a->
+                    CounterReconciliation.between(a.at,p.at,a.cumIn,a.cumOut,p.cumIn,p.cumOut)
+                }else null
+            }
             after==null->after=p
         }
     }
-    fun result()=EventEvidence(before,exact,after,adjacent)
+    fun result()=EventEvidence(before,exact,after,adjacent,gap)
 }

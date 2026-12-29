@@ -28,14 +28,20 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-@Composable internal fun NoticeInbox(state:NoticeState,livePack:String?,close:()->Unit,open:(NoticeEntry)->Unit,markAll:()->Unit,history:()->Unit,settings:()->Unit,assetCatalog:AssetCatalog?=null,assetHistory:AssetHistorySnapshot?=null){
+@Composable internal fun NoticeInbox(state:NoticeState,livePack:String?,close:()->Unit,open:(NoticeEntry)->Unit,markAll:()->Unit,history:()->Unit,settings:()->Unit,assetCatalog:AssetCatalog?=null,assetHistory:AssetHistorySnapshot?=null,markRows:((Set<String>)->Unit)?=null){
     var category by rememberSaveable{mutableStateOf<String?>(null)}
+    var level by rememberSaveable{mutableStateOf<String?>(null)}
     var unreadOnly by rememberSaveable{mutableStateOf(false)}
     var assetFilter by remember{mutableStateOf(AssetHistoryFilter())}
-    val raw=remember(state.rows,category,unreadOnly){state.visibleRows.filter{(!unreadOnly||!it.read)&&(category==null||it.kind.category.name==category)}}
+    val raw=remember(state.rows,category,level,unreadOnly){state.visibleRows.filter{
+        (!unreadOnly||it.unread)&&(category==null||it.kind.category.name==category)&&
+        (if(level!=null)it.level.name==level else it.level!=NoticeLevel.DATA||category==NoticeCategory.DATA.name)
+    }}
     val attributed=remember(assetHistory,assetFilter,raw){assetHistory?.let{AssetHistoryReader.notices(it,raw,assetFilter)}}
     val rows=attributed?.map{it.value}?:raw
     val owners=attributed?.associate{it.value.id to it.owner}.orEmpty()
+    val filtered=category!=null||level!=null||!assetFilter.all
+    val selectedUnread=rows.filter{it.unread}.map{it.id}.toSet()
     BackHandler(onBack=close)
     Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background){
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal=10.dp,vertical=6.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
@@ -45,17 +51,27 @@ import androidx.compose.ui.unit.sp
                 TextButton(onClick=settings){Text("设置")}
             }
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                Text("严重未恢复 ${state.severe} · 待处理警告 ${state.warnings}",fontSize=11.sp,modifier=Modifier.weight(1f),color=MaterialTheme.colorScheme.onSurfaceVariant)
                 FilterChip(unreadOnly,{unreadOnly=!unreadOnly},label={Text("未读 ${state.unread}")})
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick=markAll,enabled=state.unread>0){Text("全部已读")}
+                TextButton(onClick=markAll,enabled=state.unread>0,contentPadding=PaddingValues(horizontal=4.dp)){Text("全部已读",fontSize=12.sp)}
             }
             if(assetCatalog!=null&&assetHistory!=null)AssetHistoryFilters(assetCatalog){assetFilter=it}
+            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                FilterChip(level==null,{level=null},label={Text("全部通知")})
+                NoticeLevel.entries.forEach{k->FilterChip(level==k.name,{
+                    level=k.name;if(k==NoticeLevel.DATA){unreadOnly=false;category=null}
+                },modifier=Modifier.testTag("notice-level-"+k.name),label={Text(k.label)})}
+            }
             Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp)){
-                FilterChip(category==null,{category=null},label={Text("全部")})
+                FilterChip(category==null,{category=null},label={Text("全部类别")})
                 NoticeCategory.entries.forEach{k->FilterChip(category==k.name,{category=k.name},label={Text(k.label)})}
             }
-            Text("仅保存本机提醒记录；历史原始日志独立保留。已读不等于异常恢复。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-            OutlinedButton(onClick=history,modifier=Modifier.fillMaxWidth()){Text("查看原始报警历史")}
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                TextButton(onClick=history,contentPadding=PaddingValues(horizontal=2.dp)){Text("原始报警历史",fontSize=12.sp)}
+                Spacer(Modifier.weight(1f))
+                if(filtered&&markRows!=null)TextButton(onClick={markRows(selectedUnread)},enabled=selectedUnread.isNotEmpty()){Text("分类已读",fontSize=12.sp)}
+            }
+            Text("已读不等于恢复；数据记录不计未读。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             state.error?.let{Text(it,color=MaterialTheme.colorScheme.error,fontSize=12.sp)}
             if(!state.loaded)Text("正在读取…",fontSize=12.sp)
             else if(rows.isEmpty())Text(if(unreadOnly)"暂无未读通知" else "暂无此类通知",fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -63,29 +79,29 @@ import androidx.compose.ui.unit.sp
                 items(rows,key={it.id}){n->
                     val tone=when{
                         n.recovery||n.resolvedAt!=null->MetricTone.MUTED
-                        n.kind==NoticeKind.PROTECT->MetricTone.RED
-                        n.kind.category==NoticeCategory.BATTERY||n.kind==NoticeKind.DEVICE_LINK->MetricTone.ORANGE
-                        n.kind.category==NoticeCategory.DATA->MetricTone.BLUE
+                        n.level==NoticeLevel.SEVERE->MetricTone.RED
+                        n.level==NoticeLevel.WARNING->MetricTone.ORANGE
+                        n.level==NoticeLevel.DATA->MetricTone.BLUE
                         else->MetricTone.NORMAL
                     }
                     Card(Modifier.fillMaxWidth().testTag("notice-"+n.id).clickable{open(n)}){
                         Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
                             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                                if(!n.read)Box(Modifier.size(7.dp).background(MaterialTheme.colorScheme.primary,CircleShape))
+                                if(n.unread)Box(Modifier.size(7.dp).background(MaterialTheme.colorScheme.primary,CircleShape))
                                 Text(n.title,Modifier.weight(1f),fontSize=14.sp,fontWeight=FontWeight.SemiBold,color=metricToneColor(tone))
-                                Text(n.kind.category.label,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(n.level.label,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Text(n.detail,fontSize=12.sp)
                             val owner=owners[n.id]
-                            val label=if(assetCatalog!=null&&owner!=null){if(owner.confirmed)listOfNotNull(owner.vehicle?.let{assetCatalog.name(AssetRef(AssetKind.VEHICLE,it))},owner.battery?.let{assetCatalog.name(AssetRef(AssetKind.BATTERY,it))}).joinToString(" · ").ifBlank{"已归属"}else "历史归属待确认"}else "电池 "+n.pack.takeLast(8)
-                            Text(homeTime(n.at)+" · "+label+(if(n.count>1)" · ${n.count} 次观察" else ""),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            val label=if(assetCatalog!=null&&owner!=null){if(owner.confirmed)listOfNotNull(owner.vehicle?.let{assetCatalog.name(AssetRef(AssetKind.VEHICLE,it))},owner.battery?.let{assetCatalog.name(AssetRef(AssetKind.BATTERY,it))}).joinToString(" · ").ifBlank{"已归属"}else "历史归属待确认"}else if(n.pack==livePack)"当前监控电池" else "历史电池 "+n.pack.takeLast(8)
+                            Text(homeTime(n.at)+" · "+n.kind.category.label+" · "+label+(if(n.count>1)" · ${n.count} 次观察" else ""),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                             when{
                                 n.resolvedAt!=null->Text("已观察恢复 · "+homeTime(n.resolvedAt),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                                 n.open->Text(if(livePack==n.pack)"最近观测尚未恢复" else "最近观测异常 · 当前状态未知",fontSize=11.sp,color=metricToneColor(tone))
                                 n.recovery->Text("恢复观察",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             n.systemStatus?.let{Text("系统通知：$it",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)}
-                            if(n.count>1)Text("最近一次 "+homeTime(n.lastAt)+" · 点开首条事件，其他原始事件在报警历史",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            if(n.count>1)Text("最近 "+homeTime(n.lastAt)+" · 原始事件仍保留",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -118,7 +134,7 @@ import androidx.compose.ui.unit.sp
     OutlinedButton(onClick={
         runCatching{c.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE,c.packageName))}
     },modifier=Modifier.fillMaxWidth()){Text("Android 通知频道设置")}
-    Text("系统横幅、声音由 Android 及频道设置控制。关闭弹窗仍记录通知；不会修改保护板阈值或保护功能。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    Text("系统横幅与声音由 Android 控制。数据记录不弹窗、不计未读；自定义容量修正超阈值仍按设置提醒。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
     NoticeCategory.entries.forEach{category->
         Card(Modifier.fillMaxWidth()){
             Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){

@@ -29,6 +29,12 @@ final class TimedInitPolicy {
     static boolean manualReviewAllowed(int checks,boolean aa,boolean wanted){return wanted&&(checks<6||aa);}
     static long runDeadline(long bornMs,int seconds){return bornMs+seconds(seconds)*1000L;}
     boolean exhausted(long now){return episode>=0&&(now-episode>=WINDOW_MS||attempts>=MAX_ATTEMPTS);}
+    /** Continue a live AA session after a quiet budget window, even when no initial frame ever arrived. */
+    boolean canRenewAa(long now,boolean moving){return (moving||!verified)&&exhausted(now)&&lastAttempt>=0&&now-lastAttempt>=WINDOW_MS;}
+    static long reviewDelay(int checks,boolean userActive){
+        if(userActive)return checks<=6?5000L:Math.min(60000L,5000L*(1L<<Math.min(4,checks-6)));
+        return checks<=3?1000L:Math.min(60000L,15000L*(1L<<Math.min(2,checks-4)));
+    }
     boolean canRenew(long now,boolean moving){return moving&&exhausted(now)&&lastAttempt>=0&&now-lastAttempt>=WINDOW_MS;}
     static boolean admit(boolean linked,boolean aa,boolean lockedDark,boolean moving){
         return (aa||!linked||lockedDark)&&(!moving||lockedDark);

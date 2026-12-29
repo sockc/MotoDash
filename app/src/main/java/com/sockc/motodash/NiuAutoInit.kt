@@ -28,8 +28,10 @@ internal object NiuAutoSession {
         val reason:String="—",val postState:String="NOT_VERIFIED",val attempts:Int=0,
         val restore:String="NOT_ATTEMPTED",val proof:String="NOT_ATTEMPTED",val proofChecks:Int=0,
         val stopDetail:String="NOT_ATTEMPTED",val launchMs:Long=-1,val restoreMs:Long=-1,val runMs:Long=-1,
-        val verifiedMs:Long=-1,val targetSeconds:Int=0,val timerOrigin:String="NOT_CONFIRMED",val linkPhase:String="DETACHED") {
-        fun report()="Smart BLE V${BuildConfig.VERSION_NAME} · link=$linkPhase · mode=$mode authorized=$authorized longEnabled=$longEnabled manualPause=$manualPause attempts=$attempts launches=$launches stopReason=$reason stopVerified=$verified postStopState=$postState validSinceVerifiedStop=$postSpeed qualifiedOtherSinceStop=$postOther restore=$restore proof=$proof proofChecks=$proofChecks stop=$stopDetail timer=$timerOrigin targetSeconds=$targetSeconds launchMs=$launchMs restoreMs=$restoreMs runMs=$runMs verifiedMs=$verifiedMs · $status"
+        val verifiedMs:Long=-1,val targetSeconds:Int=0,val timerOrigin:String="NOT_CONFIRMED",val linkPhase:String="DETACHED",
+        val launchRequests:Int=0,val launchFailures:Int=0,val launchUncertain:Int=0,val nextReviewMs:Long=-1,
+        val preflightReason:String="—",val proofDetail:String="—",val firstNotificationMs:Long=-1,val firstSpeedMs:Long=-1) {
+        fun report()="Smart BLE V${BuildConfig.VERSION_NAME} · link=$linkPhase · mode=$mode authorized=$authorized longEnabled=$longEnabled manualPause=$manualPause attempts=$attempts launches=$launches launchRequests=$launchRequests launchFailures=$launchFailures launchUncertain=$launchUncertain nextReviewMs=$nextReviewMs preflight=$preflightReason firstNotificationMs=$firstNotificationMs firstSpeedMs=$firstSpeedMs stopReason=$reason stopVerified=$verified postStopState=$postState validSinceVerifiedStop=$postSpeed qualifiedOtherSinceStop=$postOther restore=$restore proof=$proof proofChecks=$proofChecks stop=$stopDetail timer=$timerOrigin targetSeconds=$targetSeconds launchMs=$launchMs restoreMs=$restoreMs runMs=$runMs verifiedMs=$verifiedMs · processProof=$proofDetail · $status"
     }
     val ui=MutableStateFlow(Ui())
     fun valid(g:Grant?,now:Long=SystemClock.elapsedRealtime())=
@@ -95,6 +97,9 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
     @Volatile private var epoch=0L
     private var subscribedAt=0L
     private var frameStats=ProbeStats()
+    private var lastFrameAt=-1L
+    private var lastSpeedAt=-1L
+    private var lastQualifiedAt=-1L
     private val timed by lazy { NiuTimedInit(c,Handler(Looper.getMainLooper()),event) {
         eligible(NiuAutoSession.grant,link,epoch)
     } }
@@ -119,7 +124,7 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
                 if(!NiuAutoSettings.enable(c,target)){log("无法保存长期授权 · 未启用");return@post}
                 NiuAutoSession.install(c,target,false,true)
                 if(link!=null&&address==target){
-                    NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(linkPhase=if(frameStats.qualifiedOther>0||frameStats.valid>0)"VALID_DATA" else if(frameStats.rx>0)"RAW_FRAME_ONLY" else "SUBSCRIBED_NO_FRAME")
+                    updateLinkPhase()
                     timed.attach()
                     MonitorService.verifiedVehicleSpeed.value?.takeIf{it.fresh(now())}?.let{timed.frame(it.at,true,false)}
                 }
@@ -137,9 +142,9 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
     }
     fun subscribed(l:BluetoothGatt,addr:String,isBonded:Boolean){
         detached()
-        link=l;address=addr;bonded=isBonded;subscribedAt=now();frameStats=ProbeStats()
+        link=l;address=addr;bonded=isBonded;subscribedAt=now();frameStats=ProbeStats();lastFrameAt=-1;lastSpeedAt=-1;lastQualifiedAt=-1
         NiuAutoSession.prepare(c,addr,isBonded)
-        NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(verified=false,postSpeed=0,postOther=0,reason="—",postState="NOT_VERIFIED",linkPhase="SUBSCRIBED_NO_FRAME")
+        NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(verified=false,postSpeed=0,postOther=0,reason="—",postState="NOT_VERIFIED",linkPhase="SUBSCRIBED_NO_FRAME",firstNotificationMs=-1,firstSpeedMs=-1)
         if(eligible(NiuAutoSession.grant,l,epoch))timed.attach()
     }
     // A lock/unlock broadcast changes launch admission, never revokes in-flight ownership.
@@ -148,10 +153,37 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
         if(link!==l)return
         val oldOther=frameStats.qualifiedOther;frameStats.receive(value,at-subscribedAt)
         val qualified=speed||frameStats.qualifiedOther>oldOther
+        lastFrameAt=maxOf(lastFrameAt,at)
+        if(speed)lastSpeedAt=maxOf(lastSpeedAt,at)
+        if(qualified)lastQualifiedAt=maxOf(lastQualifiedAt,at)
         val u=NiuAutoSession.ui.value
-        val phase=if(qualified||u.linkPhase=="VALID_DATA")"VALID_DATA" else "RAW_FRAME_ONLY"
-        if(u.linkPhase!=phase)NiuAutoSession.ui.value=u.copy(linkPhase=phase)
+        val firstFrame=if(u.firstNotificationMs<0)(at-subscribedAt).coerceAtLeast(0) else u.firstNotificationMs
+        val firstSpeed=if(speed&&u.firstSpeedMs<0)(at-subscribedAt).coerceAtLeast(0) else u.firstSpeedMs
+        if(firstFrame!=u.firstNotificationMs)event("Smart BLE · 第一帧通知 ${firstFrame}ms（订阅后）")
+        if(firstSpeed!=u.firstSpeedMs)event("Smart BLE · 第一帧有效车速 ${firstSpeed}ms（订阅后）")
+        if(firstFrame!=u.firstNotificationMs||firstSpeed!=u.firstSpeedMs)
+            NiuAutoSession.ui.value=u.copy(firstNotificationMs=firstFrame,firstSpeedMs=firstSpeed)
+        updateLinkPhase(at)
         timed.frame(at,speed,frameStats.qualifiedOther>oldOther)
+    }
+    /** Speed validity and transport validity are independent. Zero is a speed
+     * sample; loss of any notification is a distinct subscribed state. */
+    fun updateLinkPhase(at:Long=now()){
+        if(link==null)return
+        val phase=when{
+            lastSpeedAt>=0&&at-lastSpeedAt<TimedInitPolicy.LOSS_MS->"VALID_SPEED"
+            lastSpeedAt>=0&&lastQualifiedAt>=0&&at-lastQualifiedAt<TimedInitPolicy.LOSS_MS->"SPEED_STALE_OTHER"
+            lastSpeedAt>=0->"SPEED_STALE"
+            lastQualifiedAt>=0&&at-lastQualifiedAt<TimedInitPolicy.LOSS_MS->"QUALIFIED_OTHER"
+            lastFrameAt<0->"SUBSCRIBED_NO_FRAME"
+            at-lastFrameAt>=TimedInitPolicy.LOSS_MS->"NOTIFICATION_STALE"
+            else->"RAW_FRAME_ONLY"
+        }
+        val u=NiuAutoSession.ui.value
+        if(u.linkPhase!=phase){
+            NiuAutoSession.ui.value=u.copy(linkPhase=phase)
+            event("Smart BLE · link="+phase)
+        }
     }
     fun detached(){
         timed.detach();epoch++;link=null;address=null;bonded=false

@@ -14,6 +14,11 @@ final class RootOps {
         Result(String p,int c,String o,String e){path=p;code=c;output=o;error=e;}
         boolean ok(){return code==0;}
         boolean launched(){return ok()&&Pattern.compile("(?m)^Status: ok\\s*$").matcher(output).find()&&!output.contains("Error:")&&!output.contains("Exception");}
+        boolean launchRequested(){return Pattern.compile("(?m)^md_launch_request=1$").matcher(output).find();}
+        boolean preLaunchRejected(){
+            Matcher m=Pattern.compile("(?m)^md_guard_rejected=([0-9]+)$").matcher(output);
+            return !launchRequested()&&m.find()&&m.group(1).equals(Integer.toString(code))&&!m.find();
+        }
         boolean coldLaunched(){return launched()&&Pattern.compile("(?m)^LaunchState: COLD\\s*$").matcher(output).find();}
         boolean root(){return ok()&&output.trim().equals("0");}
         String launchDiagnostic(){
@@ -129,7 +134,16 @@ final class RootOps {
             "else exit 1}') || exit 61; ";
     }
     Task foreground(){return parseTask(run(foregroundScript()+"printf 'front=%s\\n' \"$front\"",5));}
-    Task foregroundTimed(){return parseTask(run(foregroundScript()+"printf 'front=%s\\n' \"$front\"",2));}
+    static final class TaskCheck {
+        final Task task;final String reason;
+        TaskCheck(Task t,String r){task=t;reason=r;}
+    }
+    TaskCheck foregroundTimedCheck(){
+        Result r=run(foregroundScript()+"printf 'front=%s\\n' \"$front\"",2);
+        Task task=parseTask(r);
+        return new TaskCheck(task,task!=null?"EXACT_PHYSICAL_TASK":r.code==61?"NO_UNIQUE_PHYSICAL_TASK":"ROOT_OR_PARSE_"+r.code);
+    }
+    Task foregroundTimed(){return foregroundTimedCheck().task;}
     Task lockedFocusTimed(){return parseTask(run(foregroundScript(true)+"printf 'front=%s\\n' \"$front\"",2));}
     static String timedLauncherCommand(String component,String category,Task previous){return timedLauncherCommand(component,category,previous,false);}
     static String timedLauncherCommand(String component,String category,Task previous,boolean lockedFocus){
@@ -142,7 +156,63 @@ final class RootOps {
     Result startTimed(String component,String category,Task previous,boolean lockedFocus,int uid){
         String cmd=timedLauncherCommand(component,category,previous,lockedFocus);
         String guard=verifiedStoppedCommand(uid);
-        return cmd==null||guard==null?new Result("none",-7,"","启动条件不可用"):run(guard+"; "+cmd,20);
+        return cmd==null||guard==null?new Result("none",-7,"","启动条件不可用"):run(timedLaunchWithClock(cmd,guard),20);
+    }
+    /** Read only known zygote USAP candidates before cold launch. A subsequently
+     * specialized PID must match BOTH this birth identity and the app's verified UID/argv. */
+    static String prewarmSnapshotCommand(){
+        return "pool=$(ps -A -o PID,NAME 2>/dev/null | awk '$2 ~ /^usap(32|64)$/ {print $1}'); "+
+            "set -- $pool; [ $# -le 32 ] || set --; "+
+            "for p in \"$@\"; do case \"$p\" in ''|*[!0-9]*) continue;; esac; "+
+            "name=$(cat /proc/$p/cmdline 2>/dev/null | tr '\\000' '\\n' | head -n 1); "+
+            "case \"$name\" in usap32|usap64) ;; *) continue;; esac; "+
+            "u=$(cat /proc/$p/status 2>/dev/null | awk '$1==\"Uid:\" {print $2 \":\" $3; exit}'); "+
+            "[ \"$u\" = 0:0 ] || continue; "+
+            "st=$(cat /proc/$p/stat 2>/dev/null) || continue; case \"$st\" in \"$p (\"*) ;; *) continue;; esac; "+
+            "rest=${st##*) }; set -- $rest; [ $# -ge 20 ] || continue; pp=$2; "+
+            "case \"$pp\" in ''|*[!0-9]*) continue;; esac; "+
+            "parent=$(cat /proc/$pp/cmdline 2>/dev/null | tr '\\000' '\\n' | head -n 1); "+
+            "case \"$parent\" in zygote|zygote32|zygote64) ;; *) continue;; esac; "+
+            "pu=$(cat /proc/$pp/status 2>/dev/null | awk '$1==\"Uid:\" {print $2 \":\" $3; exit}'); "+
+            "[ \"$pu\" = 0:0 ] || continue; shift 19; ticks=$1; "+
+            "case \"$ticks\" in ''|*[!0-9]*) continue;; esac; printf 'md_prewarm=%s:%s\\n' \"$p\" \"$ticks\"; done; ";
+    }
+    static String bootClockCommand(String label){
+        if(!label.matches("[a-z_]+"))throw new IllegalArgumentException();
+        return "boot=$(cat /proc/uptime 2>/dev/null | awk 'NR==1 {print $1}'); "+
+            "case \"$boot\" in ''|*[!0-9.]*) exit 82;; esac; printf '"+label+"=%s\\n' \"$boot\"; ";
+    }
+    static String timedLaunchWithClock(String cmd,String guard){
+        int at=cmd.indexOf("am start ");
+        if(at<0)throw new IllegalArgumentException();
+        // Explicit marker proves that no launch command was entered. A root
+        // timeout/ambiguous response cannot refund the persisted launch budget.
+        return shellBirthCommand()+prewarmSnapshotCommand()+"( "+guard+"; "+cmd.substring(0,at)+"true ); gate=$?; "+
+            "if [ $gate -ne 0 ]; then printf 'md_guard_rejected=%s\\n' \"$gate\"; exit $gate; fi; "+
+            "( "+bootClockCommand("md_boot_start")+"true ); gate=$?; if [ $gate -ne 0 ]; then printf 'md_guard_rejected=%s\\n' \"$gate\"; exit $gate; fi; echo md_launch_request=1; "+cmd.substring(at)+"; launch_rc=$?; "+
+            "( "+bootClockCommand("md_boot_end")+"true ) || true; exit $launch_rc";
+    }
+    static String shellBirthCommand(){
+        // $ is the just-created su command shell; validate its own stat start
+        // time as an independently observable clock-domain calibration.
+        return "st=$(cat /proc/$$/stat 2>/dev/null); case \"$st\" in \"$$ (\"*) rest=${st##*) }; set -- $rest; if [ $# -ge 20 ]; then shift 19; case \"$1\" in ''|*[!0-9]*) ;; *) printf 'md_shell_ticks=%s\\n' \"$1\";; esac; fi;; esac; ";
+    }
+    static long shellTicks(String output){
+        Matcher m=Pattern.compile("(?m)^md_shell_ticks=([0-9]{1,19})$").matcher(output);
+        if(!m.find())return -1;
+        try{long t=Long.parseLong(m.group(1));return m.find()?-1:t;}catch(NumberFormatException e){return -1;}
+    }
+    static long bootClockMs(String output,String label){
+        Matcher m=Pattern.compile("(?m)^"+label+"=([0-9]{1,12})\\.([0-9]{2,3})$").matcher(output);
+        if(!m.find())return -1;
+        long value=Long.parseLong(m.group(1))*1000L+Long.parseLong(m.group(2))*(m.group(2).length()==2?10:1);
+        return m.find()?-1:value;
+    }
+    static java.util.Set<String> prewarmTokens(String output){
+        java.util.Set<String> tokens=new java.util.HashSet<>();
+        Matcher m=Pattern.compile("(?m)^md_prewarm=([0-9]{1,10}:[0-9]{1,20})$").matcher(output);
+        while(m.find()){String id=m.group(1);if(!validCohort(id)||!tokens.add(id)||tokens.size()>32)return java.util.Collections.emptySet();}
+        return tokens;
     }
     static String restoreCommand(Task before,Task owned,String identity){
         if(!validIdentity(identity))return null;
@@ -202,7 +272,9 @@ final class RootOps {
     static final class IdentityCheck {
         final String token,reason;
         final boolean retryable;
-        IdentityCheck(String t,String r,boolean retry){token=t;reason=r;retryable=retry;}
+        final long bootMs;
+        IdentityCheck(String t,String r,boolean retry){this(t,r,retry,-1);}
+        IdentityCheck(String t,String r,boolean retry,long boot){token=t;reason=r;retryable=retry;bootMs=boot;}
     }
     static IdentityCheck parseTimedIdentity(Result r){
         String t=parseIdentity(r);
@@ -279,7 +351,7 @@ final class RootOps {
             if(m.find()&&counts.find()){
                 String group=m.group(1);
                 if(validCohort(group)&&counts.group(1).equals(Integer.toString(group.split(",").length))&&counts.group(2).length()<=2&&counts.group(3).length()<=2&&counts.group(4).length()<=2&&Integer.parseInt(counts.group(1))+Integer.parseInt(counts.group(2))+Integer.parseInt(counts.group(3))==Integer.parseInt(counts.group(4))&&!m.find())
-                    return new IdentityCheck(group,"COHORT main="+counts.group(1)+" children="+counts.group(2)+" excluded="+counts.group(3)+" candidates="+counts.group(4),false);
+                    return new IdentityCheck(group,"COHORT main="+counts.group(1)+" children="+counts.group(2)+" excluded="+counts.group(3)+" candidates="+counts.group(4),false,bootClockMs(r.output,"md_boot_capture"));
             }
             return new IdentityCheck(null,"COHORT_PARSE",true);
         }
@@ -292,7 +364,76 @@ final class RootOps {
     IdentityCheck captureTimedCohort(int uid){
         String cmd=timedCohortCommand(uid);
         if(cmd==null)return new IdentityCheck(null,"INVALID_UID",false);
-        return parseTimedCohort(run(cmd+"printf 'cohort=%s\\nmains=%s children=%s excluded=%s candidates=%s\\n' \"$cohort\" \"$mains\" \"$children\" \"$excluded\" \"$candidates\"",2));
+        return parseTimedCohort(run(cmd+bootClockCommand("md_boot_capture")+"printf 'cohort=%s\\nmains=%s children=%s excluded=%s candidates=%s\\n' \"$cohort\" \"$mains\" \"$children\" \"$excluded\" \"$candidates\"",2));
+    }
+    // Sentinel MIN_VALUE means a different or ambiguous starttime clock.
+    static long kernelStatOffset(long shellTicks,long hz,long bootStart,long elapsedStart,long elapsedEnd,long uptimeStart,long uptimeEnd){
+        if(shellTicks<=0||hz<=0||hz>100000||shellTicks>Long.MAX_VALUE/1000||bootStart<0||
+            elapsedStart<0||elapsedEnd<elapsedStart||uptimeStart<0||uptimeEnd<uptimeStart)return Long.MIN_VALUE;
+        long birth=shellTicks*1000/hz;
+        long rounding=(2000+hz-1)/hz+10; // tick plus /proc/uptime granularity
+        boolean bootPlausible=birth>=bootStart-(elapsedEnd-elapsedStart)-rounding&&birth<=bootStart+rounding;
+        long offset=elapsedStart-uptimeStart;
+        if(bootPlausible&&(offset<=rounding||birth<uptimeStart-rounding||birth>uptimeEnd+rounding))return 0;
+        // Only the independently measured suspend offset is eligible, and it
+        // must remain stable across the wake-locked launch. No guessed offset.
+        if(bootPlausible||offset<0||Math.abs((elapsedEnd-uptimeEnd)-offset)>20||
+            birth<uptimeStart-rounding||birth>uptimeEnd+rounding||
+            bootStart<elapsedStart-rounding||bootStart>elapsedEnd+rounding||
+            birth+offset>bootStart+rounding)return Long.MIN_VALUE;
+        return offset;
+    }
+    static final class BirthProof {
+        final long elapsedMs;
+        final String reason;
+        final boolean prewarmed;
+        BirthProof(long t,String r,boolean p){elapsedMs=t;reason=r;prewarmed=p;}
+    }
+    /** /proc stat field 22 and /proc/uptime are kernel boot-based. Compare in
+     * that clock domain first, then map to elapsedRealtime using the bracketing
+     * local measurements. No fixed offset or enlarged birth window.
+     * USAP birth is NOT app specialization; use launch completion as a conservative
+     * timer bound only for an exact pre-launch zygote snapshot match. */
+    static BirthProof proveKernelBirth(String cohort,long bootStart,long bootEnd,long bootCapture,long hz,
+            long elapsedStart,long elapsedLaunchEnd,long elapsedCaptureStart,long elapsedCaptureEnd,
+            java.util.Set<String> prewarmed,long statOffset){
+        if(statOffset==Long.MIN_VALUE||!validCohort(cohort)||hz<=0||hz>100000||bootStart<0||bootEnd<bootStart||bootCapture<bootEnd||
+            elapsedStart<0||elapsedLaunchEnd<elapsedStart||elapsedCaptureStart<elapsedLaunchEnd||elapsedCaptureEnd<elapsedCaptureStart)
+            return new BirthProof(-1,"KERNEL_CLOCK_UNAVAILABLE",false);
+        long kernelLaunch=bootEnd-bootStart;
+        long kernelSinceLaunch=bootCapture-bootEnd;
+        // /proc/uptime's centisecond granularity is part of the clock
+        // measurement, not a relaxation of the original process birth window.
+        if(kernelLaunch>elapsedLaunchEnd-elapsedStart+20||
+            kernelSinceLaunch+20<elapsedCaptureStart-elapsedLaunchEnd||
+            kernelSinceLaunch>elapsedCaptureEnd-elapsedStart+20)
+            return new BirthProof(-1,"CLOCK_DOMAIN_CONFLICT",false);
+        long limit=Math.min(bootCapture,bootEnd+2500L), latest=-1;
+        int pre=0,fresh=0,ordinal=0;
+        StringBuilder detail=new StringBuilder();
+        for(String member:cohort.split(",")){
+            ordinal++;
+            long ticks;
+            try{ticks=Long.parseLong(member.substring(member.indexOf(':')+1));}catch(NumberFormatException e){return new BirthProof(-1,"TICK_CONVERSION_INVALID",false);}
+            if(ticks>Long.MAX_VALUE/1000||statOffset<0||ticks*1000/hz>Long.MAX_VALUE-statOffset)return new BirthProof(-1,"TICK_CONVERSION_INVALID",false);
+            long rawBirth=ticks*1000/hz+statOffset;
+            long granularity=(2000+hz-1)/hz;
+            if(rawBirth>=bootStart-granularity&&rawBirth<=limit+granularity){
+                long birth=Math.max(bootStart,Math.min(limit,rawBirth));
+                latest=Math.max(latest,Math.max(elapsedStart,elapsedCaptureEnd-(bootCapture-birth)));
+                fresh++;
+                detail.append(" #").append(ordinal).append("=NEW(").append(member.substring(member.indexOf(':')+1)).append(")");
+            }else if(rawBirth<bootStart&&prewarmed!=null&&prewarmed.contains(member)){
+                // Exact PID/start tick existed as verified root-owned USAP with
+                // zygote parent before launch; after launch now verified app main.
+                latest=Math.max(latest,elapsedLaunchEnd);pre++;
+                detail.append(" #").append(ordinal).append("=USAP(").append(member.substring(member.indexOf(':')+1)).append(")");
+            }else{
+                return new BirthProof(-1,"BIRTH_OUTSIDE_WINDOW #"+ordinal+" ticks="+member.substring(member.indexOf(':')+1)+
+                    " kernel="+bootStart+".."+limit+" hz="+hz,false);
+            }
+        }
+        return new BirthProof(latest,"fresh="+fresh+" prewarm="+pre+" kernel="+bootStart+".."+limit+" capture="+bootCapture+" hz="+hz+" statOffset="+statOffset+detail,pre>0);
     }
     static boolean cohortBornDuring(String cohort,long start,long end,long hz){
         if(!validCohort(cohort))return false;
@@ -411,31 +552,35 @@ final class RootOps {
      * with exact ps entries all fail closed. No process is killed here. */
     static String verifiedStoppedCommand(int uid){
         if(uid<10000||uid>=100000)return null;
-        return "x=$(dumpsys package "+PKG+" | grep -E '^ *User 0:' | grep -oE 'stopped=(true|false)' | head -n 1); "+
-            "[ -n \"$x\" ] || exit 41; echo \"$x\"; "+
+        return "user=$(dumpsys package "+PKG+" | grep -E '^ *User 0:' | head -n 1); x=$(printf '%s\\n' \"$user\" | grep -oE 'stopped=(true|false)' | head -n 1); "+
+            "[ -n \"$x\" ] || exit 41; echo \"$x\"; printf '%s\\n' \"$user\" | grep -oE 'suspended=(true|false)' | head -n 1; "+
             "p=$(ps -A -o PID,NAME) || exit 42; "+
             "exact=$(printf '%s\\n' \"$p\" | awk '$2==\""+PKG+"\" || index($2,\""+PKG+":\")==1 {print $1}'); "+
             "hits=$(pidof "+PKG+" 2>/dev/null); status=$?; [ $status -eq 0 ] || { [ $status -eq 1 ] && [ -z \"$hits\" ]; } || exit 42; "+
             "candidates=$(printf '%s\\n' \"$exact\" \"$hits\" | awk '{for(i=1;i<=NF;i++) if(!seen[$i]++) print $i}'); "+
-            "set -- $candidates; [ $# -le 64 ] || exit 44; official=0; excluded=0; "+
+            "set -- $candidates; [ $# -le 64 ] || exit 44; official=0; excluded=0; main=0; push=0; child=0; "+
             "for candidate in \"$@\"; do case \"$candidate\" in ''|*[!0-9]*) exit 44;; esac; "+
             "name=$(cat /proc/$candidate/cmdline | tr '\\000' '\\n' | head -n 1); "+
             "u=$(cat /proc/$candidate/status | awk '$1==\"Uid:\" {print $2 \":\" $3; exit}'); "+
             "[ -n \"$name\" ] && [ -n \"$u\" ] || exit 44; "+
-            "case \"$name\" in '"+PKG+"'|'"+PKG+":'*) [ \"$u\" = '"+uid+":"+uid+"' ] || exit 45; official=$((official+1));; "+
+            "case \"$name\" in '"+PKG+"'|'"+PKG+":'*) [ \"$u\" = '"+uid+":"+uid+"' ] || exit 45; official=$((official+1)); case \"$name\" in '" + PKG + "') main=$((main+1));; '" + PKG + ":pushcore') push=$((push+1));; *) child=$((child+1));; esac;; "+
             "*) case \"$u\" in '"+uid+":'*|*':"+uid+"') exit 45;; esac; "+
             "printf '%s\\n' \"$exact\" | grep -Fxq \"$candidate\" && exit 45; excluded=$((excluded+1));; esac; done; "+
-            "printf 'processes=%s\\nexcluded=%s\\n' \"$official\" \"$excluded\"; "+
+            "printf 'processes=%s\\nexcluded=%s\\nmain=%s pushcore=%s child=%s\\n' \"$official\" \"$excluded\" \"$main\" \"$push\" \"$child\"; "+
             "[ \"$x\" = stopped=true ] && [ \"$official\" = 0 ] || exit 43";
     }
     static State parseVerifiedStopped(Result r){
-        if(r.code==43)return new State(false,"官方未停止或存在真实进程 "+clean(r.output),false);
+        if(r.code==43){
+            String state=r.output.contains("main=0 pushcore=")&&Pattern.compile("(?m)^main=0 pushcore=[1-9][0-9]* child=0$").matcher(r.output).find()?"仅剩 pushcore · 继续只读观察": "官方未停止或存在真实进程";
+            return new State(false,state+" "+clean(r.output),false);
+        }
         if(r.code==44)return new State(false,"进程暂未稳定",true);
         if(r.code==45)return new State(false,"进程身份/UID冲突",false);
         if(!r.ok())return new State(false,"核验不可用 "+r.diagnostic(false),r.code==-3);
         State state=parseState(r);
         Matcher excluded=Pattern.compile("(?m)^excluded=([0-9]+)$").matcher(r.output);
-        return new State(state.verified,state.diagnostic+(excluded.find()?" excluded="+excluded.group(1):""));
+        Matcher suspended=Pattern.compile("(?m)^suspended=(true|false)$").matcher(r.output);
+        return new State(state.verified,state.diagnostic+(excluded.find()?" excluded="+excluded.group(1):"")+(suspended.find()?" suspended="+suspended.group(1):" suspended=unknown"));
     }
     State verifyTimed(int uid){
         String cmd=verifiedStoppedCommand(uid);

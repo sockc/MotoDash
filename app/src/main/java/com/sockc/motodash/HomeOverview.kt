@@ -43,9 +43,12 @@ internal object HomePresentation {
                 HomeNotice(r.label,"当前 $value · 自定义提醒",MetricTone.ORANGE)
             }
     }
-    fun recent(pack:String,raw:List<BatteryLogPoint>,custom:List<AlarmEvent>,window:HistoryWindow,corrections:List<BatteryAnomaly> = emptyList()):List<HomeNotice>{
+    fun recent(pack:String,raw:List<BatteryLogPoint>,custom:List<AlarmEvent>,window:HistoryWindow,corrections:List<BatteryAnomaly> = emptyList(),notices:List<NoticeEntry> = emptyList()):List<HomeNotice>{
         val projectedAt=corrections.flatMap{a->a.jumps.map{it.after.at}}.toSet()
-        val relevant=raw.filter{it.at in window.from..window.to&&BatteryHistoryEvents.type(it.event) in setOf("保护","BMS告警","SOC/Ah","离线计数")&&!(CapacityCorrection.jumpLabel(it)&&it.at in projectedAt)}
+        val dataEvents=notices.filter{it.pack==pack&&it.level==NoticeLevel.DATA}.mapNotNull{n->n.event?.let{n.at to it}}.toSet()
+        val relevant=raw.filter{p->p.at in window.from..window.to&&
+            (BatteryHistoryEvents.type(p.event) in setOf("保护","BMS告警","SOC/Ah")||NoticeRules.counterWarning(p.event))&&
+            (p.at to p.event) !in dataEvents&&!(CapacityCorrection.jumpLabel(p)&&p.at in projectedAt)}
         val old=BatteryHistoryEvents.groups(relevant).map{group->
             val r=group.first()
             val change=r.ahChange?.takeIf{it.isFinite()}?.let{" · 剩余变化 "+homeNum(it,3)+" Ah"}.orEmpty()
@@ -60,7 +63,7 @@ internal object HomePresentation {
         }
         val grouped=corrections.mapNotNull{a->
             val p=a.jumps.lastOrNull()?.after?:return@mapNotNull null
-            if(p.at !in window.from..window.to)return@mapNotNull null
+            if(p.at !in window.from..window.to||a.jumps.all{it.classification in setOf(CorrectionClass.CONSISTENT,CorrectionClass.COUNTER_RESET)|| (it.after.at to it.after.event) in dataEvents})return@mapNotNull null
             val detail=(a.context?.state?.label?:"状态未知")+" · "+if(a.correctionAh!=null)"疑似修正 "+homeNum(a.correctionAh,3)+" Ah" else "观测变化 "+homeNum(a.changeAh,3)+" Ah"
             HomeNotice(a.title,detail,MetricTone.MUTED,EventFocus.of(pack,p.at,p.event,a.title))
         }
@@ -117,9 +120,9 @@ internal data class HomeData(
             }.getOrDefault(emptyList())}.distinctBy{it.jumps.firstOrNull()?.after?.at}
         }
     }
-    val historical=remember(data.pack,raw,custom.events,loadedWindow,homeCorrections){
+    val historical=remember(data.pack,raw,custom.events,loadedWindow,homeCorrections,data.notices){
         val p=data.pack;val w=loadedWindow
-        if(p==null||w==null)emptyList()else HomePresentation.recent(p,raw.orEmpty(),custom.events,w,homeCorrections)
+        if(p==null||w==null)emptyList()else HomePresentation.recent(p,raw.orEmpty(),custom.events,w,homeCorrections,data.notices)
     }
     var selected by remember(data.pack){mutableStateOf<EventFocus?>(null)}
     val pack=data.pack

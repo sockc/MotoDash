@@ -37,38 +37,45 @@ object BmsArchiveStore{
     }
     fun <T> backupAccess(context:Context,block:(SQLiteDatabase)->T):T = worker.submit(java.util.concurrent.Callable{block(db(context.applicationContext).writableDatabase)}).get()
     fun refreshAfterRestore(){state.value=state.value.copy(revision=state.value.revision+1)}
-    fun saveTelemetry(context:Context,pack:String,points:List<BatteryLogPoint>,deliverNotices:Boolean=false){
+    fun saveTelemetry(context:Context,pack:String,points:List<BatteryLogPoint>,deliverNotices:Boolean=false)=
+        saveTelemetry(context,pack,points,deliverNotices,CounterGapContext())
+    internal fun saveTelemetry(context:Context,pack:String,points:List<BatteryLogPoint>,deliverNotices:Boolean,gapContext:CounterGapContext){
         if(points.isEmpty())return
         val app=context.applicationContext
         worker.execute{
             runCatching{
                 val d=db(app).writableDatabase
-                var extraNotice:BatteryLogPoint?=null
+                var extraNotice:CounterGapDecision?=null
                 d.beginTransaction()
                 try{
                     val first=points.firstOrNull{it.event=="连接/恢复"}
                     val gap=first?.let{p->
-                        d.rawQuery("SELECT cum_in,cum_out,at FROM telemetry WHERE pack=? AND at<? ORDER BY at DESC LIMIT 1",arrayOf(pack,p.at.toString())).use{c->
-                            if(c.moveToFirst()&&!c.isNull(0)&&!c.isNull(1)&&p.cumIn!=null&&p.cumOut!=null){
-                                val inAh=p.cumIn-c.getDouble(0);val outAh=p.cumOut-c.getDouble(1)
-                                if(inAh<0||outAh<0)p.copy(event="BMS 累计计数器重置/回退") else if(inAh>0.001||outAh>0.001)
-                                    p.copy(event="BMS 离线计数差 +%.3f Ah / -%.3f Ah（充入来源未知）".format(java.util.Locale.ROOT,inAh,outAh)) else null
-                            }else null
-                        }
+                        // A replay of an already recorded reconnect must not generate a new
+                        // classification (or another notice) as session context changes.
+                        val known=d.rawQuery("SELECT 1 FROM telemetry WHERE pack=? AND at=? AND event='连接/恢复' LIMIT 1",arrayOf(pack,p.at.toString())).use{it.moveToFirst()}
+                        if(known)return@let null
+                        val current=CounterGapClassifier.endpoint(points.filter{it.at==p.at})?:return@let null
+                        val prior=mutableListOf<BatteryLogPoint>()
+                        val physicalFilter="NOT (event='自定义低续航提醒' AND ah_change IS NULL AND integrated_ah IS NULL AND speed IS NULL AND source='')"
+                        d.rawQuery("SELECT "+telemetryColumns+" FROM telemetry WHERE pack=? AND at=(SELECT MAX(at) FROM telemetry WHERE pack=? AND at<? AND "+physicalFilter+")",
+                            arrayOf(pack,pack,p.at.toString())).use{c->while(c.moveToNext())prior+=readPoint(c)}
+                        val priorPoint=CounterGapClassifier.endpoint(prior)
+                        CounterGapClassifier.classify(pack,priorPoint,current,gapContext)
                     }
                     extraNotice=gap
-                    (points+listOfNotNull(gap)).forEach{p->d.insertWithOnConflict("telemetry",null,ContentValues().apply{
+                    val evidence=points+listOfNotNull(gap?.point)
+                    evidence.forEach{p->d.insertWithOnConflict("telemetry",null,ContentValues().apply{
                         put("pack",pack);put("at",p.at);put("voltage",p.voltage);put("current",p.current);put("power",p.power);put("soc",p.soc)
                         put("remaining",p.remaining);put("delta",p.delta);put("temp",p.temp);put("mos",p.mos);put("cells",p.cells);put("event",p.event);put("speed",p.speed);put("source",p.source);put("cum_in",p.cumIn);put("cum_out",p.cumOut);put("ah_change",p.ahChange);put("integrated_ah",p.integratedAh)
                     },SQLiteDatabase.CONFLICT_IGNORE)}
-                    if(AssetCaptureRuntime.ENABLED)AssetCounterIndex.ingest(d,pack,points+listOfNotNull(gap))
+                    if(AssetCaptureRuntime.ENABLED)AssetCounterIndex.ingest(d,pack,evidence)
                     // Keep event evidence indefinitely; regular detail rolls for 30 days.
                     if(points.last().at-lastPrune>=3600000L){
                         d.delete("telemetry","at<? AND event=''",arrayOf((points.last().at-30*86400000L).toString()));lastPrune=points.last().at
                     }
                     d.setTransactionSuccessful()
                 }finally{d.endTransaction()}
-                if(deliverNotices)runCatching{NoticeCenter.raw(app,pack,points+listOfNotNull(extraNotice))}
+                if(deliverNotices)runCatching{NoticeCenter.raw(app,pack,points+listOfNotNull(extraNotice?.point),extraNotice?.chargeSessionId)}
             }.onFailure{state.value=state.value.copy(error="电池采样日志写入失败")}
         }
     }
@@ -86,7 +93,7 @@ object BmsArchiveStore{
     /** Read-only bounded home query. No extra sampling, persistence, or event detection. */
     internal fun recentHomeEvents(context:Context,pack:String,window:HistoryWindow):List<BatteryLogPoint>{
         val out=mutableListOf<BatteryLogPoint>()
-        db(context).readableDatabase.rawQuery("SELECT "+telemetryColumns+" FROM telemetry WHERE pack=? AND at BETWEEN ? AND ? AND (event LIKE 'BMS %' OR event LIKE 'SOC%' OR event LIKE 'Ah%') ORDER BY at DESC,event ASC LIMIT 80",arrayOf(pack,window.from.toString(),window.to.toString())).use{c->while(c.moveToNext())out+=readPoint(c)}
+        db(context).readableDatabase.rawQuery("SELECT "+telemetryColumns+" FROM telemetry WHERE pack=? AND at BETWEEN ? AND ? AND (event LIKE 'BMS %' OR event LIKE 'SOC%' OR event LIKE 'Ah%') AND event NOT LIKE 'BMS 离线%' AND event NOT LIKE 'BMS 累计%' ORDER BY at DESC,event ASC LIMIT 80",arrayOf(pack,window.from.toString(),window.to.toString())).use{c->while(c.moveToNext())out+=readPoint(c)}
         return out
     }
     fun visitTelemetry(context:Context,pack:String,window:HistoryWindow,events:Boolean=false,eventOnly:Boolean=false,visit:(BatteryLogPoint)->Unit){

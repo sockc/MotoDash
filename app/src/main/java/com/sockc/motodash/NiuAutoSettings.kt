@@ -56,17 +56,32 @@ internal object NiuAutoSettings {
         val scope=NiuVehicleScope.selected(c)?:return false
         return prefs(c).edit().putBoolean(key(scope,AA_LINK),value).commit()
     }
-    @Synchronized fun reserveTimed(c:Context,now:Long=System.currentTimeMillis()):Boolean{
-        val times=NiuInitBudget.parse(prefs(c).getString(TIMED_LAUNCHES,null))?:return false
-        if(now<=0||times.any{it>now})return false
-        val recent=times.filter{now-it<TimedInitPolicy.WINDOW_MS}
-        val legacy=attempts(c,LAUNCHES)?:return false
-        if(legacy.any{it>now})return false
-        val combined=(recent+legacy.filter{now-it<TimedInitPolicy.WINDOW_MS}).sorted()
-        if(combined.size>=TimedInitPolicy.MAX_ATTEMPTS||combined.lastOrNull()?.let{now-it<TimedInitPolicy.COOLDOWN_MS}==true)return false
-        if(recent.size>=TimedInitPolicy.MAX_ATTEMPTS||recent.lastOrNull()?.let{now-it<TimedInitPolicy.COOLDOWN_MS}==true)return false
-        return prefs(c).edit().putString(TIMED_LAUNCHES,(recent+now).joinToString(",")).commit()
+    /** A preflight check never spends launch quota. Only the command boundary
+     * records a durable reservation; only an explicit guarded-no-launch result
+     * can remove that exact reservation. Ambiguous failures remain counted. */
+    @Synchronized fun timedRemaining(c:Context,now:Long=System.currentTimeMillis()):Long{
+        val times=NiuInitBudget.parse(prefs(c).getString(TIMED_LAUNCHES,null))?:return TimedInitPolicy.WINDOW_MS
+        val legacy=attempts(c,LAUNCHES)?:return TimedInitPolicy.WINDOW_MS
+        if(now<=0||times.any{it>now}||legacy.any{it>now})return TimedInitPolicy.WINDOW_MS
+        val combined=(times+legacy).filter{now-it<TimedInitPolicy.WINDOW_MS}.sorted()
+        val waitLast=combined.lastOrNull()?.let{(TimedInitPolicy.COOLDOWN_MS-(now-it)).coerceAtLeast(0L)}?:0L
+        val waitCount=if(combined.size>=TimedInitPolicy.MAX_ATTEMPTS)
+            (TimedInitPolicy.WINDOW_MS-(now-combined[combined.size-TimedInitPolicy.MAX_ATTEMPTS])).coerceAtLeast(0L) else 0L
+        return maxOf(waitLast,waitCount)
     }
+    @Synchronized fun reserveTimedToken(c:Context,now:Long=System.currentTimeMillis()):Long?{
+        if(timedRemaining(c,now)>0)return null
+        val times=attempts(c,TIMED_LAUNCHES)?:return null
+        val recent=times.filter{now-it<TimedInitPolicy.WINDOW_MS}
+        return now.takeIf{prefs(c).edit().putString(TIMED_LAUNCHES,(recent+now).joinToString(",")).commit()}
+    }
+    @Synchronized fun refundRejectedTimed(c:Context,token:Long):Boolean{
+        val times=attempts(c,TIMED_LAUNCHES)?:return false
+        if(times.lastOrNull()!=token)return false
+        return prefs(c).edit().putString(TIMED_LAUNCHES,times.dropLast(1).joinToString(",")).commit()
+    }
+    fun reserveTimed(c:Context,now:Long=System.currentTimeMillis())=reserveTimedToken(c,now)!=null
+
 
     @Volatile private var suspendedForProcess=false
     private fun prefs(c:Context)=c.applicationContext.getSharedPreferences(FILE,Context.MODE_PRIVATE)

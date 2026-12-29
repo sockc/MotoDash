@@ -24,4 +24,21 @@ class NoticeInboxTest{
         compose.onNodeWithText("全部已读").performClick()
         compose.runOnIdle{assertEquals(1,markAll)}
     }
+    @Test fun dataRecordsOnlyOnExplicitFilterAndCategoryReadUsesExactIds(){
+        val data=NoticeEntry.of("pack",1000,NoticeKind.COUNTER,"正常计数补偿 · 充入 +0.026 Ah","真实记录",event="正常计数补偿 · 充入 +0.026 Ah",sessionId="s")
+        val warning=NoticeEntry.of("pack",2000,NoticeKind.JUMP,"证据不足","待核对",event="Ah 异常")
+        var marked:Set<String> = emptySet()
+        compose.setContent{
+            MaterialTheme{NoticeInbox(NoticeState(true,listOf(warning,data)),null,{},{},{},{},{},markRows={marked=it})}
+        }
+        compose.onNodeWithTag("notice-"+data.id).assertDoesNotExist()
+        compose.onNodeWithText("未读 1").assertExists()
+        compose.onNodeWithTag("notice-level-WARNING").performScrollTo().performClick()
+        compose.onNodeWithText("分类已读").performClick()
+        compose.runOnIdle{assertEquals(setOf(warning.id),marked)}
+        compose.onNodeWithTag("notice-level-DATA").performScrollTo().performClick()
+        compose.onNodeWithTag("notice-"+data.id).assertExists()
+        compose.onNodeWithTag("notice-"+warning.id).assertDoesNotExist()
+        compose.onNodeWithText("未读 1").assertExists()
+    }
 }

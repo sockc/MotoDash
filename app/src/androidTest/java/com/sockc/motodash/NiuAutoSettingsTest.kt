@@ -23,6 +23,12 @@ class NiuAutoSettingsTest {
                 assertEquals(5,NiuAutoSettings.stopSeconds(c))
                 assertTrue(NiuAutoSettings.setAaLinked(c,false))
                 assertFalse(NiuAutoSettings.aaLinked(c))
+                assertEquals(0L,NiuAutoSettings.timedRemaining(c,1000000))
+                val rejected=NiuAutoSettings.reserveTimedToken(c,1000000)!!
+                assertFalse(NiuAutoSettings.refundRejectedTimed(c,rejected+1))
+                assertTrue(NiuAutoSettings.timedRemaining(c,1000001)>0)
+                assertTrue(NiuAutoSettings.refundRejectedTimed(c,rejected))
+                assertEquals(0L,NiuAutoSettings.timedRemaining(c,1000001))
                 assertTrue(NiuAutoSettings.reserveTimed(c,1000000))
                 assertFalse(NiuAutoSettings.reserveTimed(c,1000001))
                 assertTrue(NiuAutoSettings.reserveTimed(c,1060000))
