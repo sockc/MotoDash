@@ -2455,7 +2455,7 @@ class DemoActivity:ComponentActivity(){
                 OutlinedButton(enabled=rested&&it.cycle!=null,onClick={anchor=false},modifier=Modifier.weight(1f)){Text("确认使用下限",fontSize=12.sp)}
             }
             Text("静置低电流满60秒才开放确认；至少两次无缺口且相互一致的端点实测，才启用学习容量。计数恢复周期仅作参考。",fontSize=11.sp,color=muted)
-            it.capacityEvidence.asReversed().take(10).forEach{e->Text(formatBatteryTime(e.end)+" · "+fmt(e.ah,2)+" Ah · "+if(e.recoveredGaps==0)"端点实测"else "含计数恢复（参考）",fontSize=12.sp)}
+            it.capacityEvidence.asReversed().take(10).forEach{e->Text(formatBatteryTime(e.end)+" · "+fmt(e.ah,2)+" Ah · "+(if(e.recoveredGaps==0)"端点实测"else "含计数恢复（参考）")+(if(e.detector!=null)" · 检测交叉核验（同一周期）"else ""),fontSize=12.sp)}
             if(message.isNotEmpty())Text(message,fontSize=12.sp,color=amber)
         }
     }
@@ -2509,6 +2509,7 @@ class DemoActivity:ComponentActivity(){
     val s=all[pack]?:return
     var message by remember(pack){mutableStateOf("")}
     Text("独立容量检测",fontWeight=FontWeight.Bold)
+    UiHelp("检测记录仅供参考，只有同一车辆电池、连续无缺口、与独立计算已确认满充及正常使用下限的同一实测周期交叉核验后，才关联学习证据。不重复累计，不把部分检测作为满容量。","学习联动")
     s.error?.let{Text(it,color=amber)}
     if(s.run==null){
         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){

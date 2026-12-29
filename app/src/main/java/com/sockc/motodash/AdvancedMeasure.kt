@@ -28,7 +28,7 @@ data class CapacityRun(val start:Long,val end:Long,val charge:Boolean,val rated:
     val startAh:Double,val endAh:Double,val startIn:Double?,val startOut:Double?,val endIn:Double?,val endOut:Double?,
     val totals:Measure=Measure(),val gaps:Int=0,val validCounters:Boolean=true,val finished:Boolean=false,
     val trackingGaps:Boolean=false,val gapEvidence:List<CapacityGap> = emptyList(),val omittedGaps:Int=0,
-    val startVoltage:Double?=null,val endVoltage:Double?=null){
+    val startVoltage:Double?=null,val endVoltage:Double?=null,val detectorProof:DetectorRunProof?=null){
     val recoveredIn get()=gapEvidence.filter{it.verified}.sumOf{it.input?:0.0}
     val recoveredOut get()=gapEvidence.filter{it.verified}.sumOf{it.output?:0.0}
     val referenceIn get()=gapEvidence.filter{!it.verified}.sumOf{it.input?:0.0}
@@ -40,7 +40,7 @@ data class CapacityRun(val start:Long,val end:Long,val charge:Boolean,val rated:
     fun finishAt(now:Long,fresh:Boolean):CapacityRun{
         if(fresh||now<=end)return copy(finished=true)
         val g=CapacityGap(end,now,null,null,false)
-        return copy(end=now,endIn=null,endOut=null,endVoltage=null,gaps=gaps+1,validCounters=false,finished=true,
+        return copy(end=now,endIn=null,endOut=null,endVoltage=null,detectorProof=null,gaps=gaps+1,validCounters=false,finished=true,
             gapEvidence=if(trackingGaps&&gapEvidence.size<512)gapEvidence+g else gapEvidence,
             omittedGaps=omittedGaps+if(trackingGaps&&gapEvidence.size>=512)1 else 0)
     }

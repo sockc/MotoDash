@@ -25,11 +25,12 @@ object AdvancedStore{
         put("trackingGaps",r.trackingGaps);put("omittedGaps",r.omittedGaps)
         put("gapEvidence",JSONArray().apply{r.gapEvidence.forEach{g->put(JSONArray().put(g.start).put(g.end).put(g.input?:JSONObject.NULL).put(g.output?:JSONObject.NULL).put(g.verified))}})
         put("sv",r.startVoltage?:JSONObject.NULL);put("ev",r.endVoltage?:JSONObject.NULL)
+        put("detectorProof",r.detectorProof?.let(DetectorEvidence::proofJson)?:JSONObject.NULL)
         put("outAh",r.totals.outAh);put("inAh",r.totals.inAh);put("outWh",r.totals.outWh);put("inWh",r.totals.inWh);put("sec",r.totals.seconds)
     }
     internal fun parseRun(j:JSONObject)=CapacityRun(j.getLong("start"),j.getLong("end"),j.getBoolean("charge"),j.getDouble("rated"),
         j.getInt("ss"),j.getInt("es"),j.getDouble("sa"),j.getDouble("ea"),j.n("si"),j.n("so"),j.n("ei"),j.n("eo"),
-        Measure(j.getDouble("outAh"),j.getDouble("inAh"),j.getDouble("outWh"),j.getDouble("inWh"),j.getDouble("sec")),j.getInt("gaps"),j.getBoolean("valid"),j.getBoolean("finished"),j.optBoolean("trackingGaps"),parseGaps(j),j.optInt("omittedGaps").also{require(it>=0)},j.n("sv"),j.n("ev"))
+        Measure(j.getDouble("outAh"),j.getDouble("inAh"),j.getDouble("outWh"),j.getDouble("inWh"),j.getDouble("sec")),j.getInt("gaps"),j.getBoolean("valid"),j.getBoolean("finished"),j.optBoolean("trackingGaps"),parseGaps(j),j.optInt("omittedGaps").also{require(it>=0)},j.n("sv"),j.n("ev"),j.optJSONObject("detectorProof")?.let{runCatching{DetectorEvidence.proof(it)}.getOrNull()})
     private fun parseGaps(j:JSONObject):List<CapacityGap>{
         val a=j.optJSONArray("gapEvidence")?:return emptyList()
         require(a.length()<=512)
@@ -61,11 +62,12 @@ object AdvancedStore{
         val edit=prefs(c).edit().putString(k,j.toString())
         return if(durable)edit.commit()else {edit.apply();true}
     }
+    private fun beginProof(k:String,p:MeasureSample):DetectorRunProof?=endpoints[k]?.takeIf{it.sample==p}?.observation?.let{DetectorEvidence.begin(it.source,it.boot,p)}
     @Synchronized fun start(c:Context,k:String,charge:Boolean,rated:Double):Boolean{
         val s=load(c,k);val p=last[k]?:return false
         if(s.error!=null||s.run!=null||k!=activePack||android.os.SystemClock.elapsedRealtime()-p.at !in 0..3000)return false
         val b=p.battery
-        val r=CapacityRun(p.wall,p.wall,charge,rated,b.soc,b.soc,b.remaining,b.remaining,b.counters.chargeAh,b.counters.dischargeAh,b.counters.chargeAh,b.counters.dischargeAh,trackingGaps=true,startVoltage=b.voltage,endVoltage=b.voltage)
+        val r=CapacityRun(p.wall,p.wall,charge,rated,b.soc,b.soc,b.remaining,b.remaining,b.counters.chargeAh,b.counters.dischargeAh,b.counters.chargeAh,b.counters.dischargeAh,trackingGaps=true,startVoltage=b.voltage,endVoltage=b.voltage,detectorProof=beginProof(k,p))
         val n=s.copy(run=r);if(!save(c,k,n,true))return false;state.value=state.value+(k to n);return true
     }
     /** Exact physical endpoint used by the existing capacity detector. No reconstruction of a prior charge. */
@@ -76,7 +78,7 @@ object AdvancedStore{
         val s=load(c,k);if(s.error!=null)return null
         if(!b.remaining.isFinite()||!b.voltage.isFinite()||b.soc !in 0..100)return null
         val r=CapacityRun(p.wall,p.wall,false,rated,b.soc,b.soc,b.remaining,b.remaining,b.counters.chargeAh,b.counters.dischargeAh,b.counters.chargeAh,b.counters.dischargeAh,
-            trackingGaps=true,startVoltage=b.voltage,endVoltage=b.voltage)
+            trackingGaps=true,startVoltage=b.voltage,endVoltage=b.voltage,detectorProof=beginProof(k,p))
         return CapacityPromptAnchor(r,s.run?.takeIf{it.charge&&it.end==wall})
     }
     @Synchronized internal fun startChargingPrompt(c:Context,k:String,rated:Double):Boolean{
@@ -115,6 +117,20 @@ object AdvancedStore{
         if(discharge&&last[k]?.wall!=a.start){last.remove(k);endpoints.remove(k)}
         return true
     }
+    /** Match the actual live detector endpoint against the exact engine sample, not just timestamps or SOC. */
+    @Synchronized internal fun detectorAnchor(c:Context,source:String,s:EngineSample,rated:Double,runStart:Long?=null):DetectorAnchor?{
+        if(activePack!=source)return null
+        val endpoint=endpoints[source]?:return null
+        val p=last[source]?:return null
+        val b=p.battery
+        if(endpoint.sample!=p||endpoint.observation.source!=source||endpoint.observation.boot!=s.bootCount||
+            p.at!=s.at||p.wall!=s.wall||b.current!=s.current||b.voltage!=s.voltage||b.remaining!=s.remaining||
+            b.soc!=s.soc||b.counters.chargeAh!=s.inAh||b.counters.dischargeAh!=s.outAh||(b.protection!=0L)!=s.protection)return null
+        val all=load(c,source);if(all.error!=null)return null
+        // At full anchor only a running detector is eligible. At lower, an exact same-run report is also eligible.
+        val candidates=listOfNotNull(all.run)+(if(runStart!=null)all.reports.filter{it.finished&&it.start==runStart&&it.end==s.wall}else emptyList())
+        return candidates.filter{runStart==null||it.start==runStart}.mapNotNull{DetectorEvidence.anchor(it,s,source,rated)}.distinct().singleOrNull()
+    }
     @Synchronized fun finish(c:Context,k:String){
         val s=load(c,k);val r=s.run?:return
         val fresh=activePack==k&&last[k]?.let{android.os.SystemClock.elapsedRealtime()-it.at in 0..3000}==true
@@ -144,7 +160,8 @@ object AdvancedStore{
                 prior.observation.source.isNotBlank()&&prior.observation.source==observation.source&&
                 prior.observation.qualified&&observation.qualified&&EngineGapClock.proven(prior.sample.wall,prior.sample.at,prior.observation.boot,
                     p.wall,p.at,observation.boot,true)
-            r=r.advance(p,m,verified)
+            val proof=DetectorEvidence.advance(r,old,p,m,observation?.source,observation?.boot)
+            r=r.advance(p,m,verified).copy(detectorProof=proof)
         }
         var bins=s.bins
         val i=AdvancedMeasure.bin(old,p)

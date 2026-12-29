@@ -99,7 +99,23 @@ object BatteryEngineStore {
         val k=pack!!
         val old=load(c,k)?:return false
         if(now-old.last.at !in 0..2999)return false
-        val next=(if(full)BatteryEngine.full(old)else BatteryEngine.lower(old))?:return false
+        var next=(if(full)BatteryEngine.full(old)else BatteryEngine.lower(old))?:return false
+        val source=origins[k]?:k
+        if(full){
+            val detector=AdvancedStore.detectorAnchor(c,source,old.last,old.rated)
+            next=next.copy(cycle=next.cycle?.copy(detectorStart=detector))
+        }else{
+            val cycle=old.cycle
+            val start=cycle?.detectorStart
+            if(cycle!=null&&start!=null&&start.source==source){
+                val end=AdvancedStore.detectorAnchor(c,source,old.last,old.rated,start.runStart)
+                val evidence=next.capacityEvidence.lastOrNull()
+                if(evidence!=null){
+                    val link=DetectorEvidence.link(start,end,cycle,evidence,old.capacityEvidence)
+                    if(link!=null)next=next.copy(capacityEvidence=next.capacityEvidence.dropLast(1)+evidence.copy(detector=link))
+                }
+            }
+        }
         state.value=state.value+(k to next);persist(c,k,next);return true
     }
 }
@@ -139,9 +155,9 @@ object BatteryEngineCodec {
         .put("verifiedIn",s.verifiedIn).put("verifiedOut",s.verifiedOut).put("unknownGaps",s.unknownGaps).put("sinceFull",s.sinceFull)
         .put("lastFullAt",nullable(s.lastFullAt)).put("correctionSteps",s.correctionSteps).put("correctionNetAh",s.correctionNetAh)
         .put("witness",s.witness?.let{JSONObject().put("start",sample(it.start)).put("totals",amount(it.totals))}?:JSONObject.NULL)
-        .put("cycle",s.cycle?.let{JSONObject().put("start",it.start).put("measured",amount(it.measured)).put("recovered",amount(it.recovered)).put("invalid",it.invalid).put("gaps",it.recoveredGaps)}?:JSONObject.NULL)
+        .put("cycle",s.cycle?.let{JSONObject().put("start",it.start).put("measured",amount(it.measured)).put("recovered",amount(it.recovered)).put("invalid",it.invalid).put("gaps",it.recoveredGaps).put("detectorStart",it.detectorStart?.let(DetectorEvidence::anchorJson)?:JSONObject.NULL)}?:JSONObject.NULL)
         .put("rest",s.rest?.let{JSONArray(listOf(it.since,it.voltage,it.temp,nullable(it.sinceElapsed),nullable(it.deltaMv)))}?:JSONObject.NULL)
-        .put("capacityEvidence",array(s.capacityEvidence){JSONArray(listOf(it.start,it.end,it.ah,it.observedAh,it.recoveredAh,it.rated,it.recoveredGaps))})
+        .put("capacityEvidence",array(s.capacityEvidence){JSONArray(listOf(it.start,it.end,it.ah,it.observedAh,it.recoveredAh,it.rated,it.recoveredGaps,it.detector?.let(DetectorEvidence::linkJson)?:JSONObject.NULL))})
         .put("restEvidence",array(s.restEvidence){JSONArray(listOf(it.at,it.cycle,it.voltage,it.temp,it.remaining,nullable(it.capacity),it.qualified,nullable(it.restMs),nullable(it.deltaMv)))})
         .put("events",array(s.events){JSONObject().put("at",it.at).put("kind",it.kind).put("reason",it.reason).n("before",it.before).n("after",it.after).n("input",it.input).n("output",it.output).put("previousAt",it.previousAt?:JSONObject.NULL).put("jump",it.jump?.let(::jump)?:JSONObject.NULL)}).toString()
     fun decode(raw:String):EngineState{
@@ -149,7 +165,7 @@ object BatteryEngineCodec {
         val j=JSONObject(raw);require(j.getInt("v")==1)
         val rated=j.getDouble("rated");require(rated in 1.0..1000.0)
         fun <T> items(k:String,max:Int,f:(JSONArray,Int)->T):List<T>{val a=j.getJSONArray(k);require(a.length()<=max);return List(a.length()){f(a,it)}}
-        val ce=items("capacityEvidence",20){a,i->val x=a.getJSONArray(i);CapacityEvidence(x.getLong(0),x.getLong(1),x.getDouble(2),x.getDouble(3),x.getDouble(4),x.getDouble(5),x.getInt(6)).also{require(it.start>0&&it.end>=it.start&&it.ah in rated*.5..rated*1.5&&it.observedAh.isFinite()&&it.recoveredAh>=0&&it.recoveredAh.isFinite()&&it.rated==rated&&it.recoveredGaps>=0)}}
+        val ce=items("capacityEvidence",20){a,i->val x=a.getJSONArray(i);CapacityEvidence(x.getLong(0),x.getLong(1),x.getDouble(2),x.getDouble(3),x.getDouble(4),x.getDouble(5),x.getInt(6)).also{require(it.start>0&&it.end>=it.start&&it.ah in rated*.5..rated*1.5&&it.observedAh.isFinite()&&it.recoveredAh>=0&&it.recoveredAh.isFinite()&&it.rated==rated&&it.recoveredGaps>=0)}.let{e->e.copy(detector=x.optJSONObject(7)?.let{j->runCatching{DetectorEvidence.link(j,e)}.getOrNull()})}}
         val re=items("restEvidence",240){a,i->val x=a.getJSONArray(i);RestEvidence(x.getLong(0),x.getLong(1),x.getDouble(2),x.getInt(3),x.getDouble(4),x.optionalDouble(5),x.optBoolean(6,false),x.optionalLong(7),x.optionalInt(8)).also{
             require(it.at>0&&it.cycle>0&&it.voltage in 1.0..200.0&&it.remaining in 0.0..1500.0&&it.capacity?.let{v->v in 1.0..1500.0}!=false&&
                 (!it.qualified||it.capacity!=null&&it.restMs?.let{t->t>=300000}==true))
@@ -164,7 +180,7 @@ object BatteryEngineCodec {
         val s=EngineState(sample(j.getJSONObject("last")),rated,j.d("remaining"),BatteryBasis.valueOf(j.getString("basis")),BatteryConfidence.valueOf(j.getString("confidence")),
             amount(j.getJSONArray("measured")),amount(j.getJSONArray("recovered")),amount(j.getJSONArray("reference")),currentGapPolicy&&priorIn,currentGapPolicy&&priorOut,
             priorWitness.takeIf{currentGapPolicy},
-            j.optJSONObject("cycle")?.let{EngineCycle(it.getLong("start"),amount(it.getJSONArray("measured")),amount(it.getJSONArray("recovered")),it.getBoolean("invalid"),it.getInt("gaps"))},
+            j.optJSONObject("cycle")?.let{EngineCycle(it.getLong("start"),amount(it.getJSONArray("measured")),amount(it.getJSONArray("recovered")),it.getBoolean("invalid"),it.getInt("gaps"),it.optJSONObject("detectorStart")?.let{j->runCatching{DetectorEvidence.anchor(j)}.getOrNull()}?.takeIf{a->a.wall==it.getLong("start")})},
             ce,j.optJSONArray("rest")?.let{EngineRest(it.getLong(0),it.getDouble(1),it.getInt(2),it.optionalLong(3),it.optionalInt(4))},re,events,j.getInt("unknownGaps"),j.getBoolean("sinceFull"),
             j.l("lastFullAt"),j.optLong("correctionSteps",0L),j.d("correctionNetAh")?:0.0)
         require(s.remaining?.let{it in 0.0..s.capacity}!=false&&s.unknownGaps>=0&&s.cycle?.let{it.start>0&&it.recoveredGaps>=0}!=false&&
