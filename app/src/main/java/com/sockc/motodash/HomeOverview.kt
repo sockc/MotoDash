@@ -92,7 +92,7 @@ internal data class HomeData(
     val rows:List<SessionRecord> = emptyList(),val bills:Map<String,ChargeBill> = emptyMap(),val links:Map<String,ChargeLink> = emptyMap(),val unread:Int=0,val notices:List<NoticeEntry> = emptyList(), val multiVehicle:Boolean=false
 )
 @Composable internal fun HomeOverview(data:HomeData,onDevices:()->Unit,onBattery:()->Unit,onEnergy:()->Unit,onCharge:()->Unit,onRide:()->Unit,
-    onAlarms:()->Unit,onInstrument:()->Unit,onOverlay:()->Unit,onNotices:()->Unit=onAlarms,onDeviceFocus:(String)->Unit={onDevices()}){
+    onAlarms:()->Unit,onInstrument:()->Unit,onOverlay:()->Unit,onNotices:()->Unit=onAlarms,onDeviceFocus:(String)->Unit={onDevices()},onCurves:()->Unit={}){
     val c=LocalContext.current
     val custom by AlarmHistory.state.collectAsState()
     val archive by BmsArchiveStore.state.collectAsState()
@@ -130,7 +130,24 @@ internal data class HomeData(
     val pack=data.pack
     if(pack!=null)selected?.let{EventInspectorDialog(pack,it){selected=null}}
     HomeOverviewContent(data,historical,raw!=null&&custom.loaded,
-        error||custom.error!=null||archive.error!=null,onDevices,onBattery,onEnergy,onCharge,onRide,onAlarms,onInstrument,onOverlay,{selected=it},onNotices,onDeviceFocus)
+        error||custom.error!=null||archive.error!=null,onDevices,onBattery,onEnergy,onCharge,onRide,onAlarms,onInstrument,onOverlay,{selected=it},onNotices,onDeviceFocus,onCurves)
+}
+/** Real-time views belong to the homepage. Historical statistics remains a separate main tab. */
+internal enum class HomeMonitorPage(val title:String){OVERVIEW("首页"),INSTRUMENT("实时仪表"),CURVES("实时曲线");
+    fun otherMonitor()=if(this==CURVES)INSTRUMENT else CURVES
+}
+@Composable internal fun HomeMonitorHeader(page:HomeMonitorPage,status:DeviceBadge,onBack:()->Unit,onSwitch:(HomeMonitorPage)->Unit){
+    val other=page.otherMonitor()
+    Row(Modifier.fillMaxWidth().testTag("home-monitor-header"),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){
+        TextButton(onClick=onBack,modifier=Modifier.testTag("home-monitor-back"),contentPadding=PaddingValues(horizontal=4.dp)){Text("‹ 首页",fontSize=13.sp)}
+        Column(Modifier.weight(1f)){
+            Text(page.title,fontSize=18.sp,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.testTag("home-monitor-title"))
+            DeviceStatus(status)
+        }
+        OutlinedButton(onClick={onSwitch(other)},modifier=Modifier.testTag("home-monitor-switch"),contentPadding=PaddingValues(horizontal=8.dp,vertical=4.dp)){
+            Text(other.title,fontSize=12.sp,maxLines=1)
+        }
+    }
 }
 @Composable private fun HomeBell(onClick:()->Unit,unread:Int){
     val color=MaterialTheme.colorScheme.onSurface
@@ -178,7 +195,7 @@ internal data class HomeData(
     }
 }
 @Composable internal fun HomeOverviewContent(data:HomeData,historical:List<HomeNotice>,historyReady:Boolean,historyError:Boolean,
-    onDevices:()->Unit,onBattery:()->Unit,onEnergy:()->Unit,onCharge:()->Unit,onRide:()->Unit,onAlarms:()->Unit,onInstrument:()->Unit,onOverlay:()->Unit,onEvent:(EventFocus)->Unit,onNotices:()->Unit=onAlarms,onDeviceFocus:(String)->Unit={onDevices()}){
+    onDevices:()->Unit,onBattery:()->Unit,onEnergy:()->Unit,onCharge:()->Unit,onRide:()->Unit,onAlarms:()->Unit,onInstrument:()->Unit,onOverlay:()->Unit,onEvent:(EventFocus)->Unit,onNotices:()->Unit=onAlarms,onDeviceFocus:(String)->Unit={onDevices()},onCurves:()->Unit={}){
     val b=data.battery
     val live=b!=null
     val snapshot=data.snapshot?.takeIf{!live}
@@ -231,8 +248,11 @@ internal data class HomeData(
         CapacityHomePrompt(data.pack,live,p.ratedAh)
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
             Button(onClick=onInstrument,modifier=Modifier.weight(1f).testTag("home-instrument")){Text("实时仪表",fontSize=13.sp)}
-            OutlinedButton(onClick=onDevices,modifier=Modifier.weight(1f)){Text("连接设备",fontSize=13.sp)}
-            OutlinedButton(onClick=onOverlay,enabled=data.d.active||data.d.overlay,modifier=Modifier.weight(1f)){Text(if(data.d.overlay)"关悬浮" else "悬浮窗",fontSize=12.sp)}
+            Button(onClick=onCurves,modifier=Modifier.weight(1f).testTag("home-live-curves")){Text("实时曲线",fontSize=13.sp)}
+        }
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            OutlinedButton(onClick=onDevices,modifier=Modifier.weight(1f),contentPadding=PaddingValues(horizontal=6.dp,vertical=2.dp)){Text("连接设备",fontSize=12.sp)}
+            OutlinedButton(onClick=onOverlay,enabled=data.d.active||data.d.overlay,modifier=Modifier.weight(1f),contentPadding=PaddingValues(horizontal=6.dp,vertical=2.dp)){Text(if(data.d.overlay)"关悬浮" else "悬浮窗",fontSize=12.sp)}
         }
         HomeCard("电池概况","home-battery",onBattery){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){

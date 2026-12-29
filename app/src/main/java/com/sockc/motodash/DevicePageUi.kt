@@ -172,13 +172,23 @@ internal object DevicePresentation {
         if(open)Column(Modifier.fillMaxWidth().padding(start=4.dp,end=4.dp,bottom=4.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){content()}
     }
 }
-@Composable internal fun DeviceSwitch(title:String,checked:Boolean,onChange:(Boolean)->Unit,subtitle:String="",enabled:Boolean=true){
-    Row(Modifier.fillMaxWidth().heightIn(min=46.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-        Column(Modifier.weight(1f)){
-            Text(title,fontSize=13.sp)
-            if(subtitle.isNotEmpty())Text(subtitle,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+/** All quick toggles share the same row dimensions. A clickable label is a
+ * separate target from the switch, so opening settings cannot change consent. */
+@Composable internal fun DeviceSwitch(title:String,checked:Boolean,onChange:(Boolean)->Unit,subtitle:String="",enabled:Boolean=true,
+    onOpen:(()->Unit)?=null,tag:String=""){
+    val rowTag=if(tag.isNotEmpty())Modifier.testTag(tag+"-row") else Modifier
+    val labelTag=if(tag.isNotEmpty())Modifier.testTag(tag+"-label") else Modifier
+    val switchTag=if(tag.isNotEmpty())Modifier.testTag(tag+"-switch") else Modifier
+    Row(Modifier.fillMaxWidth().heightIn(min=46.dp).then(rowTag),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        Row(Modifier.weight(1f).heightIn(min=46.dp).then(labelTag).then(if(onOpen!=null)Modifier.clickable(onClick=onOpen) else Modifier),
+            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){
+            Column(Modifier.weight(1f)){
+                Text(title,fontSize=13.sp,maxLines=if(onOpen!=null&&subtitle.isEmpty())1 else Int.MAX_VALUE,overflow=TextOverflow.Ellipsis)
+                if(subtitle.isNotEmpty())Text(subtitle,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if(onOpen!=null)Text("›",fontSize=19.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(checked,onChange,enabled=enabled)
+        Switch(checked,onChange,modifier=switchTag,enabled=enabled)
     }
 }
 internal fun copyDeviceReport(context:Context,title:String,data:String){

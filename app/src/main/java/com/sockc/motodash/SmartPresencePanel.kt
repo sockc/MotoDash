@@ -23,7 +23,24 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
-/** Compact opt-in inside the existing device wake section; no new navigation. */
+/** Overview master toggle only; the detailed controls live on their own page.
+ * Opening the label is navigation, not permission or consent. */
+@Composable internal fun SmartPresenceQuickSwitch(onOpen:()->Unit){
+    val c=LocalContext.current
+    val statusSignal by SmartPresence.status.collectAsState()
+    val v by VehicleProbeService.state.collectAsState()
+    var revision by remember{mutableStateOf(0)}
+    val current=remember(revision,statusSignal,v.selectedAddress){SmartPresence.settings(c)}
+    val target=SmartPresence.target(c)
+    DeviceSwitch("Smart Presence 智能靠近唤醒",current.enabled,{value->
+        // Re-use exactly the existing opt-in/revocation operations; persisted
+        // threshold/delay/reboot/AA settings are not reset by this switch.
+        if(value)SmartPresence.manualRearm(c) else SmartPresence.disable(c)
+        revision++
+    },enabled=SmartPresence.supported()&&(current.enabled||target!=null),onOpen=onOpen,tag="wake-presence")
+}
+
+/** Detailed Smart Presence settings, distinct from the compact overview. */
 @Suppress("DEPRECATION")
 @Composable internal fun SmartPresencePanel(){
     val c=LocalContext.current

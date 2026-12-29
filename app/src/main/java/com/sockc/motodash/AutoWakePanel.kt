@@ -39,13 +39,18 @@ private fun associated(c:Context,address:String?):Boolean{
         else manager.associations.any{it.equals(address,true)}
     }.getOrDefault(false)
 }
+@Composable internal fun DeviceCarWakeSwitch(onOpen:()->Unit){
+    val c=LocalContext.current
+    val prefs=remember(c){c.getSharedPreferences("motodash",Context.MODE_PRIVATE)}
+    var enabled by remember(prefs){mutableStateOf(prefs.getBoolean("aa_auto_wake",true))}
+    DeviceSwitch("车机启动自动连接",enabled,{enabled=it;prefs.edit().putBoolean("aa_auto_wake",it).apply()},
+        onOpen=onOpen,tag="wake-car")
+}
+
 @Suppress("DEPRECATION")
 @Composable internal fun DeviceAutoWakePanel(){
     val c=LocalContext.current
-    val prefs=remember(c){c.getSharedPreferences("motodash",Context.MODE_PRIVATE)}
     val d by MonitorService.data.collectAsState()
-    val diag by AutoWake.diagnostics.collectAsState()
-    var enabled by remember{mutableStateOf(prefs.getBoolean("aa_auto_wake",true))}
     var message by remember{mutableStateOf("")}
     var revision by remember{mutableStateOf(0)}
     val address=AutoWake.saved(c)
@@ -70,9 +75,9 @@ private fun associated(c:Context,address:String?):Boolean{
             },Handler(Looper.getMainLooper()))
         }catch(ex:Exception){message="关联启动失败 · "+ex.javaClass.simpleName}
     }
-    DeviceSwitch("车机启动自动连接",enabled,{enabled=it;prefs.edit().putBoolean("aa_auto_wake",it).apply()})
-    SmartPresencePanel()
-    DeviceDisclosure("后台权限与定位",if(linked)"蓝牙已授权" else "蓝牙未授权","device-wake-permissions"){
+    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(4.dp)){
+        Text("后台权限与定位",fontSize=15.sp,fontWeight=FontWeight.SemiBold)
+        Text(if(linked)"蓝牙已授权" else "蓝牙未授权",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
         Text(if(address==null)"未保存保护板 · 先手动连接" else "已保存保护板 · "+d.antChannel.title,fontSize=12.sp)
         if(!linked)OutlinedButton(onClick={associate()},enabled=address!=null,modifier=Modifier.fillMaxWidth()){Text("授权后台蓝牙")}
         if(linked)OutlinedButton(onClick={

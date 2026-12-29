@@ -19,13 +19,14 @@ class HomeOverviewTest{
         var bell=0
         var device=0
         var instrument=0
+        var curves=0
         compose.setContent{
             MaterialTheme{
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())){
                     HomeOverviewContent(HomeData(d=Dashboard(status="离车休眠",reminders=setOf(Reminder.DELTA)),pack="pack",snapshot=OfflineBattery(b,2000L),
                         display=BatteryDisplay(97.1,135.0,72.0,2000L,"BMS 参考",false,BatteryConfidence.LOW,true),range=168.0,history=SessionHistory(loaded=true)),
                         listOf(HomeNotice("SOC/Ah 跳变","剩余变化 3.528 Ah",MetricTone.MUTED,focus)),true,false,
-                        {device++},{},{},{},{},{bell++},{instrument++},{},{event=it})
+                        {device++},{},{},{},{},{bell++},{instrument++},{},{event=it},onCurves={curves++})
                 }
             }
         }
@@ -46,5 +47,7 @@ class HomeOverviewTest{
         compose.runOnIdle{assertEquals(2,device)}
         compose.onNodeWithTag("home-instrument").performScrollTo().performClick()
         compose.runOnIdle{assertEquals(1,instrument)}
+        compose.onNodeWithTag("home-live-curves").performScrollTo().performClick()
+        compose.runOnIdle{assertEquals(1,curves)}
     }
 }
