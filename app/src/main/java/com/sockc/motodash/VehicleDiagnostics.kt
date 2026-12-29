@@ -14,7 +14,8 @@ data class VehicleState(
     val subscriptions:Set<String> = emptySet(),val pending:Boolean=false,
     val frames:List<VehicleFrame> = emptyList(),val received:Long=0,
     val startedAt:Long=0L,val candidate:CandidateSpeedStats=CandidateSpeedStats(),
-    val events:List<String> = emptyList(),val channels:Map<String,VehicleRxStats> = emptyMap()
+    val events:List<String> = emptyList(),val channels:Map<String,VehicleRxStats> = emptyMap(),
+    val ingress:Long=0,val rxReasons:Map<String,Long> = emptyMap()
 )
 data class VehicleRxStats(val modern:Long=0,val legacy:Long=0,val accepted:Long=0,val firstMs:Long?=null,val lastMs:Long?=null){
     fun step(isModern:Boolean,keep:Boolean,elapsed:Long)=copy(
@@ -52,6 +53,7 @@ object VehicleDiagnostics {
         appendLine("Vehicle device identifiers omitted. Raw payloads may contain private data; inspect before sharing.")
         appendLine("State: "+state.status)
         appendLine("Subscribed: "+state.subscriptions.joinToString().ifEmpty{"—"}+"; pending="+state.pending)
+        appendLine("RX ingress="+state.ingress+" admission="+state.rxReasons.entries.joinToString(" "){it.key+"="+it.value}.ifEmpty{"—"})
         state.channels.forEach{(id,rx)->appendLine("RX $id modern=${rx.modern} legacy=${rx.legacy} accepted=${rx.accepted} first=${rx.firstMs} last=${rx.lastMs}")}
         state.events.forEach{appendLine(it)}
         appendLine("Characteristics: "+state.characteristics.size)
@@ -63,4 +65,5 @@ object VehicleDiagnostics {
         state.frames.forEach{f->appendLine("+"+f.elapsedMs+" ms | "+f.characteristic+" | len="+f.length+" | gps="+(f.gpsKmh?.toString()?:"—")+" km/h | gpsAge="+(f.gpsAgeMs?:"—")+" ms | candidate="+(f.candidateKmh?:"—")+" km/h | bmsV=${f.bmsVoltage?:"—"} bmsA=${f.bmsCurrent?:"—"} bmsW=${f.bmsPower?:"—"} bmsAge=${f.bmsAgeMs?:"—"} ms | "+f.hex+(if(f.length>MAX_BYTES)" [truncated]" else ""))}
     }
 }
+
 
