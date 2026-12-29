@@ -38,9 +38,13 @@ import kotlinx.coroutines.withContext
     val b=catalog.batteries.firstOrNull{it.id.value==battery}?.id
     val filter=AssetHistoryFilter(v,b)
     LaunchedEffect(filter){onFilter(filter)}
+    AssetHistoryFilters(catalog,filter){next->vehicle=next.vehicle?.value;battery=next.battery?.value}
+}
+/** Controlled variant keeps the history selection at the screen scope across tab changes. */
+@Composable internal fun AssetHistoryFilters(catalog:AssetCatalog,filter:AssetHistoryFilter,onFilter:(AssetHistoryFilter)->Unit){
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-        AssetChoice("车辆",listOf(null to "全部")+catalog.vehicles.map{it.id to (it.name+if(it.archivedAt!=null)"（归档）"else "")},v,"asset-stat-vehicle"){vehicle=it?.value}
-        AssetChoice("电池",listOf(null to "全部")+catalog.batteries.map{it.id to (it.name+if(it.archivedAt!=null)"（归档）"else "")},b,"asset-stat-battery"){battery=it?.value}
+        AssetChoice("车辆",listOf(null to "全部")+catalog.vehicles.map{it.id to (it.name+if(it.archivedAt!=null)"（归档）"else "")},filter.vehicle,"asset-stat-vehicle"){onFilter(filter.copy(vehicle=it))}
+        AssetChoice("电池",listOf(null to "全部")+catalog.batteries.map{it.id to (it.name+if(it.archivedAt!=null)"（归档）"else "")},filter.battery,"asset-stat-battery"){onFilter(filter.copy(battery=it))}
     }
 }
 @Composable internal fun AssetBatteryPicker(catalog:AssetCatalog){

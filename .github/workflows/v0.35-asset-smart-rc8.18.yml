@@ -1,0 +1,168 @@
+name: MotoDash V0.35 Asset Smart RC8.18 verification
+on:
+  push:
+    branches: [verify/v0.35-asset-smart-rc8.18]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: motodash-release-v0.35-asset-smart-rc8.18
+  cancel-in-progress: true
+jobs:
+  build:
+    outputs:
+      signed: ${{ steps.signed.outputs.signed }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          sdkmanager=$(find "$ANDROID_HOME/cmdline-tools" -path "*/bin/sdkmanager" -type f | sort -V | tail -1)
+          test -x "$sdkmanager"
+          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
+            "$sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          fi
+      - name: Check dashboard JavaScript
+        run: |
+          python3 -c 'from pathlib import Path; s=Path("app/src/main/assets/dashboard.html").read_text(); Path("/tmp/motodash-dashboard.js").write_text(s.split("<script>",1)[1].split("</script>",1)[0])'
+          node --check /tmp/motodash-dashboard.js
+      - name: Check SQLite migration
+        run: python3 scripts/verify_session_migration.py
+      - name: RC8.18 scope check
+        shell: bash
+        run: |
+          python3 - <<'PYCODE'
+          import subprocess
+          base="352bfc97f86d7accb5925dd5de15ceb8335ce876"
+          allowed={"app/src/androidTest/java/com/sockc/motodash/BatteryPagesTest.kt","app/src/androidTest/java/com/sockc/motodash/HomeEntryTest.kt","app/src/main/java/com/sockc/motodash/AssetHistoryUi.kt","app/src/main/java/com/sockc/motodash/HistoryCalendar.kt","app/src/test/java/com/sockc/motodash/HistoryDateSelectionTest.kt","app/src/androidTest/java/com/sockc/motodash/DeviceOverviewTest.kt","app/src/main/java/com/sockc/motodash/DevicePageUi.kt","app/src/main/java/com/sockc/motodash/HomeOverview.kt","app/src/main/java/com/sockc/motodash/MainActivity.kt","app/build.gradle.kts",".github/workflows/v0.35-asset-smart-rc8.18.yml","docs/v0.35-asset-smart-rc8.18.md"}
+          actual=set(subprocess.check_output(["git","diff","--name-only",base,"HEAD"],text=True).splitlines())
+          assert actual==allowed,(actual-allowed,allowed-actual)
+          from pathlib import Path
+          root=Path('app/src/main/java/com/sockc/motodash/RootOps.java').read_text()
+          assert not any(cmd in root for cmd in ('am force-stop','am kill','kill -9','killall','am task remove','cmd activity force-stop'))
+          init=Path('app/src/main/java/com/sockc/motodash/NiuTimedInit.kt').read_text()
+          assert 'root.stopTimed' not in init and 'root.stopOwned' not in init
+          PYCODE
+      - name: Compile and test
+        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
+      - name: Fixed release signature
+        id: signed
+        env:
+          KEY_B64: ${{ secrets.MOTODASH_KEYSTORE_B64 }}
+          MOTODASH_KEYSTORE_PASSWORD: ${{ secrets.MOTODASH_KEYSTORE_PASSWORD }}
+          EXPECTED: ${{ secrets.MOTODASH_CERT_SHA256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$KEY_B64" || -z "$MOTODASH_KEYSTORE_PASSWORD" || -z "$EXPECTED" ]]; then
+            echo "::error::Fixed release key not configured."
+            exit 1
+          fi
+          umask 077
+          export MOTODASH_KEYSTORE="$RUNNER_TEMP/motodash.p12"
+          trap 'rm -f "$MOTODASH_KEYSTORE"' EXIT
+          printf '%s' "$KEY_B64" | base64 --decode > "$MOTODASH_KEYSTORE"
+          unset KEY_B64
+          gradle --no-daemon :app:assembleRelease
+          apk=app/build/outputs/apk/release/app-release.apk
+          mkdir -p dist
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk" > dist/signature.txt
+          actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' dist/signature.txt | tr '[:upper:]' '[:lower:]')
+          [[ "$actual" == "$EXPECTED" ]]
+          [[ "$actual" == "28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33" ]]
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > dist/badging.txt
+          grep -F "package: name='com.sockc.motodash' versionCode='117' versionName='0.35-asset-smart-rc8.18'" dist/badging.txt
+          cp "$apk" dist/MotoDash-v0.35-asset-smart-rc8.18.apk
+          (cd dist && sha256sum MotoDash-v0.35-asset-smart-rc8.18.apk > SHA256SUMS)
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: steps.signed.outputs.signed == 'true'
+        with:
+          name: MotoDash-v0.35-asset-smart-rc8.18-fixed-signed
+          path: dist/
+          if-no-files-found: error
+  navigation:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Smart BLE baseline lineage and unchanged core
+        run: |
+          git merge-base --is-ancestor 6a4501f093c7c39e74ba2f1659ff10abf2de7d5a HEAD
+          git merge-base --is-ancestor 29eebcfb55ce79c87b6c77938acc0280140f8295 HEAD
+          git merge-base --is-ancestor 8ed4fccca853fbc822e3c6298090d2ac11e017ab HEAD
+          git merge-base --is-ancestor cdd1669de52bd9d36c005e1f1d570ba99fadabbe HEAD
+          git merge-base --is-ancestor c47cb59e52c36540b652253a4ca5c90366172c59 HEAD
+          git merge-base --is-ancestor 2150cc9f980f27f2f72ca7e9e20c5edfdb756aa1 HEAD
+          git merge-base --is-ancestor 245834cce38be51753739512c202dc7070521098 HEAD
+          git merge-base --is-ancestor 80500d9e96d7666727451a8f4f057775749b0bce HEAD
+          git diff --exit-code cdd1669de52bd9d36c005e1f1d570ba99fadabbe HEAD -- app/src/main/java/com/sockc/motodash/NiuSpeedCandidate.kt
+          git diff --exit-code c47cb59e52c36540b652253a4ca5c90366172c59 HEAD -- app/src/main/java/com/sockc/motodash/AssetActivationPolicy.kt app/src/main/java/com/sockc/motodash/AssetCaptureRuntime.kt app/src/main/java/com/sockc/motodash/AssetMigration.kt
+      - name: Build exact RC8.17 upgrade baseline
+        run: |
+          git merge-base --is-ancestor 352bfc97f86d7accb5925dd5de15ceb8335ce876 HEAD
+          git diff --exit-code 352bfc97f86d7accb5925dd5de15ceb8335ce876 HEAD -- app/src/main/java/com/sockc/motodash/NiuTimedInit.kt app/src/main/java/com/sockc/motodash/RootOps.java app/src/main/java/com/sockc/motodash/VehicleProbeService.kt app/src/main/java/com/sockc/motodash/NiuSpeedCandidate.kt app/src/main/java/com/sockc/motodash/AssetActivationPolicy.kt app/src/main/java/com/sockc/motodash/AssetCaptureRuntime.kt app/src/main/java/com/sockc/motodash/AssetMigration.kt
+          git worktree add --detach "$RUNNER_TEMP/rc817-upgrade" 352bfc97f86d7accb5925dd5de15ceb8335ce876
+          gradle --no-daemon -p "$RUNNER_TEMP/rc817-upgrade" :app:assembleDebug
+          gradle --no-daemon :app:assembleDebug
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          script: |
+            adb install "$RUNNER_TEMP/rc817-upgrade/app/build/outputs/apk/debug/app-debug.apk"
+            adb shell am start -n com.sockc.motodash/.MainActivity
+            adb shell dumpsys package com.sockc.motodash | grep 'versionCode=116'
+            adb shell am force-stop com.sockc.motodash
+            printf 'v034-existing-appdata' | adb shell "run-as com.sockc.motodash sh -c 'mkdir -p files; cat > files/asset_rc8_review_upgrade_marker'"
+            adb install -r app/build/outputs/apk/debug/app-debug.apk
+            adb shell dumpsys package com.sockc.motodash | grep 'versionCode=117'
+            adb shell run-as com.sockc.motodash cat files/asset_rc8_review_upgrade_marker | grep v034-existing-appdata
+            gradle --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.sockc.motodash.BatteryPagesTest,com.sockc.motodash.SurfaceThemeTest,com.sockc.motodash.BatteryEngineStoreTest,com.sockc.motodash.EnergyPersistence019Test,com.sockc.motodash.ConfigBackup020Test,com.sockc.motodash.NiuAutoSettingsTest,com.sockc.motodash.DeviceOverviewTest,com.sockc.motodash.HomeOverviewTest,com.sockc.motodash.HomeEntryTest,com.sockc.motodash.NoticeInboxTest,com.sockc.motodash.CorrectionUiTest,com.sockc.motodash.Rc7IntegrationTest,com.sockc.motodash.Rc8IntegrationTest,com.sockc.motodash.AssetRc1Test,com.sockc.motodash.AssetRc2Test,com.sockc.motodash.AssetRc3Test,com.sockc.motodash.AssetRc4Test,com.sockc.motodash.NiuAssetScopeTest,com.sockc.motodash.AssetRc5Test,com.sockc.motodash.AssetDevicePageTest,com.sockc.motodash.AssetBackupTest,com.sockc.motodash.AssetRc7Test,com.sockc.motodash.AssetPreflightTest,com.sockc.motodash.NiuGrantMigrationTest,com.sockc.motodash.AssetFinalGuardTest,com.sockc.motodash.AssetReviewTest,com.sockc.motodash.AssetMaintenanceFenceTest,com.sockc.motodash.LiveBackupRc84Test,com.sockc.motodash.NoticeDataRc85Test,com.sockc.motodash.CounterGapArchiveRc85Test,com.sockc.motodash.CounterGapArchiveRc86Test,com.sockc.motodash.BatteryEngineRc86StoreTest,com.sockc.motodash.BatteryEngineRc87StoreTest,com.sockc.motodash.SmartPresenceSettingsTest,com.sockc.motodash.CapacityPromptWorkflowTest,com.sockc.motodash.DetectorEvidenceStoreTest
+            bash scripts/export_v183_renders.sh
+            bash scripts/export_ui_rc1_renders.sh
+            bash scripts/export_ui_rc2_renders.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v0.35-asset-smart-rc8.18-real-render
+          path: theme-render/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: asset-rc8.18-regression-test-report
+          path: app/build/reports/androidTests/connected/
+          if-no-files-found: warn
+
+
+
+
+
+
+
