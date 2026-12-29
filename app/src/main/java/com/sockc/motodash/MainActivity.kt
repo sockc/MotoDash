@@ -966,6 +966,10 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     fun openDevice(kind:String){deviceFocus=kind;tab=3}
     var batteryTab by rememberSaveable{mutableIntStateOf(0)}
     val pageControls=remember(tab,batteryTab,pack){PanelControls()}
+    val rideHistoryFilter=rememberSaveable(saver=HistoryFilterState.Saver){HistoryFilterState(HistoryDateSelection.day(java.time.LocalDate.now()))}
+    val chargeHistoryFilter=rememberSaveable(saver=HistoryFilterState.Saver){HistoryFilterState(HistoryDateSelection.day(java.time.LocalDate.now()))}
+    var statsAssetVehicle by rememberSaveable{mutableStateOf<String?>(null)}
+    var statsAssetBattery by rememberSaveable{mutableStateOf<String?>(null)}
     var statsSettings by remember(tab){mutableStateOf(false)}
     var logTab by rememberSaveable(pack){mutableIntStateOf(0)}
     val mainScrolls=key(pack){List(4){rememberScrollState()}}
@@ -1080,12 +1084,21 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                     if(assetCatalog!=null){AssetBatteryPicker(assetCatalog);AssetBatterySourcePicker(sources,pack){pickedSource=it}}
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                         Column(Modifier.weight(1f)){
-                            Text("电池 "+(if(viewing!=null&&assetCatalog!=null)assetCatalog.name(AssetRef(AssetKind.BATTERY,viewing))else pack?.takeLast(8)?:"未选择"),fontSize=19.sp,fontWeight=FontWeight.Bold)
-                            val stamp=if(b!=null)System.currentTimeMillis()-(displayNow-d.batteryAt).coerceAtLeast(0L) else cachedBattery?.capturedAt
-                            Text(stamp?.let{"更新 "+formatBatteryTime(it)}?:"尚无读取记录",fontSize=11.sp,color=muted)
+                            Text(if(batteryTab==1)"充电" else "电池 "+(if(viewing!=null&&assetCatalog!=null)assetCatalog.name(AssetRef(AssetKind.BATTERY,viewing))else pack?.takeLast(8)?:"未选择"),fontSize=19.sp,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                            if(batteryTab!=1){
+                                val stamp=if(b!=null)System.currentTimeMillis()-(displayNow-d.batteryAt).coerceAtLeast(0L) else cachedBattery?.capturedAt
+                                Text(stamp?.let{"更新 "+formatBatteryTime(it)}?:"尚无读取记录",fontSize=11.sp,color=muted)
+                            }
                         }
-                        Box(Modifier.widthIn(max=100.dp)){StatusLabel(if(b!=null)"BMS 在线" else if(cachedBattery!=null)"历史快照" else "BMS 离线",b!=null)}
-                        PanelTools(batteryControls,batteryTab==1,batteryMenu)
+                        if(batteryTab==1)HistoryDateNavigator(chargeHistoryFilter.selection,batteryControls.filterReady,{batteryControls.filterOpen=true},chargeHistoryFilter::select,Modifier.weight(1.5f))
+                        else Box(Modifier.widthIn(max=100.dp)){StatusLabel(if(b!=null)"BMS 在线" else if(cachedBattery!=null)"历史快照" else "BMS 离线",b!=null)}
+                        PanelTools(batteryMenu)
+                    }
+                    if(batteryTab==1)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        val stamp=if(b!=null)System.currentTimeMillis()-(displayNow-d.batteryAt).coerceAtLeast(0L) else cachedBattery?.capturedAt
+                        val name=if(viewing!=null&&assetCatalog!=null)assetCatalog.name(AssetRef(AssetKind.BATTERY,viewing)) else pack?.takeLast(8)?:"未选择"
+                        Text("电池 "+name+" · "+(stamp?.let{"更新 "+formatBatteryTime(it)}?:"尚无读取记录"),Modifier.weight(1f),fontSize=11.sp,color=muted)
+                        StatusLabel(if(b!=null)"BMS 在线" else if(cachedBattery!=null)"历史快照" else "BMS 离线",b!=null)
                     }
                     BatteryPages(Modifier.weight(1f),pack,batteryTab,localScrolls,bg,{batteryTab=it}){selectedPage->
                         when(selectedPage){
@@ -1093,8 +1106,8 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                                 DetailDisclosure("独立计算与 BMS 对照"){BatteryEnginePanel(viewEngine,b?:cachedBattery?.battery,selectedBattery,b!=null,prefs)}
                             }
                             1->{ChargingPanel(b,speed,session=charge,selected=selectedBattery)
-                                if(assetCatalog==null)SessionPanel(sessions,combined,d.session,pack,true,controls=batteryControls)
-                                else if(assetHistory!=null&&viewing!=null)SessionPanel(sessions,assetHistory.records,d.session,null,true,assetHistory,AssetHistoryFilter(battery=viewing),batteryControls)
+                                if(assetCatalog==null)SessionPanel(sessions,combined,d.session,pack,true,controls=batteryControls,dateFilter=chargeHistoryFilter)
+                                else if(assetHistory!=null&&viewing!=null)SessionPanel(sessions,assetHistory.records,d.session,null,true,assetHistory,AssetHistoryFilter(battery=viewing),batteryControls,chargeHistoryFilter)
                             }
                             2->{if(assetHistory!=null&&viewing!=null)AssetBatteryAggregate(assetHistory,viewing)
                                 BatteryEnergyPanel(pack,b,combined,d.tripLive,d.session,sessions.loaded,bills,links,batteryControls)
@@ -1119,10 +1132,10 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                     HomeMonitorHeader(homeMonitor,DevicePresentation.bms(d,b!=null),{homeMonitor=HomeMonitorPage.OVERVIEW},{homeMonitor=it})
                 else if(tab!=0&&tab!=3&&(tab!=4||settingsPage.isEmpty()))Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
                     Text(if(tab==4)"设置" else labels[tab],fontSize=20.sp,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
-                    if(tab!=4){
-                        Box(Modifier.widthIn(max=130.dp)){StatusLabel(if(b!=null)"BMS 在线 · "+batteryMode(b) else d.status,b!=null)}
-                        if(tab==2)PanelTools(pageControls,true,listOf(PanelMenuItem("定位与行程记录"){statsSettings=true})+historyMenu(pageControls,false))
-                    }
+                    if(tab==2){
+                        HistoryDateNavigator(rideHistoryFilter.selection,pageControls.filterReady,{pageControls.filterOpen=true},rideHistoryFilter::select,Modifier.weight(1.8f))
+                        PanelTools(listOf(PanelMenuItem("定位与行程记录"){statsSettings=true})+historyMenu(pageControls,false))
+                    }else if(tab!=4)Box(Modifier.widthIn(max=130.dp)){StatusLabel(if(b!=null)"BMS 在线 · "+batteryMode(b) else d.status,b!=null)}
                 }
                 when(tab){
                     0->when(homeMonitor){
@@ -1152,8 +1165,12 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                     }
                     2->Column(Modifier.fillMaxWidth().testTag("statistics-history-content"),verticalArrangement=Arrangement.spacedBy(6.dp)){
                         if(statsSettings)AlertDialog(onDismissRequest={statsSettings=false},title={Text("定位与行程记录")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(5.dp)){Rc4RideSettings()}},confirmButton={TextButton({statsSettings=false}){Text("关闭")}})
-                        if(assetCatalog==null)SessionPanel(sessions,combined,d.session,pack,controls=pageControls)
-                        else if(assetHistory!=null){var filter by remember{mutableStateOf(AssetHistoryFilter())};AssetHistoryFilters(assetCatalog){filter=it};SessionPanel(sessions,assetHistory.records,d.session,null,false,assetHistory,filter,pageControls)}
+                        if(assetCatalog==null)SessionPanel(sessions,combined,d.session,pack,controls=pageControls,dateFilter=rideHistoryFilter)
+                        else if(assetHistory!=null){
+                            val filter=AssetHistoryFilter(assetCatalog.vehicles.firstOrNull{it.id.value==statsAssetVehicle}?.id,assetCatalog.batteries.firstOrNull{it.id.value==statsAssetBattery}?.id)
+                            AssetHistoryFilters(assetCatalog,filter){next->statsAssetVehicle=next.vehicle?.value;statsAssetBattery=next.battery?.value;rideHistoryFilter.resetPage()}
+                            SessionPanel(sessions,assetHistory.records,d.session,null,false,assetHistory,filter,pageControls,rideHistoryFilter)
+                        }
                         else Text("正在读取资产历史…")
                     }
                     3->DeviceOverview(d,vehicle,b!=null,settings,update,onScan,onConnect,onStop,onVehicle,displayNow,openAa={
@@ -1241,24 +1258,15 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
 internal class PanelControls{
     var filterReady by mutableStateOf(false)
     var filterOpen by mutableStateOf(false)
-    var filterActive by mutableStateOf(false)
     var command by mutableStateOf<String?>(null)
     var hasRows by mutableStateOf(false)
     var reportAvailable by mutableStateOf(false)
     var capacityAvailable by mutableStateOf(false)
 }
 internal data class PanelMenuItem(val label:String,val enabled:Boolean=true,val action:()->Unit)
-@Composable internal fun PanelTools(controls:PanelControls,search:Boolean,items:List<PanelMenuItem>){
+@Composable internal fun PanelTools(items:List<PanelMenuItem>){
     var open by remember{mutableStateOf(false)}
     Row(verticalAlignment=Alignment.CenterVertically){
-        if(search)IconButton(onClick={controls.filterOpen=true},enabled=controls.filterReady,modifier=Modifier.size(40.dp).testTag("history-filter").semantics{contentDescription="日期 / 搜索 / 排序"}){
-            val tint=if(controls.filterActive)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-            Canvas(Modifier.size(22.dp)){
-                val u=size.width/24f
-                drawCircle(tint,7*u,Offset(10*u,10*u),style=Stroke(2*u))
-                drawLine(tint,Offset(15*u,15*u),Offset(21*u,21*u),2*u,StrokeCap.Round)
-            }
-        }
         if(items.isNotEmpty())Box{
             IconButton(onClick={open=true},modifier=Modifier.size(40.dp).testTag("page-menu").semantics{contentDescription="页面操作"}){
                 val tint=MaterialTheme.colorScheme.onSurface
@@ -1294,13 +1302,11 @@ private fun historyMenu(controls:PanelControls,charge:Boolean):List<PanelMenuIte
     }
 }
 
-@Composable private fun SessionPanel(history:SessionHistory,all:List<SessionRecord>,active:SessionRecord?,pack:String?,chargeOnly:Boolean=false,assetHistory:AssetHistorySnapshot?=null,assetFilter:AssetHistoryFilter=AssetHistoryFilter(),controls:PanelControls){
+@Composable private fun SessionPanel(history:SessionHistory,all:List<SessionRecord>,active:SessionRecord?,pack:String?,chargeOnly:Boolean=false,assetHistory:AssetHistorySnapshot?=null,assetFilter:AssetHistoryFilter=AssetHistoryFilter(),controls:PanelControls,dateFilter:HistoryFilterState){
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
-    var period by rememberSaveable{mutableIntStateOf(0)}
-    var showAll by rememberSaveable{mutableStateOf(false)}
-    var page by rememberSaveable{mutableIntStateOf(0)}
-    var selected by rememberSaveable{mutableStateOf<String?>(null)}
+    var page by dateFilter::page
+    var selected by dateFilter::selectedId
     var csv by remember{mutableStateOf<String?>(null)}
     val export=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")){uri->
         val content=csv;csv=null
@@ -1320,9 +1326,6 @@ private fun historyMenu(controls:PanelControls,charge:Boolean):List<PanelMenuIte
     LaunchedEffect(history.loaded,refresh,assetHistory){val result=withContext(Dispatchers.IO){runCatching{assetHistory?.records?:SessionStore.all(context)}};fullRows=result.getOrNull();loadError=result.isFailure}
     if(fullRows==null){SideEffect{controls.hasRows=false;controls.filterReady=false;controls.filterOpen=false};Text(if(loadError)"完整历史读取失败" else "正在读取完整历史…",color=muted);TextButton({refresh++}){Text("重试")};return}
     val nowDate=java.time.LocalDate.now()
-    var from by rememberSaveable{mutableStateOf(nowDate.minusDays(6).toString())}
-    var to by rememberSaveable{mutableStateOf(nowDate.toString())}
-    val wall=System.currentTimeMillis()
     val bills by ChargeBills.state.collectAsState()
     val links by ChargeGrouping.state.collectAsState()
     LaunchedEffect(Unit){ChargeBills.load(context);ChargeGrouping.load(context)}
@@ -1330,17 +1333,14 @@ private fun historyMenu(controls:PanelControls,charge:Boolean):List<PanelMenuIte
     val assetSummary=remember(assetHistory,assetFilter,original,links,bills){assetHistory?.index?.summarize(original,assetFilter,bills,links)}
     val raw=assetSummary?.raw?.map{it.record}?:original
     val grouped=remember(assetSummary,raw,links,bills){assetSummary?.logical?:ChargeContinuity.group(raw,links,bills.keys)}
-    val packRows=if(showAll||pack==null)grouped else grouped.filter{it.pack==pack}
-    val start=runCatching{java.time.LocalDate.parse(from)}.getOrNull()
-    val end=runCatching{java.time.LocalDate.parse(to)}.getOrNull()
-    val periodRows=when(period){0->SessionStats.day(packRows,wall,false);1->SessionStats.day(packRows,wall,true);2->packRows
-        3->packRows.filter{java.time.Instant.ofEpochMilli(it.start).atZone(java.time.ZoneId.systemDefault()).toLocalDate() in nowDate.minusDays(6)..nowDate}
-        else->if(start==null||end==null||start>end)emptyList() else packRows.filter{java.time.Instant.ofEpochMilli(it.start).atZone(java.time.ZoneId.systemDefault()).toLocalDate() in start..end}}
+    val packRows=if(dateFilter.showAll||pack==null)grouped else grouped.filter{it.pack==pack}
+    val selection=dateFilter.selection
+    val periodRows=packRows.filter{selection.contains(HistoryCalendarTotals.day(it.start))}
     val rows=periodRows.filter{it.kind==(if(chargeOnly)SessionKind.CHARGE else SessionKind.RIDE)}
     val cycles=remember(packRows,bills){ChargeAccounting.cycles(packRows,bills)}
     val totals=SessionStats.totals(rows)
-    var historyQuery by rememberSaveable{mutableStateOf("")}
-    var historySort by rememberSaveable{mutableIntStateOf(0)}
+    val historyQuery=dateFilter.query
+    val historySort=dateFilter.sort.coerceIn(0,if(chargeOnly)1 else 3)
     val filteredHistory=remember(rows,historyQuery,historySort){
         val q=historyQuery.trim().lowercase()
         val matched=rows.filter{q.isEmpty()||it.pack.takeLast(8).lowercase().contains(q)||StatsReports.day(it).toString().contains(q)||it.id.lowercase().contains(q)||
@@ -1354,36 +1354,14 @@ private fun historyMenu(controls:PanelControls,charge:Boolean):List<PanelMenuIte
     assetSummary?.takeIf{it.unconfirmedRows>0}?.let{Text("归属待确认 "+it.unconfirmedRows+" 条（仅在全部资产中显示）",fontSize=11.sp,color=muted)}
     Text(if(!history.loaded)"正在读取数据库" else history.error?:"自动记录 · 仅统计实际收到的数据",color=if(history.error!=null)amber else muted,fontSize=12.sp)
     active?.takeIf{it.kind==(if(chargeOnly)SessionKind.CHARGE else SessionKind.RIDE)}?.let{Text("● "+if(it.kind==SessionKind.RIDE)"骑行记录中" else if(it.evidence?.chargeProof?.phase==ChargePhase.PAUSED)"充电暂停 · 等待确认" else "充电/回充记录中",color=mint,fontSize=12.sp)}
-    val dateOrder=listOf(0,3,1,2,4)
-    val dateLabels=listOf("今日","近7天","本月","全部","自定义")
     val sortLabels=if(chargeOnly)listOf("最新","最早")else listOf("最新","最早","最长骑行","最省电（可信）")
-    SideEffect{
-        controls.hasRows=rows.isNotEmpty()
-        controls.filterReady=true
-        controls.filterActive=period!=0||showAll||historyQuery.isNotBlank()||historySort!=0
+    SideEffect{controls.hasRows=rows.isNotEmpty();controls.filterReady=true}
+    Text(listOfNotNull(if(pack!=null)if(dateFilter.showAll)"全部电池"else "当前电池 · "+pack.takeLast(8) else null,
+        sortLabels.getOrNull(historySort),historyQuery.takeIf{it.isNotBlank()}?.let{"搜索："+it},"记录 "+filteredHistory.size+" 条").joinToString(" · "),fontSize=11.sp,color=muted)
+    if(controls.filterOpen){
+        val calendarValues=remember(packRows,bills,chargeOnly){HistoryCalendarTotals.daily(packRows,chargeOnly,bills.keys)}
+        HistoryCalendarDialog(dateFilter,calendarValues,chargeOnly,pack,nowDate){controls.filterOpen=false}
     }
-    val periodLabel=if(period==4)"$from → $to" else dateLabels[dateOrder.indexOf(period).coerceAtLeast(0)]
-    Text(listOfNotNull(periodLabel,if(pack!=null)if(showAll)"全部电池"else "当前电池 · "+pack.takeLast(8) else null,
-        sortLabels.getOrNull(historySort),historyQuery.takeIf{it.isNotBlank()}?.let{"搜索："+it}, "记录 "+filteredHistory.size+" 条").joinToString(" · "),fontSize=11.sp,color=muted)
-    if(period==4&&(start==null||end==null||start>end))Text("请输入有效日期范围",color=amber,fontSize=11.sp)
-    if(controls.filterOpen)AlertDialog(onDismissRequest={controls.filterOpen=false},title={Text("日期与历史筛选")},text={
-        Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(5.dp)){
-            if(pack!=null)Row(verticalAlignment=Alignment.CenterVertically){
-                Text(if(showAll)"全部电池" else "当前电池 · "+pack.takeLast(8),modifier=Modifier.weight(1f),fontSize=12.sp)
-                TextButton(onClick={showAll=!showAll;page=0;selected=null}){Text(if(showAll)"仅当前" else "查看全部")}
-            }
-            Tabs(dateLabels,dateOrder.indexOf(period)){period=dateOrder[it];page=0;selected=null}
-            if(period==4){
-                DateField("开始日期",from,Modifier.fillMaxWidth()){from=it;page=0;selected=null}
-                DateField("结束日期",to,Modifier.fillMaxWidth()){to=it;page=0;selected=null}
-                if(start==null||end==null||start>end)Text("请输入有效日期范围",color=amber,fontSize=11.sp)
-            }
-            OutlinedTextField(historyQuery,{historyQuery=it;page=0;selected=null},singleLine=true,label={Text("日期 / 电池 / 类型")},modifier=Modifier.fillMaxWidth().testTag("history-query"))
-            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                sortLabels.forEachIndexed{i,label->FilterChip(selected=historySort==i,onClick={historySort=i;page=0;selected=null},label={Text(label)})}
-            }
-        }
-    },confirmButton={TextButton(onClick={controls.filterOpen=false}){Text("完成")}},dismissButton={TextButton(onClick={period=0;showAll=false;historyQuery="";historySort=0;page=0;selected=null}){Text("重置")}})
     // Export launchers stay mounted at page scope while menu/dialog is dismissed.
     val sessionCsv=rememberCsvExportAction("MotoDash-charge-sessions.csv"){w->w.write(ChargeAccounting.csv(rows,raw,bills){r->runCatching{BmsArchiveStore.chargePauseEvidence(context,r.pack,raw.filter{it.id in ChargeContinuity.rawIds(r)})}.getOrNull()})}
     val rawCsv=rememberCsvExportAction("MotoDash-charge-raw-segments.csv"){w->val ids=rows.flatMap{ChargeContinuity.rawIds(it)}.toSet();w.write(SessionStats.csv(raw.filter{it.id in ids}))}
@@ -1410,13 +1388,13 @@ private fun historyMenu(controls:PanelControls,charge:Boolean):List<PanelMenuIte
             StatsMetric("高可信净电耗",fmt(totals.whPerKm,1)+" Wh/km",Modifier.weight(1f))
             StatsMetric("百公里净耗",fmt(totals.whPerKm?.div(10),2)+" kWh",Modifier.weight(1f))
         }
-        AdvancedStatsPanel(rows,if(showAll)null else pack,bills)
+        AdvancedStatsPanel(rows,if(dateFilter.showAll)null else pack,bills)
         UiHelp("骑行里程由有效原车或定位速度积分估算；放电量不扣回充，净电耗扣除骑行期间充入（来源可能未知）。跨日记录按开始日期归类。","统计口径")
     }else{
         ChargeTotals(rows,bills)
         val liveGroup=grouped.firstOrNull{r->r.kind==SessionKind.CHARGE&&active?.id?.let{it in ChargeContinuity.rawIds(r)}==true}
         liveGroup?.let{r->Text("本次会话（含恢复段） · 实测 "+chargeDuration(r.seconds)+" · "+fmt(r.chargeAh,3)+" Ah · "+fmt(r.chargeWh/1000,3)+" kWh",color=mint,fontSize=12.sp)}
-        DetailDisclosure("充电趋势 / 日历"){ChargeTrends(rows,bills);CalendarReportPanel(packRows.filter{it.kind==SessionKind.CHARGE},rows,bills,true){day->period=4;from=day.toString();to=day.toString();page=0;selected=null}}
+        DetailDisclosure("充电趋势与统计报告"){ChargeTrends(rows,bills);CalendarReportPanel(packRows.filter{it.kind==SessionKind.CHARGE},rows,bills,true)}
     }
     if(chargeOnly)ChargeLedgerSummary(periodRows,bills,cycles)
     else DetailDisclosure("骑行实际成本 · 已对账周期"){
@@ -1426,8 +1404,8 @@ private fun historyMenu(controls:PanelControls,charge:Boolean):List<PanelMenuIte
         costCycles.forEach{c->Text(formatBatteryTime(c.end)+" · "+fmt(c.km,2)+" km · "+fmt(c.actualCostPer100,2)+" 元/100km",fontSize=12.sp)}
         Text("费用来源：电池页充电账单",fontSize=11.sp,color=muted)
     }
-    if(!chargeOnly)DetailDisclosure("骑行日历与统计报告"){
-        CalendarReportPanel(packRows.filter{it.kind==SessionKind.RIDE},rows,emptyMap()){day->period=4;from=day.toString();to=day.toString();page=0;selected=null}
+    if(!chargeOnly)DetailDisclosure("骑行趋势与统计报告"){
+        CalendarReportPanel(packRows.filter{it.kind==SessionKind.RIDE},rows,emptyMap())
     }
     if(filteredHistory.isEmpty())Text("暂无记录 · 骑行或充电后自动生成",fontSize=12.sp,color=muted)
     val dateFormat=remember{java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(java.time.ZoneId.systemDefault())}
@@ -2906,38 +2884,8 @@ class DemoActivity:ComponentActivity(){
     }
 
 }
-@Composable private fun CalendarReportPanel(allRows:List<SessionRecord>,rows:List<SessionRecord>,bills:Map<String,ChargeBill>,chargeOnly:Boolean=false,onDay:(java.time.LocalDate)->Unit){
+@Composable private fun CalendarReportPanel(allRows:List<SessionRecord>,rows:List<SessionRecord>,bills:Map<String,ChargeBill>,chargeOnly:Boolean=false){
     val today=java.time.LocalDate.now()
-    var monthText by rememberSaveable{mutableStateOf(java.time.YearMonth.from(today).toString())}
-    val month=java.time.YearMonth.parse(monthText)
-    var picked by rememberSaveable{mutableStateOf(today.toString())}
-    val daily=remember(allRows){StatsReports.groups(allRows,0)}
-    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
-        TextButton(onClick={monthText=month.minusMonths(1).toString()}){Text("上月")}
-        Text(month.toString(),fontWeight=FontWeight.Bold)
-        TextButton(onClick={monthText=month.plusMonths(1).toString()}){Text("下月")}
-    }
-    Row(Modifier.fillMaxWidth()){listOf("一","二","三","四","五","六","日").forEach{Text(it,Modifier.weight(1f),fontSize=11.sp,textAlign=androidx.compose.ui.text.style.TextAlign.Center)}}
-    val offset=month.atDay(1).dayOfWeek.value-1
-    val cells=List(offset+month.lengthOfMonth()){n->if(n<offset)null else month.atDay(n-offset+1)}
-    cells.chunked(7).forEach{week->
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(2.dp)){
-            (week+List(7-week.size){null}).forEach{date->
-                if(date==null)Spacer(Modifier.weight(1f))else{
-                    val value=StatsReports.totals(daily[date].orEmpty(),bills)
-                    Box(Modifier.weight(1f).heightIn(min=44.dp).background(if(date.toString()==picked)mint.copy(alpha=.22f) else panel,RoundedCornerShape(6.dp)).clickable{picked=date.toString();onDay(date)}.padding(2.dp),contentAlignment=Alignment.Center){
-                        Column(horizontalAlignment=Alignment.CenterHorizontally){
-                            Text(date.dayOfMonth.toString(),fontSize=12.sp,fontWeight=if(date.toString()==picked)FontWeight.Bold else FontWeight.Normal)
-                            if(daily[date]!=null)Text(if(value.km>0)fmt(value.km,1)+"km" else "充入",fontSize=9.sp,color=mint,maxLines=1)
-                        }
-                    }
-                }
-            }
-        }
-    }
-    val day=runCatching{java.time.LocalDate.parse(picked)}.getOrDefault(today)
-    val d=StatsReports.totals(daily[day].orEmpty(),bills)
-    Text(if(chargeOnly)"$day · 充入 "+fmt(d.chargedWh/1000,3)+" kWh · 实付 "+fmt(d.actualFee,2)+" 元" else "$day · "+fmt(d.km,2)+" km · "+fmt(d.netWh/1000,3)+" kWh · "+fmt(d.netAh,2)+" Ah",fontSize=12.sp)
     var period by rememberSaveable{mutableIntStateOf(0)}
     var metric by rememberSaveable{mutableIntStateOf(0)}
     val names=if(chargeOnly)listOf("充入电能","实付费用") else listOf("里程","净耗 Ah","净耗 kWh","净电耗","电效","骑行实测时长")

@@ -92,17 +92,68 @@ class BatteryPagesTest{
     }
     @Test fun contextualHistoryToolsKeepActionsBehindMenu(){
         val controls=PanelControls().apply{filterReady=true}
+        val filter=HistoryFilterState(HistoryDateSelection.day(java.time.LocalDate.of(2026,1,31)))
         compose.setContent{
-            MaterialTheme{
-                PanelTools(controls,true,listOf(PanelMenuItem("导出当前筛选 CSV"){controls.command="history-csv"}))
-            }
+            MaterialTheme{Row{
+                HistoryDateNavigator(filter.selection,true,{controls.filterOpen=true},filter::select,Modifier.weight(1f))
+                PanelTools(listOf(PanelMenuItem("导出当前筛选 CSV"){controls.command="history-csv"}))
+            }}
         }
         compose.onNodeWithText("导出当前筛选 CSV").assertDoesNotExist()
-        compose.onNodeWithTag("history-filter").performClick()
+        compose.onNodeWithTag("history-filter").assertDoesNotExist()
+        compose.onNodeWithTag("history-date").performClick()
         compose.runOnIdle{assertTrue(controls.filterOpen)}
+        compose.onNodeWithTag("history-date-next").performClick()
+        compose.runOnIdle{assertEquals(java.time.LocalDate.of(2026,2,1),filter.selection.from)}
+        compose.onNodeWithTag("history-date").performTouchInput{swipeRight()}
+        compose.runOnIdle{assertEquals(java.time.LocalDate.of(2026,1,31),filter.selection.from)}
         compose.onNodeWithTag("page-menu").performClick()
         compose.onNodeWithText("导出当前筛选 CSV").performClick()
         compose.runOnIdle{assertEquals("history-csv",controls.command)}
         compose.onNodeWithText("导出当前筛选 CSV").assertDoesNotExist()
+    }
+    @Test fun dayRangeCanCrossMonthsAndCancelIncompleteSelection(){
+        val first=java.time.LocalDate.of(2024,2,29)
+        val state=HistoryFilterState(HistoryDateSelection.day(first))
+        val second=first.plusDays(1)
+        var open by mutableStateOf(true)
+        compose.setContent{
+            MaterialTheme{
+                HistoryDateNavigator(state.selection,true,{open=true},state::select)
+                if(open)HistoryCalendarDialog(state,mapOf(first to HistoryCalendarValue(15.2,1),second to HistoryCalendarValue(3.0,1)),false,null,first){open=false}
+            }
+        }
+        compose.onNodeWithTag("calendar-range").performClick()
+        compose.onNodeWithTag("calendar-day-"+first).performScrollTo().performClick()
+        compose.onNodeWithText("完成").assertIsNotEnabled()
+        compose.runOnIdle{assertEquals(HistoryDateSelection.day(first),state.selection)}
+        compose.onNodeWithTag("calendar-month-next").performClick()
+        compose.onNodeWithTag("calendar-day-"+second).performScrollTo().performClick()
+        compose.runOnIdle{assertEquals(HistoryDateSelection.range(first,second),state.selection)}
+        compose.onNodeWithTag("calendar-sort-2").performScrollTo().performClick()
+        compose.onNodeWithText("完成").performClick()
+        compose.runOnIdle{assertEquals(2,state.sort)}
+        compose.onNodeWithTag("history-date-next").performClick()
+        compose.runOnIdle{assertEquals(HistoryDateSelection.range(second.plusDays(1),second.plusDays(2)),state.selection)}
+    }
+    @Test fun separateHistoryFilterStatesSaveAndRestore(){
+        val restoration=androidx.compose.ui.test.junit4.StateRestorationTester(compose)
+        val first=java.time.LocalDate.of(2026,1,1)
+        lateinit var ride:HistoryFilterState
+        lateinit var charge:HistoryFilterState
+        restoration.setContent{
+            ride=androidx.compose.runtime.saveable.rememberSaveable(saver=HistoryFilterState.Saver){HistoryFilterState(HistoryDateSelection.day(first))}
+            charge=androidx.compose.runtime.saveable.rememberSaveable(saver=HistoryFilterState.Saver){HistoryFilterState(HistoryDateSelection.day(first))}
+            Text(ride.selection.label+" / "+charge.selection.label)
+        }
+        compose.runOnIdle{
+            ride.select(HistoryDateSelection.month(first));ride.sort=3;ride.query="ride"
+            charge.select(HistoryDateSelection.year(2025));charge.sort=1;charge.query="charge"
+        }
+        restoration.emulateSavedInstanceStateRestore()
+        compose.runOnIdle{
+            assertEquals(HistoryDateSelection.month(first),ride.selection);assertEquals(3,ride.sort);assertEquals("ride",ride.query)
+            assertEquals(HistoryDateSelection.year(2025),charge.selection);assertEquals(1,charge.sort);assertEquals("charge",charge.query)
+        }
     }
 }

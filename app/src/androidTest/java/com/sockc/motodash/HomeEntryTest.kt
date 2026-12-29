@@ -42,4 +42,29 @@ class HomeEntryTest{
         compose.waitUntil(10000){compose.onAllNodesWithText("出行与能耗统计").fetchSemanticsNodes().isNotEmpty()}
         compose.onNodeWithText("出行与能耗统计").assertExists()
     }
+    @Test fun realStatsAndChargeHeadersUseIndependentCalendarScopes(){
+        val today=java.time.LocalDate.now()
+        val month=java.time.YearMonth.from(today)
+        compose.onNodeWithText("统计").performClick()
+        compose.waitUntil(10000){runCatching{compose.onNodeWithTag("history-date").assertIsEnabled()}.isSuccess}
+        compose.onNodeWithTag("history-filter").assertDoesNotExist()
+        compose.onNodeWithTag("history-date").assertTextEquals(today.toString()).performClick()
+        compose.onNodeWithTag("calendar-mode-month").performClick()
+        compose.onNodeWithTag("calendar-month-"+month).performScrollTo().performClick()
+        compose.onNodeWithText("完成").performClick()
+        compose.onNodeWithTag("history-date").assertTextEquals(month.toString())
+        compose.onNodeWithText("电池").performClick()
+        compose.onNodeWithTag("battery-tab-1").performTouchInput{click()}
+        compose.waitUntil(10000){runCatching{compose.onNodeWithTag("history-date").assertIsEnabled()}.isSuccess}
+        compose.onNodeWithTag("history-date").assertTextEquals(today.toString()).performClick()
+        compose.onNodeWithTag("calendar-mode-all").performClick()
+        compose.onNodeWithText("完成").performClick()
+        compose.onNodeWithTag("history-date").assertTextEquals("全部日期")
+        compose.onNodeWithTag("history-date-prev").assertIsNotEnabled()
+        compose.onNodeWithTag("history-date-next").assertIsNotEnabled()
+        compose.onNodeWithText("统计").performClick()
+        compose.onNodeWithTag("history-date").assertTextEquals(month.toString())
+        compose.onNodeWithText("电池").performClick()
+        compose.onNodeWithTag("history-date").assertTextEquals("全部日期")
+    }
 }
