@@ -164,8 +164,9 @@ final class RootOps {
     }
     Task foreground(){return parseTask(run(foregroundScript()+"printf 'front=%s\\n' \"$front\"",5));}
     static final class TaskCheck {
-        final Task task;final String reason;
-        TaskCheck(Task t,String r){task=t;reason=r;}
+        final Task task;final String reason,powerDetail;
+        TaskCheck(Task t,String r){this(t,r,"");}
+        TaskCheck(Task t,String r,String d){task=t;reason=r;powerDetail=d;}
     }
     TaskCheck foregroundTimedCheck(){
         Result r=run(guardedForegroundScript(false)+"printf 'front=%s\\n' \"$front\"",2);
@@ -174,13 +175,51 @@ final class RootOps {
     }
     Task foregroundTimed(){return foregroundTimedCheck().task;}
     Task lockedFocusTimed(){return parseTask(run(guardedForegroundScript(true)+"printf 'front=%s\\n' \"$front\"",2));}
-    /** Launch-only power guard. A recognized opposite mode is not a Root error.
-     * Conflicting/unknown dumpsys values are never treated as an unlocked or dark phone.
-     * The existing stricter stop guard is intentionally untouched. */
+    /** Launch-only portable shell power parser. Do not depend on OEM awk behavior,
+     * and never infer the phone display from Android Auto's virtual power group.
+     * Unknown, conflicting and transitional evidence fail closed. */
     static String launchPowerScript(boolean lockedDark){
-        return "power=$(dumpsys power) || exit 68; "+
-            "wake=$(printf '%s\\n' \"$power\" | awk '/^[[:space:]]*mWakefulness[[:space:]]*=/ {v=$0; sub(/^[[:space:]]*mWakefulness[[:space:]]*=[[:space:]]*/,\"\",v); sub(/[[:space:]]*$/,\"\",v); if(v!=\"Awake\"&&v!=\"Asleep\"&&v!=\"Dozing\"&&v!=\"Dreaming\") bad=1; else if(!seen[v]++) {n++;state=v}} END {if(bad||n!=1) exit 1; print state}') || exit 67; "+
-            (lockedDark?"case \"$wake\" in Asleep|Dozing) ;; *) exit 63;; esac; ":"case \"$wake\" in Awake) ;; *) exit 63;; esac; ");
+        String parse=
+            "wake=; hal=; group=; gw=; gi=; primary=0; "+
+            "while IFS= read -r row || [ -n \"$row\" ]; do "+
+            "raw=$row; row=${row#\"${row%%[![:space:]]*}\"}; row=${row%\"${row##*[![:space:]]}\"}; "+
+            "case \"$row\" in "+
+            "'Wakefulness Session Power Group powerGroupId: 0') primary=$((primary+1)); group=0; [ $primary -eq 1 ] || { echo PRIMARY_CONFLICT; exit; };; "+
+            "'Wakefulness Session Power Group powerGroupId:'*) group=other;; "+
+            "mWakefulnessChanging=*) case \"$raw\" in '   '*) continue;; esac; v=${row#*=}; case \"$v\" in true) echo TRANSITION; exit;; false) ;; *) echo TRANSITION_UNKNOWN; exit;; esac;; "+
+            "mWakefulness=*|mWakefulness[[:space:]]*=*) case \"$raw\" in '   '*) continue;; esac; v=${row#*=}; v=${v#\"${v%%[![:space:]]*}\"}; "+
+            "case \"$v\" in Awake|Asleep|Dozing|Dreaming) ;; *) echo GLOBAL_UNKNOWN; exit;; esac; "+
+            "[ -z \"$wake\" ] || [ \"$wake\" = \"$v\" ] || { echo GLOBAL_CONFLICT; exit; }; wake=$v;; "+
+            "mHalInteractiveModeEnabled=*|mHalInteractiveModeEnabled[[:space:]]*=*) case \"$raw\" in '   '*) continue;; esac; v=${row#*=}; v=${v#\"${v%%[![:space:]]*}\"}; "+
+            "case \"$v\" in true|false) ;; *) echo HAL_UNKNOWN; exit;; esac; "+
+            "[ -z \"$hal\" ] || [ \"$hal\" = \"$v\" ] || { echo HAL_CONFLICT; exit; }; hal=$v;; "+
+            "'current wakefulness:'*) if [ \"$group\" = 0 ]; then v=${row#*:}; v=${v#\"${v%%[![:space:]]*}\"}; "+
+            "case \"$v\" in 0) v=Asleep;; 1) v=Awake;; 2) v=Dreaming;; 3) v=Dozing;; *) echo PRIMARY_UNKNOWN; exit;; esac; "+
+            "[ -z \"$gw\" ] || [ \"$gw\" = \"$v\" ] || { echo PRIMARY_CONFLICT; exit; }; gw=$v; fi;; "+
+            "mIsInteractive:*|mIsInteractive=*) if [ \"$group\" = 0 ]; then v=${row#*[:=]}; v=${v#\"${v%%[![:space:]]*}\"}; "+
+            "case \"$v\" in true|false) ;; *) echo PRIMARY_UNKNOWN; exit;; esac; "+
+            "[ -z \"$gi\" ] || [ \"$gi\" = \"$v\" ] || { echo PRIMARY_CONFLICT; exit; }; gi=$v; fi;; "+
+            "esac; done; "+
+            "if [ -n \"$wake\" ]; then "+
+            "[ -z \"$gw\" ] || [ \"$gw\" = \"$wake\" ] || { echo PRIMARY_GLOBAL_CONFLICT; exit; }; source=GLOBAL; "+
+            "elif [ \"$primary\" = 1 ] && [ -n \"$gw\" ] && [ -n \"$gi\" ] && [ -n \"$hal\" ]; then wake=$gw; source=PRIMARY; "+
+            "else echo MISSING_GLOBAL; exit; fi; "+
+            "case \"$wake\" in Awake) expected=true;; Asleep|Dozing) expected=false;; Dreaming) echo GLOBAL_Dreaming; exit;; esac; "+
+            "[ -z \"$hal\" ] || [ \"$hal\" = \"$expected\" ] || { echo HAL_MODE_CONFLICT; exit; }; "+
+            "[ -z \"$gi\" ] || [ \"$gi\" = \"$expected\" ] || { echo PRIMARY_INTERACTIVE_CONFLICT; exit; }; "+
+            "printf '%s_%s\\n' \"$source\" \"$wake\"";
+        return "power=$(dumpsys power) || { echo md_power=QUERY_FAILED; exit 68; }; "+
+            "wake=$(printf '%s\\n' \"$power\" | ( "+parse+" )) || { echo md_power=PARSER_FAILED; exit 67; }; "+
+            "case \"$wake\" in GLOBAL_Awake|GLOBAL_Asleep|GLOBAL_Dozing|GLOBAL_Dreaming|PRIMARY_Awake|PRIMARY_Asleep|PRIMARY_Dozing) ;; "+
+            "GLOBAL_UNKNOWN|GLOBAL_CONFLICT|HAL_UNKNOWN|HAL_CONFLICT|HAL_MODE_CONFLICT|TRANSITION|TRANSITION_UNKNOWN|PRIMARY_UNKNOWN|PRIMARY_CONFLICT|PRIMARY_GLOBAL_CONFLICT|PRIMARY_INTERACTIVE_CONFLICT|MISSING_GLOBAL) echo md_power=\"$wake\"; exit 67;; "+
+            "*) echo md_power=PARSER_FAILED; exit 67;; esac; "+
+            (lockedDark?"case \"$wake\" in *_Asleep|*_Dozing) ;; *) echo md_power=\"$wake\"; exit 63;; esac; ":"case \"$wake\" in *_Awake) ;; *) echo md_power=\"$wake\"; exit 63;; esac; ");
+    }
+    static String powerDiagnostic(Result r){
+        Matcher m=Pattern.compile("(?m)^md_power=([A-Za-z_]{1,40})$").matcher(r.output);
+        if(!m.find())return "";
+        String detail=m.group(1);
+        return m.find()?"AMBIGUOUS_DIAGNOSTIC":detail;
     }
     /** Same foreground proof used for the initial launch snapshot and final shell guard. */
     TaskCheck launchTaskCheck(boolean lockedDark){
@@ -189,7 +228,7 @@ final class RootOps {
         String reason=task!=null?"EXACT_PHYSICAL_TASK":r.code==65?"KNOWN_NO_PHYSICAL_TASK":
             r.code==63?"POWER_MODE_CHANGED":r.code==67?"POWER_UNRECOGNIZED":r.code==68?"POWER_QUERY_FAILED":
             r.code==61?"AMBIGUOUS_OR_UNRECOGNIZED_PHYSICAL_TASK":"ROOT_OR_PARSE_"+r.code;
-        return new TaskCheck(task,reason);
+        return new TaskCheck(task,reason,powerDiagnostic(r));
     }
     static String timedLauncherCommand(String component,String category,Task previous){return timedLauncherCommand(component,category,previous,false);}
     static String timedLauncherCommand(String component,String category,Task previous,boolean lockedFocus){
@@ -673,3 +712,4 @@ final class RootOps {
         return cmd==null?new State(false,"官方UID不可核验",false):parseVerifiedStopped(run(cmd,3));
     }
 }
+
