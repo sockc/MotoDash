@@ -36,6 +36,8 @@ internal object ConfigBackup{
             else->error("Unsupported configuration")
         }
     }
+    internal fun instrumentKey(key:String)=(key.startsWith("aa_")||key in setOf("metric_order","metric_hidden"))&&type(key)!=null
+    internal fun instrumentValue(key:String,value:Any):Any{require(instrumentKey(key));return normalize(key,value)}
     data class Preview(val added:Int,val conflicts:Int,val same:Int,val wallpapers:Int,val wallpaperConflicts:Int)
     data class Status(val busy:Boolean=false,val message:String="",val preview:Preview?=null)
     private data class Payload(val settings:Map<String,Any>,val images:Map<String,ByteArray>)

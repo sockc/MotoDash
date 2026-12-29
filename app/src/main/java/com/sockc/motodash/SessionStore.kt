@@ -94,6 +94,7 @@ object SessionStore{
                     check(d.insertWithOnConflict("points",null,point,SQLiteDatabase.CONFLICT_REPLACE)!=-1L)}
                     d.setTransactionSuccessful()
                 }finally{d.endTransaction()}
+                if(owner!=null)AssetProjectionCache.remember(owner.ownership())
                 rows(d)
             }.onSuccess{state.value=SessionHistory(it,true)}.onFailure{state.value=state.value.copy(error="本地历史写入失败；后续检查点将重试")}
         }

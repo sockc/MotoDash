@@ -83,8 +83,18 @@ internal object AssetSwitchCoordinator{
                 require(!pendingOpenCharge(c)){"存在未完成充电会话，请先核验结束"}
                 check(prefs(c).edit().putBoolean(PENDING,true).commit())
                 val result=try{
+                    val cache=AssetVehicleProfiles.cacheId(c)
+                    val instrument=if(command is AssetCommand.SelectVehicle&&cache!=null)AssetVehicleProfiles.capture(c)else null
                     SessionStore.backupAccess(c){db->
-                        AssetCatalogTransaction.apply(db,expected,command,System.currentTimeMillis(),true){catalog,targets->AssetSwitchJournal.write(db,catalog,targets)}
+                        val old=AssetRepository(db).selection().vehicle
+                        if(command is AssetCommand.SelectVehicle&&old!=null)require(cache==old){"当前车辆仪表配置尚未核验"}
+                        AssetCatalogTransaction.apply(db,expected,command,System.currentTimeMillis(),true){catalog,targets->
+                            if(old!=catalog.selection.vehicle){
+                                if(old!=null&&instrument!=null)AssetVehicleProfiles.save(db,old,instrument,System.currentTimeMillis())
+                                catalog.selection.vehicle?.let{id->if(AssetVehicleProfiles.read(db,id)==null)AssetVehicleProfiles.save(db,id,AssetVehicleProfiles.empty(),System.currentTimeMillis())}
+                            }
+                            AssetSwitchJournal.write(db,catalog,targets)
+                        }
                     }
                 }catch(e:Throwable){
                     // No asset transaction committed on validation failure.
@@ -96,19 +106,27 @@ internal object AssetSwitchCoordinator{
                 result
             }
             if(oldScope!=NiuVehicleScope.selected(c))NiuAutoSession.revokeRuntime("车辆绑定切换 · 原运行授权已结束")
+            val p=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
+            MonitorService.verifiedVehicleSpeed.value=null
+            MonitorService.data.value=Dashboard(chosen=p.getString("address",null),status="资产已选择 · 等待连接")
+            VehicleProbeService.state.value=VehicleState(selectedAddress=p.getString(VehicleProbeService.SAVED_ADDRESS,null),selectedName=p.getString(VehicleProbeService.SAVED_NAME,null))
             Result.success(next)
         }catch(e:Throwable){Result.failure(e)}finally{busy.set(false)}
     }
     private fun replay(c:Context){
-        val intent=SessionStore.backupAccess(c){db->
+        val (intent,profile)=SessionStore.backupAccess(c){db->
             val catalog=AssetCatalog.read(AssetRepository(db))
             val targets=AssetConnectionTargets.from(CaptureTopology.resolve(AssetRepository(db),System.currentTimeMillis()),catalog)
             val journal=AssetSwitchJournal.read(db)
-            if(journal?.pending==true){require(journal.revision==catalog.revision&&journal.targets==targets){"待恢复关系已变化"};journal}
+            val intent=if(journal?.pending==true){require(journal.revision==catalog.revision&&journal.targets==targets){"待恢复关系已变化"};journal}
             else AssetSwitchIntent(catalog.revision,targets,false)
+            val id=catalog.selection.vehicle
+            val raw=id?.let{AssetVehicleProfiles.read(db,it)}
+            intent to (id to raw)
         }
+        if(AssetVehicleProfiles.cacheId(c)!=profile.first)AssetVehicleProfiles.applyCache(c,profile.first,profile.second?:AssetVehicleProfiles.empty())
         check(syncTargets(c,intent.targets)){"连接缓存保存失败，保持采集关闭"}
-        if(intent.pending)SessionStore.backupAccess(c){db->AssetSwitchJournal.acknowledge(db,intent.revision)}
+        SessionStore.backupAccess(c){db->if(intent.pending)AssetSwitchJournal.acknowledge(db,intent.revision);AssetProjectionCache.install(db)}
         check(prefs(c).edit().remove(PENDING).commit())
     }
     suspend fun recover(c:Context):Result<Unit> = withContext(Dispatchers.Main.immediate){

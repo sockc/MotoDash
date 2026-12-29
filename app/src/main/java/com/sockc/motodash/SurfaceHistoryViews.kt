@@ -8,10 +8,10 @@ data class SurfacePeriod(val count:Int,val km:Double,val netAh:Double?,val netWh
 data class SurfaceHistoryViews(val today:SurfacePeriod,val week:SurfacePeriod,val daily:List<Pair<String,Double?>>,val cycle:SurfaceCycle?)
 data class SurfaceCycle(val anchor:Long,val km:Double,val ah:Double?,val wh:Double,val rides:Int,val incomplete:Boolean,val inAh:Double?,val outAh:Double?)
 object SurfaceHistorySummary{
-    fun summarize(rows:List<SessionRecord>,pack:String,wall:Long,activeId:String?,bills:Map<String,ChargeBill>,links:Map<String,ChargeLink>,b:Battery?,zone:ZoneId=ZoneId.systemDefault()):SurfaceHistoryViews{
+    fun summarize(rows:List<SessionRecord>,pack:String,wall:Long,activeId:String?,bills:Map<String,ChargeBill>,links:Map<String,ChargeLink>,b:Battery?,zone:ZoneId=ZoneId.systemDefault(),rideOverride:List<SessionRecord>?=null):SurfaceHistoryViews{
         val today=Instant.ofEpochMilli(wall).atZone(zone).toLocalDate()
         val all=rows.filter{it.pack==pack}.distinctBy{it.id}
-        val rides=all.filter{it.kind==SessionKind.RIDE}
+        val rides=(rideOverride?:all).filter{it.kind==SessionKind.RIDE}.distinctBy{it.id}
         fun dates(start:LocalDate,end:LocalDate)=rides.filter{StatsReports.day(it,zone) in start..end}
         fun period(rs:List<SessionRecord>):SurfacePeriod{
             val t=StatsReports.totals(rs,emptyMap())

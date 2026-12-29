@@ -89,6 +89,7 @@ internal object AssetCaptureRuntime{
             val next=CaptureTopology.resolve(AssetRepository(db),at)
             val endpoint=next.endpoint(source)
             if(endpoint!=null&&endpoint.address==address?.uppercase(java.util.Locale.ROOT))AssetCaptureRegistry.register(db,endpoint.scope,at)
+            AssetProjectionCache.install(db)
             next
         }
         val r=router?:AssetCaptureRouter(topology).also{router=it}

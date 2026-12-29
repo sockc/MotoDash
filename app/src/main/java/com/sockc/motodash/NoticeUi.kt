@@ -28,10 +28,14 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-@Composable internal fun NoticeInbox(state:NoticeState,livePack:String?,close:()->Unit,open:(NoticeEntry)->Unit,markAll:()->Unit,history:()->Unit,settings:()->Unit){
+@Composable internal fun NoticeInbox(state:NoticeState,livePack:String?,close:()->Unit,open:(NoticeEntry)->Unit,markAll:()->Unit,history:()->Unit,settings:()->Unit,assetCatalog:AssetCatalog?=null,assetHistory:AssetHistorySnapshot?=null){
     var category by rememberSaveable{mutableStateOf<String?>(null)}
     var unreadOnly by rememberSaveable{mutableStateOf(false)}
-    val rows=remember(state.rows,category,unreadOnly){state.visibleRows.filter{(!unreadOnly||!it.read)&&(category==null||it.kind.category.name==category)}}
+    var assetFilter by remember{mutableStateOf(AssetHistoryFilter())}
+    val raw=remember(state.rows,category,unreadOnly){state.visibleRows.filter{(!unreadOnly||!it.read)&&(category==null||it.kind.category.name==category)}}
+    val attributed=remember(assetHistory,assetFilter,raw){assetHistory?.let{AssetHistoryReader.notices(it,raw,assetFilter)}}
+    val rows=attributed?.map{it.value}?:raw
+    val owners=attributed?.associate{it.value.id to it.owner}.orEmpty()
     BackHandler(onBack=close)
     Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background){
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal=10.dp,vertical=6.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
@@ -45,6 +49,7 @@ import androidx.compose.ui.unit.sp
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick=markAll,enabled=state.unread>0){Text("全部已读")}
             }
+            if(assetCatalog!=null&&assetHistory!=null)AssetHistoryFilters(assetCatalog){assetFilter=it}
             Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp)){
                 FilterChip(category==null,{category=null},label={Text("全部")})
                 NoticeCategory.entries.forEach{k->FilterChip(category==k.name,{category=k.name},label={Text(k.label)})}
@@ -71,7 +76,9 @@ import androidx.compose.ui.unit.sp
                                 Text(n.kind.category.label,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Text(n.detail,fontSize=12.sp)
-                            Text(homeTime(n.at)+" · 电池 "+n.pack.takeLast(8)+(if(n.count>1)" · ${n.count} 次观察" else ""),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            val owner=owners[n.id]
+                            val label=if(assetCatalog!=null&&owner!=null){if(owner.confirmed)listOfNotNull(owner.vehicle?.let{assetCatalog.name(AssetRef(AssetKind.VEHICLE,it))},owner.battery?.let{assetCatalog.name(AssetRef(AssetKind.BATTERY,it))}).joinToString(" · ").ifBlank{"已归属"}else "历史归属待确认"}else "电池 "+n.pack.takeLast(8)
+                            Text(homeTime(n.at)+" · "+label+(if(n.count>1)" · ${n.count} 次观察" else ""),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                             when{
                                 n.resolvedAt!=null->Text("已观察恢复 · "+homeTime(n.resolvedAt),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                                 n.open->Text(if(livePack==n.pack)"最近观测尚未恢复" else "最近观测异常 · 当前状态未知",fontSize=11.sp,color=metricToneColor(tone))

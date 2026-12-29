@@ -1,0 +1,83 @@
+package com.sockc.motodash
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@Composable internal fun rememberAssetHistory(catalog:AssetCatalog?,history:SessionHistory):AssetHistorySnapshot?{
+    val c=LocalContext.current
+    val snapshot by produceState<AssetHistorySnapshot?>(null,catalog?.revision,history.rows){
+        if(catalog!=null)value=withContext(Dispatchers.IO){runCatching{AssetHistoryReader.snapshot(c)}.getOrNull()}
+        else value=null
+    }
+    return snapshot
+}
+@Composable private fun AssetChoice(label:String,choices:List<Pair<AssetId?,String>>,value:AssetId?,tag:String,onChange:(AssetId?)->Unit){
+    var open by remember{mutableStateOf(false)}
+    Box{
+        OutlinedButton({open=true},modifier=Modifier.testTag(tag)){Text(label+"："+(choices.firstOrNull{it.first==value}?.second?:"全部"),fontSize=12.sp,maxLines=1)}
+        DropdownMenu(open,{open=false}){
+            choices.forEach{(id,title)->DropdownMenuItem(text={Text(title)},onClick={open=false;onChange(id)})}
+        }
+    }
+}
+@Composable internal fun AssetHistoryFilters(catalog:AssetCatalog,onFilter:(AssetHistoryFilter)->Unit){
+    var vehicle by rememberSaveable{mutableStateOf<String?>(null)}
+    var battery by rememberSaveable{mutableStateOf<String?>(null)}
+    val v=catalog.vehicles.firstOrNull{it.id.value==vehicle}?.id
+    val b=catalog.batteries.firstOrNull{it.id.value==battery}?.id
+    val filter=AssetHistoryFilter(v,b)
+    LaunchedEffect(filter){onFilter(filter)}
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        AssetChoice("车辆",listOf(null to "全部")+catalog.vehicles.map{it.id to (it.name+if(it.archivedAt!=null)"（归档）"else "")},v,"asset-stat-vehicle"){vehicle=it?.value}
+        AssetChoice("电池",listOf(null to "全部")+catalog.batteries.map{it.id to (it.name+if(it.archivedAt!=null)"（归档）"else "")},b,"asset-stat-battery"){battery=it?.value}
+    }
+}
+@Composable internal fun AssetBatteryPicker(catalog:AssetCatalog){
+    val c=LocalContext.current;val scope=rememberCoroutineScope()
+    var error by remember{mutableStateOf<String?>(null)}
+    val viewed=catalog.selection.viewedBattery?:catalog.selection.monitoredBattery
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+        AssetChoice("查看",catalog.batteries.map{it.id to (it.name+if(it.archivedAt!=null)"（归档）"else "")},viewed,"asset-battery-picker"){id->
+            scope.launch{AssetCatalogService.apply(c,catalog.revision,AssetCommand.ViewBattery(id)).onFailure{error=it.message}}
+        }
+        Text(if(viewed==catalog.selection.monitoredBattery)"当前监控电池" else "历史查看 · 不改变连接",fontSize=11.sp,modifier=Modifier.padding(start=8.dp))
+    }
+    error?.let{Text(it,fontSize=11.sp,color=MaterialTheme.colorScheme.error)}
+}
+@Composable internal fun AssetBatterySourcePicker(keys:List<String>,selected:String?,onSelect:(String)->Unit){
+    var open by remember{mutableStateOf(false)}
+    if(keys.size>1)Box{
+        OutlinedButton({open=true},modifier=Modifier.testTag("asset-raw-source")){Text("原始历史来源 · "+(selected?.takeLast(8)?:"—"),fontSize=12.sp)}
+        DropdownMenu(open,{open=false}){keys.forEachIndexed{i,k->DropdownMenuItem(text={Text("来源 "+k.takeLast(8)+if(i==0)"（最近）"else "")},onClick={open=false;onSelect(k)})}}
+    }
+}
+@Composable internal fun AssetBatteryAggregate(snapshot:AssetHistorySnapshot,battery:AssetId){
+    val c=LocalContext.current
+    val bills by ChargeBills.state.collectAsState();val links by ChargeGrouping.state.collectAsState()
+    val totals=remember(snapshot,battery,bills,links){snapshot.index.summarize(snapshot.records,AssetHistoryFilter(battery=battery),bills,links)}
+    val counters by produceState<AssetCounterSummary?>(null,snapshot,battery){value=withContext(Dispatchers.IO){runCatching{AssetCounterHistory.read(c,snapshot.index,battery)}.getOrNull()}}
+    val corrections by produceState<CorrectionTotals?>(null,snapshot,battery){
+        val now=System.currentTimeMillis()
+        value=withContext(Dispatchers.IO){runCatching{AssetHistoryReader.correctionTotals(AssetHistoryReader.corrections(c,snapshot,battery,HistoryWindow((now-30L*86400000).coerceAtLeast(0L),now)))}.getOrNull()}
+    }
+    fun n(v:Double)=String.format(java.util.Locale.ROOT,"%.2f",v)
+    Card(Modifier.fillMaxWidth().testTag("asset-battery-aggregate")){
+        Column(Modifier.padding(10.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
+            Text("电池完整历史 · 所有采集来源",fontSize=13.sp)
+            Text("骑行 ${totals.totals.rides} 次 · ${n(totals.totals.km)} km · 充入 ${n(totals.totals.chargedWh/1000)} kWh",fontSize=12.sp)
+            counters?.let{Text("累计计数证据：${it.periods.size} 周期 · 充 ${n(it.reportedInAh)} / 放 ${n(it.reportedOutAh)} Ah（不重复计入实测）",fontSize=11.sp)}
+            corrections?.let{Text("近30天容量修正：${it.groups} 组 · 净 ${n(it.net)} Ah（非真实充放电）",fontSize=11.sp)}
+        }
+    }
+}

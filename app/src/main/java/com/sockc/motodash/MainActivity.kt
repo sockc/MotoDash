@@ -210,8 +210,10 @@ class MainActivity:ComponentActivity(){
         setContent {
             var settings by remember{mutableStateOf(initial)}
             val d by MonitorService.data.collectAsState()
-            val profile=remember(d.chosen){d.chosen?.let(SessionStore::pack)}
-            var ridePrefs by remember(profile){mutableStateOf(RidePreferences.read(this,profile))}
+            val assetRevision by AssetCatalogService.revision.collectAsState()
+            LaunchedEffect(assetRevision){if(AssetCaptureRuntime.ENABLED)settings=loadSettings()}
+            val profile=remember(d.chosen,d.pack,assetRevision){if(AssetCaptureRuntime.ENABLED)AssetProjectionCache.engineKey(UnifiedEnergy.pack(d))else d.chosen?.let(SessionStore::pack)}
+            var ridePrefs by remember(profile){mutableStateOf(if(AssetCaptureRuntime.ENABLED)AssetBatteryPreferences.read(this,UnifiedEnergy.pack(d))else RidePreferences.read(this,profile))}
             var phoneTheme by remember{mutableStateOf(prefs.getString("phone_theme",null)?:if(!prefs.contains("day_theme"))"auto" else if(ridePrefs.day)"day" else "night")}
             val day=when(phoneTheme){"day"->true;"night"->false;else->!isSystemInDarkTheme()}
             SideEffect{WindowCompat.getInsetsController(window,window.decorView).apply{isAppearanceLightStatusBars=day;isAppearanceLightNavigationBars=day}}
@@ -811,12 +813,12 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
 }
 
 @Composable internal fun DeviceOverview(d:Dashboard,vehicle:VehicleState,live:Boolean,settings:DashboardSettings,update:(DashboardSettings)->Unit,
-    onScan:()->Unit,onConnect:(String,AntChannel)->Unit,onStop:()->Unit,onVehicle:(String,String?)->Unit,now:Long,openAa:()->Unit){
+    onScan:()->Unit,onConnect:(String,AntChannel)->Unit,onStop:()->Unit,onVehicle:(String,String?)->Unit,now:Long,openAa:()->Unit,onViewBattery:()->Unit={}){
     val context=LocalContext.current
     val assets=rememberAssetCatalog()
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)){
         if(assets!=null){
-            AssetManagementLive(assets,!d.active&&!vehicle.active)
+            AssetManagementLive(assets,!d.active&&!vehicle.active,onViewBattery)
             DeviceDisclosure("当前连接操作","BMS / 原车"){VehiclePanel(vehicle,onVehicle);ConnectionPanel(d,live,onScan,onConnect,onStop)}
         }else{
             VehiclePanel(vehicle,onVehicle)
@@ -869,19 +871,24 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     val speedEstimated=DisplaySpeed.estimated(d,displayNow)!=null
     val combined=remember(sessions.rows,d.session){SessionStats.combined(sessions.rows,d.session)}
     val chosenPack=remember(d.chosen){d.chosen?.let(SessionStore::pack)}
-    val pack=d.pack?:chosenPack
+    val pack=if(AssetCaptureRuntime.ENABLED)UnifiedEnergy.pack(d)else d.pack?:chosenPack
     val context=LocalContext.current
+    val assetCatalog=rememberAssetCatalog()
+    val assetHistory=rememberAssetHistory(assetCatalog,sessions)
+    if(AssetCaptureRuntime.ENABLED&&assetCatalog==null){Text("正在核验资产身份…");return}
     val offline by produceState<Pair<String?,OfflineBattery?>?>(null,pack,b!=null){value=pack to if(b==null)withContext(Dispatchers.IO){BatterySnapshotStore.read(context,pack)}else null}
     val cachedBattery=offline?.takeIf{b==null&&it.first==pack}?.second
     val learning by RangeLearningStore.state.collectAsState()
-    val rangeProfile=remember(learning,pack){RangeLearningStore.prediction(context,pack,System.currentTimeMillis())}
+    val rangeKey=AssetProjectionCache.rangeKey(pack)
+    val rangeProfile=remember(learning,rangeKey){RangeLearningStore.prediction(context,rangeKey,System.currentTimeMillis())}
     val consumption=UnifiedEnergy.overall(rangeProfile,sessions.rows,d.session,pack).consumption
     val trip=d.tripLive?.takeIf{it.pack==pack}
     val engineStates by BatteryEngineStore.state.collectAsState()
     val engineMode by BatteryEngineStore.modeRevision.collectAsState()
-    LaunchedEffect(pack){BatteryEngineStore.load(context,pack)}
+    val enginePack=AssetProjectionCache.engineKey(pack)
+    LaunchedEffect(enginePack){BatteryEngineStore.load(context,enginePack)}
     val rawAt=if(b!=null)System.currentTimeMillis()-(displayNow-d.batteryAt).coerceAtLeast(0L)else cachedBattery?.capturedAt
-    val selectedBattery=remember(engineStates,engineMode,b,cachedBattery,pack,rawAt){BatteryEngineStore.display(context,pack,b?:cachedBattery?.battery,rawAt,b!=null)}
+    val selectedBattery=remember(engineStates,engineMode,b,cachedBattery,enginePack,rawAt){BatteryEngineStore.display(context,enginePack,b?:cachedBattery?.battery,rawAt,b!=null)}
     val m=Metrics(b,speed,d,consumption,prefs,trip=trip,speedEstimated=speedEstimated,batteryDisplay=selectedBattery)
     var full by rememberSaveable{mutableStateOf(false)}
     val conf=LocalConfiguration.current
@@ -889,7 +896,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     val labels=listOf("首页","电池","统计","设备","设置")
     var instrument by rememberSaveable{mutableStateOf(false)}
     BackHandler(tab==0&&instrument){instrument=false}
-    val vehicleName=vehicle.selectedName?:context.getSharedPreferences("motodash",Context.MODE_PRIVATE).getString(VehicleProbeService.SAVED_NAME,null)?:"我的车辆"
+    val vehicleName=assetCatalog?.let{a->listOfNotNull(a.selection.vehicle?.let{a.name(AssetRef(AssetKind.VEHICLE,it))},a.selection.monitoredBattery?.let{a.name(AssetRef(AssetKind.BATTERY,it))}).joinToString(" · ").ifBlank{"未选择资产"}}?:vehicle.selectedName?:context.getSharedPreferences("motodash",Context.MODE_PRIVATE).getString(VehicleProbeService.SAVED_NAME,null)?:"我的车辆"
     var historyTab by rememberSaveable{mutableStateOf(false)}
     var batteryTab by rememberSaveable{mutableIntStateOf(0)}
     var logTab by rememberSaveable(pack){mutableIntStateOf(0)}
@@ -932,7 +939,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         LaunchedEffect(Unit){withContext(Dispatchers.IO){NoticeCenter.reconcileHistorical(context)}}
         NoticeInbox(noticeState,pack.takeIf{b!=null},{noticeOpen=false;noticeDetail=null},{openNotice(it)},
             {NoticeCenter.allRead(context)},{noticeOpen=false;noticeDetail=null;batteryTab=4;logTab=1;tab=1},
-            {noticeOpen=false;noticeDetail=null;settingsFromNotice=true;settingsPage="通知与提醒";tab=4})
+            {noticeOpen=false;noticeDetail=null;settingsFromNotice=true;settingsPage="通知与提醒";tab=4},assetCatalog,assetHistory)
         noticeDetail?.let{n->
             val focus=n.focus
             if(focus!=null)EventInspectorDialog(n.pack,focus){noticeDetail=null}
@@ -950,37 +957,71 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         Row(Modifier.fillMaxSize().padding(inset)){
             if(wide)NavigationRail(containerColor=panel){labels.forEachIndexed{i,label->NavigationRailItem(selected=tab==i,onClick={if(i==0){instrument=false};if(i!=tab){settingsFromDevice=false;settingsFromNotice=false;tab=i}},icon={NavGlyph(i,tab==i)},label={Text(label,fontSize=10.sp)})}}
             if(tab==1){
+                val activePack=pack
+                val activeB=b
+                val activeSpeed=speed
+                val originalCached=cachedBattery
+                val originalDisplay=selectedBattery
+                val currentDashboard=d
+                val viewing=assetCatalog?.selection?.let{it.viewedBattery?:it.monitoredBattery}
+                val sources=if(viewing!=null&&assetHistory!=null)assetHistory.index.scopes.values.filter{it.scope.battery==viewing}.sortedByDescending{it.from}.map{it.scope.storageKey}else emptyList()
+                var pickedSource by rememberSaveable(viewing?.value){mutableStateOf<String?>(null)}
+                val viewPack=if(assetCatalog!=null)pickedSource?.takeIf{it in sources}?:activePack?.takeIf{it in sources}?:sources.firstOrNull()else activePack
+                val viewLive=activeB!=null&&viewPack==activePack&&(assetCatalog==null||viewing==assetCatalog.selection.monitoredBattery)
+                val b=activeB.takeIf{viewLive}
+                val speed=if(assetCatalog==null)activeSpeed else activeSpeed.takeIf{viewLive}
+                val pack=viewPack
+                val offlineView by produceState<OfflineBattery?>(null,viewPack,viewLive){
+                    value=if(assetCatalog!=null&&!viewLive&&viewPack!=null)withContext(Dispatchers.IO){BatterySnapshotStore.read(context,viewPack)}else null
+                }
+                val cachedBattery=if(assetCatalog==null)originalCached else offlineView
+                val viewEngine=if(assetCatalog!=null)viewing?.let(AssetModelKeys::engine)else pack
+                val displayRawAt=if(viewLive)rawAt else cachedBattery?.capturedAt
+                val selectedBattery=if(assetCatalog==null)originalDisplay else if(viewPack!=sources.firstOrNull()&&!viewLive)BatteryEngine.display(null,cachedBattery?.battery,displayRawAt,BatterySource.BMS,false)
+                    else BatteryEngineStore.display(context,viewEngine,b?:cachedBattery?.battery,displayRawAt,viewLive)
+                val legacyPrefs=prefs
+                var assetPrefs by remember(viewEngine){mutableStateOf(if(assetCatalog==null)legacyPrefs else AssetBatteryPreferences.forBattery(context,viewing,assetCatalog))}
+                val prefs=if(assetCatalog==null)legacyPrefs else assetPrefs
+                val onPrefs:(RidePreferences)->Unit=if(assetCatalog==null)updatePrefs else {p->assetPrefs=p;p.save(context,viewEngine)}
+                val d=if(assetCatalog==null||viewLive)currentDashboard else currentDashboard.copy(battery=null,batteryAt=0,session=null,tripLive=null,logs=AntLogPage(),pack=pack)
+                val charge=liveCharge.takeIf{viewLive}
+                val localLogScrolls=if(assetCatalog!=null)key(pack,"assetlogs"){List(3){rememberScrollState()}}else logScrolls
+                val localScrolls=if(assetCatalog!=null)key(pack,"assetpages"){List(4){rememberScrollState()}}+localLogScrolls[logTab.coerceIn(0,2)]else batteryScrolls
                 Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal=10.dp,vertical=6.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
+                    if(assetCatalog!=null){AssetBatteryPicker(assetCatalog);AssetBatterySourcePicker(sources,pack){pickedSource=it}}
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                         Column(Modifier.weight(1f)){
-                            Text("电池 "+(pack?.takeLast(8)?:"未选择"),fontSize=19.sp,fontWeight=FontWeight.Bold)
+                            Text("电池 "+(if(viewing!=null&&assetCatalog!=null)assetCatalog.name(AssetRef(AssetKind.BATTERY,viewing))else pack?.takeLast(8)?:"未选择"),fontSize=19.sp,fontWeight=FontWeight.Bold)
                             val stamp=if(b!=null)System.currentTimeMillis()-(displayNow-d.batteryAt).coerceAtLeast(0L) else cachedBattery?.capturedAt
                             Text(stamp?.let{"更新 "+formatBatteryTime(it)}?:"尚无读取记录",fontSize=11.sp,color=muted)
                         }
                         StatusLabel(if(b!=null)"BMS 在线" else if(cachedBattery!=null)"历史快照" else "BMS 离线",b!=null)
                     }
-                    BatteryPages(Modifier.weight(1f),pack,batteryTab,batteryScrolls,bg,{batteryTab=it}){selectedPage->
+                    BatteryPages(Modifier.weight(1f),pack,batteryTab,localScrolls,bg,{batteryTab=it}){selectedPage->
                         when(selectedPage){
                             0->{BatteryPanel(b?:cachedBattery?.battery,wide,b!=null,speed,prefs,selectedBattery)
-                                DetailDisclosure("独立计算与 BMS 对照"){BatteryEnginePanel(pack,b?:cachedBattery?.battery,selectedBattery,b!=null,prefs)}
-                                DetailDisclosure("电池参数"){RideSettings(prefs,updatePrefs,pack,!d.active&&!vehicle.active,onDemo,"battery")}
-                                DetailDisclosure("电池提醒"){RideSettings(prefs,updatePrefs,pack,!d.active&&!vehicle.active,onDemo,"alerts")}
+                                DetailDisclosure("独立计算与 BMS 对照"){BatteryEnginePanel(viewEngine,b?:cachedBattery?.battery,selectedBattery,b!=null,prefs)}
+                                DetailDisclosure("电池参数"){RideSettings(prefs,onPrefs,viewEngine,!d.active&&!vehicle.active,onDemo,"battery")}
+                                DetailDisclosure("电池提醒"){RideSettings(prefs,onPrefs,viewEngine,!d.active&&!vehicle.active,onDemo,"alerts")}
                             }
-                            1->{ChargingPanel(b,speed,session=liveCharge,selected=selectedBattery)
+                            1->{ChargingPanel(b,speed,session=charge,selected=selectedBattery)
                                 DetailDisclosure("电价设置"){ElectricityPriceSettings()}
-                                SessionPanel(sessions,combined,d.session,pack,true)
+                                if(assetCatalog==null)SessionPanel(sessions,combined,d.session,pack,true)
+                                else if(assetHistory!=null&&viewing!=null)SessionPanel(sessions,assetHistory.records,d.session,null,true,assetHistory,AssetHistoryFilter(battery=viewing))
                             }
-                            2->{BatteryEnergyPanel(pack,b,combined,d.tripLive,d.session,sessions.loaded,bills,links)
-                                Rc4RangePanel(d,prefs,pack,cachedBattery);CapacityPanel(b,pack,sessions,d.session,prefs,selectedBattery)
+                            2->{if(assetHistory!=null&&viewing!=null)AssetBatteryAggregate(assetHistory,viewing)
+                                BatteryEnergyPanel(pack,b,combined,d.tripLive,d.session,sessions.loaded,bills,links)
+                                if(assetCatalog==null)Rc4RangePanel(d,prefs,pack,cachedBattery);CapacityPanel(b,pack,sessions,d.session,prefs,selectedBattery)
                             }
-                            3->{CorrectionStatsPanel(pack);BatteryReportPanel(pack,b?:cachedBattery?.battery,b!=null,cachedBattery?.capturedAt,prefs)
+                            3->{if(assetHistory!=null&&viewing!=null)AssetBatteryAggregate(assetHistory,viewing)
+                                CorrectionStatsPanel(pack);BatteryReportPanel(pack,b?:cachedBattery?.battery,b!=null,cachedBattery?.capturedAt,prefs)
                                 if(pack!=null)IndependentCapacityPanel(b,pack,prefs.ratedAh);BatteryHealthPanel(b,pack)
                             }
                             4->{BatterySectionTabs(listOf("BMS日志","报警历史","采样/事件"),logTab,"battery-log",bg,{logTab=it})
                                 key(logTab){when(logTab){
                                     0->AntLogPanel(d.logs,b!=null,pack,onReadLogs,onStopLogs)
                                     1->AlarmHistoryPanel(pack,b)
-                                    2->{BatteryEngineEvents(pack);BatteryTelemetryPanel(pack,scroll=logScrolls[2])}
+                                    2->{BatteryEngineEvents(viewEngine);BatteryTelemetryPanel(pack,scroll=localLogScrolls[2])}
                                 }}
                             }
                         }
@@ -1019,11 +1060,15 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                             FilterChip(selected=!historyTab,onClick={historyTab=false},label={Text("实时曲线")})
                             FilterChip(selected=historyTab,onClick={historyTab=true},label={Text("骑行统计")})
                         }
-                        if(historyTab)SessionPanel(sessions,combined,d.session,pack) else Trends(d,displayNow,wide)
+                        if(historyTab){
+                            if(assetCatalog==null)SessionPanel(sessions,combined,d.session,pack)
+                            else if(assetHistory!=null){var filter by remember{mutableStateOf(AssetHistoryFilter())};AssetHistoryFilters(assetCatalog){filter=it};SessionPanel(sessions,assetHistory.records,d.session,null,false,assetHistory,filter)}
+                            else Text("正在读取资产历史…")
+                        }else Trends(d,displayNow,wide)
                     }
-                    3->DeviceOverview(d,vehicle,b!=null,settings,update,onScan,onConnect,onStop,onVehicle,displayNow){
+                    3->DeviceOverview(d,vehicle,b!=null,settings,update,onScan,onConnect,onStop,onVehicle,displayNow,openAa={
                         settingsFromDevice=true;settingsPage="Android Auto";tab=4
-                    }
+                    },onViewBattery={batteryTab=0;tab=1})
                     4->SettingsPanel(settings,update,prefs,updatePrefs,pack,!d.active&&!vehicle.active,onDemo,openRelease,settingsPage,{if(it.isEmpty())closeSettings() else settingsPage=it},phoneTheme,updateTheme,d.active,onReset,b?:cachedBattery?.battery,selectedBattery,b!=null)
                 }
             }
@@ -1100,7 +1145,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     UiHelp("有效日志逐条归档至本机，不上传、不清除保护板记录；无响应停止，不推断全部记录已读完，固件兼容性待核对。","同步说明")
 }
 
-@Composable private fun SessionPanel(history:SessionHistory,all:List<SessionRecord>,active:SessionRecord?,pack:String?,chargeOnly:Boolean=false){
+@Composable private fun SessionPanel(history:SessionHistory,all:List<SessionRecord>,active:SessionRecord?,pack:String?,chargeOnly:Boolean=false,assetHistory:AssetHistorySnapshot?=null,assetFilter:AssetHistoryFilter=AssetHistoryFilter()){
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
     var period by rememberSaveable{mutableIntStateOf(0)}
@@ -1123,7 +1168,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     var fullRows by remember{mutableStateOf<List<SessionRecord>?>(null)}
     var loadError by remember{mutableStateOf(false)}
     var refresh by remember{mutableIntStateOf(0)}
-    LaunchedEffect(history.loaded,refresh){val result=withContext(Dispatchers.IO){runCatching{SessionStore.all(context)}};fullRows=result.getOrNull();loadError=result.isFailure}
+    LaunchedEffect(history.loaded,refresh,assetHistory){val result=withContext(Dispatchers.IO){runCatching{assetHistory?.records?:SessionStore.all(context)}};fullRows=result.getOrNull();loadError=result.isFailure}
     if(fullRows==null){Text(if(loadError)"完整历史读取失败" else "正在读取完整历史…",color=muted);TextButton({refresh++}){Text("重试")};return}
     val nowDate=java.time.LocalDate.now()
     var from by rememberSaveable{mutableStateOf(nowDate.minusDays(6).toString())}
@@ -1132,8 +1177,10 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     val bills by ChargeBills.state.collectAsState()
     val links by ChargeGrouping.state.collectAsState()
     LaunchedEffect(Unit){ChargeBills.load(context);ChargeGrouping.load(context)}
-    val raw=remember(fullRows,all){(all+fullRows.orEmpty()).distinctBy{it.id}}
-    val grouped=remember(raw,links,bills){ChargeContinuity.group(raw,links,bills.keys)}
+    val original=remember(fullRows,all,assetHistory,active){((if(assetHistory!=null)listOfNotNull(active)else emptyList())+all+fullRows.orEmpty()).distinctBy{it.id}}
+    val assetSummary=remember(assetHistory,assetFilter,original,links,bills){assetHistory?.index?.summarize(original,assetFilter,bills,links)}
+    val raw=assetSummary?.raw?.map{it.record}?:original
+    val grouped=remember(assetSummary,raw,links,bills){assetSummary?.logical?:ChargeContinuity.group(raw,links,bills.keys)}
     val packRows=if(showAll||pack==null)grouped else grouped.filter{it.pack==pack}
     val start=runCatching{java.time.LocalDate.parse(from)}.getOrNull()
     val end=runCatching{java.time.LocalDate.parse(to)}.getOrNull()
@@ -1155,6 +1202,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     val pages=((filteredHistory.size+29)/30).coerceAtLeast(1)
     val currentPage=page.coerceIn(0,pages-1)
     Text(if(chargeOnly)"充电统计" else "出行与能耗统计",fontWeight=FontWeight.Bold)
+    assetSummary?.takeIf{it.unconfirmedRows>0}?.let{Text("归属待确认 "+it.unconfirmedRows+" 条（仅在全部资产中显示）",fontSize=11.sp,color=muted)}
     Text(if(!history.loaded)"正在读取数据库" else history.error?:"自动记录 · 仅统计实际收到的数据",color=if(history.error!=null)amber else muted,fontSize=12.sp)
     active?.takeIf{it.kind==(if(chargeOnly)SessionKind.CHARGE else SessionKind.RIDE)}?.let{Text("● "+if(it.kind==SessionKind.RIDE)"骑行记录中" else if(it.evidence?.chargeProof?.phase==ChargePhase.PAUSED)"充电暂停 · 等待确认" else "充电/回充记录中",color=mint,fontSize=12.sp)}
     if(pack!=null)Row(verticalAlignment=Alignment.CenterVertically){

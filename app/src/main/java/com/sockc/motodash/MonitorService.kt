@@ -199,7 +199,7 @@ class MonitorService:Service(){
                     healthPack=k;healthAt=t;BmsArchiveStore.saveCells(this@MonitorService,k,snapshot)
                 }
             }
-            val alertPrefs=RidePreferences.read(this@MonitorService,k)
+            val alertPrefs=AssetBatteryPreferences.read(this@MonitorService,k)
             val warning=reminders.step(t,b,alertPrefs,NoticePrefs.reminderDurations(this@MonitorService))
             if(b!=null&&k!=null){
                 val at=physicalPoint?.at?:wall-(t-d.batteryAt)
@@ -517,8 +517,8 @@ class MonitorService:Service(){
             lastBattery=b;lastBatteryAt=t;retry=0;transportFailures=0;protocolFailures=0
             snapshotFrame=frame.copyOf();snapshotWall=System.currentTimeMillis()
             val engineSample=EngineSample.from(snapshotWall,t,b)
-            val rated=RidePreferences.read(this,packKey).ratedAh
-            if(AssetCaptureRuntime.ENABLED)assetBms?.scope?.let{BatteryEngineStore.sampleAsset(this,it,engineSample,rated)}
+            val rated=AssetBatteryPreferences.read(this,packKey).ratedAh
+            if(AssetCaptureRuntime.ENABLED)assetBms?.scope?.takeIf{sc->AssetProjectionCache.current()?.catalog?.batteries?.any{it.id==sc.battery&&it.ratedMah!=null}==true}?.let{BatteryEngineStore.sampleAsset(this,it,engineSample,rated)}
             else BatteryEngineStore.sample(this,packKey,engineSample,rated)
             if(snapshotAt==0L||t-snapshotAt>=10000L){flushSnapshot();snapshotAt=t}
             data.update{it.copy(battery=b,batteryAt=t,status="BMS 已连接")}

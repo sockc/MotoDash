@@ -135,6 +135,7 @@ internal object AssetCatalogService{
         return SessionStore.backupAccess(c){d->
             require(AssetHistoryIndex.exists(d,"asset_migration_run"))
             require(d.rawQuery("SELECT state FROM asset_migration_run WHERE id=1",null).use{it.moveToFirst()&&it.getString(0)=="VERIFIED"})
+            AssetProjectionCache.install(d)
             AssetCatalog.read(AssetRepository(d))
         }
     }

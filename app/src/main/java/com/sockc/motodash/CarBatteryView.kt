@@ -16,7 +16,7 @@ data class CarBatteryView(val connection:String,val capacity:String,val power:St
         fun sample(d:Dashboard,now:Long,history:List<SessionRecord>,prefs:RidePreferences,selected:BatteryDisplay?=null,profile:RangeProfile?=null):CarBatteryView {
             val speed=d.speed?.takeIf{d.active&&LiveHistory.fresh(now,d.gpsAt)&&it.isFinite()&&it>=0}
             val speedText=fmt(speed,0)+" km/h"
-            val pack=UnifiedEnergy.pack(d)
+            val pack=AssetProjectionCache.carPack(d)
             val b=UnifiedEnergy.live(d,pack,now)
             if(b==null)return CarBatteryView(
                 if(!d.active)"停车后在手机启动监控" else "等待有效 BMS 数据",

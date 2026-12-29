@@ -108,6 +108,7 @@ internal class AssetHistoryIndex(
         if(a.battery==null||r.kind==SessionKind.RIDE&&a.vehicle==null)return AssetAttribution()
         return if(r.kind==SessionKind.CHARGE)a.copy(vehicle=null)else a
     }
+    fun withOwnership(owner:RecordOwnership)=AssetHistoryIndex(scopes,owners+((owner.type to owner.originalKey) to owner))
     fun packKeys(battery:AssetId)=scopes.filterValues{it.scope.battery==battery}.keys
     fun rows(records:List<SessionRecord>,active:SessionRecord?=null):List<OwnedSession> =
         SessionStats.combined(records,active).map{OwnedSession(it,session(it))}

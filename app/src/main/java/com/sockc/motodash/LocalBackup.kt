@@ -58,6 +58,7 @@ object LocalBackup{
     private fun export(context:Context,uri:Uri):String{
         val md=digest();var count=0L
         val assets=SessionStore.backupAccess(context){AssetBackupMetadata.hasCatalog(it)}
+        if(assets)AssetVehicleProfiles.flushCurrent(context)
         context.contentResolver.openOutputStream(uri,"wt")!!.bufferedWriter(Charsets.UTF_8).use{w->
             fun line(obj:JSONObject){val s=obj.toString()+"\n";md.update(s.toByteArray(Charsets.UTF_8));w.write(s)}
             line(JSONObject().put("format","MotoDashStream").put("version",if(assets)10 else 9))

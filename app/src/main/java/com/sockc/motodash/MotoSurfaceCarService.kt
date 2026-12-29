@@ -297,25 +297,26 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
                 val now=SystemClock.elapsedRealtime()
                 if(telemetry.needsSample(now)){
                     val d=MonitorService.data.value
-                    val pack=d.pack?:d.chosen?.let(SessionStore::pack)
+                    val pack=AssetProjectionCache.carPack(d)
                     val live=UnifiedEnergy.live(d,pack,now)!=null
                     if(snapshotPack!=pack||snapshotWasLive!=live||!live&&now-snapshotChecked>=3000){
                         snapshotPack=pack;snapshotChecked=now;snapshotWasLive=live
                         offlineSnapshot=if(live)null else BatterySnapshotStore.read(carContext,pack)
                     }
-                    val model=RangeLearningStore.prediction(carContext,pack,System.currentTimeMillis())
+                    val model=RangeLearningStore.prediction(carContext,AssetProjectionCache.rangeKey(pack),System.currentTimeMillis())
                     val raw=d.battery.takeIf{live}?:offlineSnapshot?.battery.takeIf{!live}
                     val rawAt=if(live)System.currentTimeMillis()-(now-d.batteryAt).coerceAtLeast(0L)else offlineSnapshot?.capturedAt
-                    val selected=BatteryEngineStore.display(carContext,pack,raw,rawAt,live)
+                    val selected=BatteryEngineStore.display(carContext,AssetProjectionCache.engineKey(pack),raw,rawAt,live)
                     val rows=SessionStore.state.value.rows
                     if(historyPack!=pack||historyChecked==Long.MIN_VALUE||now-historyChecked>=3000){
                         historyPack=pack;historyChecked=now
                         historyViews=pack?.takeIf{SessionStore.state.value.loaded}?.let{k->
-                            SurfaceHistorySummary.summarize((listOfNotNull(d.tripLive,d.session)+rows).distinctBy{it.id},k,System.currentTimeMillis(),d.session?.id,ChargeBills.state.value,ChargeGrouping.state.value,raw.takeIf{live})
+                            SurfaceHistorySummary.summarize((listOfNotNull(d.tripLive,d.session)+rows).distinctBy{it.id},k,System.currentTimeMillis(),d.session?.id,ChargeBills.state.value,ChargeGrouping.state.value,raw.takeIf{live},rideOverride=AssetProjectionCache.current()?.rideRows(rows,d.tripLive))
                         }
                     }
-                    val dash=BatteryEngineStore.load(carContext,pack)
-                    telemetry.update(WebDashboardSnapshot.sample(d,now,rows,RidePreferences.read(carContext,pack),allowEstimate=true,profile=model,offline=offlineSnapshot.takeIf{!live},pack=pack,selected=selected).copy(
+                    val dash=BatteryEngineStore.load(carContext,AssetProjectionCache.engineKey(pack))
+                    val renderDashboard=if(AssetCaptureRuntime.ENABLED&&pack==null)Dashboard(status="当前车辆未监控")else d
+                    telemetry.update(WebDashboardSnapshot.sample(renderDashboard,now,rows,AssetBatteryPreferences.read(carContext,pack),allowEstimate=true,profile=model,offline=offlineSnapshot.takeIf{!live},pack=pack,selected=selected).copy(
                         dashRemaining=dash?.remaining.takeIf{live},dashSoc=dash?.soc.takeIf{live},dashConfidence=dash?.confidence?.label.takeIf{live},historyViews=historyViews,gtVehicleConnected=VehicleProbeService.state.value.connected),now)
                     options=SurfaceOptions.read(carContext)
                     val prefs=carContext.getSharedPreferences("motodash",Context.MODE_PRIVATE)
@@ -340,7 +341,7 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
                     if(pageEnabled)syncNativeTab()
                     val viewport=surfaceGeometry().viewport(canvas.width,canvas.height)
                     if(viewport!=null){
-                        renderer.draw(canvas,viewport.body,viewport.wide,it,day,options,wallpaper,pages.page,viewport.dpi,pageEnabled,viewport.nativeTabs,viewport.statusBand,viewport.safe,MonitorService.data.value.extendedHistory,now,view=SurfaceViewOptions.current(carContext,pages.page))
+                        renderer.draw(canvas,viewport.body,viewport.wide,it,day,options,wallpaper,pages.page,viewport.dpi,pageEnabled,viewport.nativeTabs,viewport.statusBand,viewport.safe,(if(AssetCaptureRuntime.ENABLED&&AssetProjectionCache.carPack(MonitorService.data.value)==null)emptyList()else MonitorService.data.value.extendedHistory),now,view=SurfaceViewOptions.current(carContext,pages.page))
                         painted=true
                     }
                 }
