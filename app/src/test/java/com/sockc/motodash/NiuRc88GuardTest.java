@@ -20,6 +20,7 @@ public class NiuRc88GuardTest {
         Path log=d.resolve("am.log"),count=d.resolve("power.count"),frontCount=d.resolve("front.count");
         Files.deleteIfExists(log);Files.deleteIfExists(count);Files.deleteIfExists(frontCount);
         String cmd=RootOps.timedLaunchWithClock(RootOps.timedLauncherCommand(ENTRY,CATEGORY,previous,dark),"true");
+        if("1".equals(env.get("LARGE_DUMPS")))cmd=cmd.replace("printf ", "/usr/bin/printf ");
         ProcessBuilder b=new ProcessBuilder("sh","-c",cmd).redirectErrorStream(true);
         b.environment().put("PATH",d+":"+System.getenv("PATH"));b.environment().put("LOG",log.toString());
         b.environment().put("COUNT",count.toString());b.environment().put("FRONT_COUNT",frontCount.toString());b.environment().putAll(env);
@@ -35,7 +36,7 @@ public class NiuRc88GuardTest {
             script(d,"ps","printf 'PID NAME\\n'");
             script(d,"cat","case \"$1\" in /proc/uptime) echo '104.12 1.00';; */stat) pid=${1#/proc/}; pid=${pid%%/*}; printf '%s (sh) S' \"$pid\"; i=0; while [ $i -lt 18 ]; do printf ' 0'; i=$((i+1)); done; printf ' 10395 0\\n';; *) /bin/cat \"$@\";; esac");
             script(d,"am","echo launched > \"$LOG\"; printf 'Status: ok\\nLaunchState: COLD\\n'");
-            script(d,"dumpsys","if [ \"$1\" = power ]; then if [ -n \"${POWER_DUMP:-}\" ]; then printf '%s\\n' \"$POWER_DUMP\"; exit; fi; n=0; [ ! -f \"$COUNT\" ] || n=$(/bin/cat \"$COUNT\"); n=$((n+1)); echo \"$n\" > \"$COUNT\"; "+
+            script(d,"dumpsys","if [ \"${LARGE_DUMPS:-0}\" = 1 ]; then if [ \"$1\" = power ]; then n=4000; else n=1500; fi; awk -v n=\"$n\" 'BEGIN {for(i=0;i<n;i++) print \"  unrelated system diagnostic padding abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz\"}'; fi; if [ \"$1\" = power ]; then if [ -n \"${POWER_DUMP:-}\" ]; then printf '%s\\n' \"$POWER_DUMP\"; exit; fi; n=0; [ ! -f \"$COUNT\" ] || n=$(/bin/cat \"$COUNT\"); n=$((n+1)); echo \"$n\" > \"$COUNT\"; "+
                 "wake=${WAKE:-Awake}; if [ \"$n\" -ge \"${TRANSITION_AT:-99}\" ]; then wake=${NEXT_WAKE:-Awake}; fi; "+
                 "case \"$wake\" in UNKNOWN) echo unrelated;; CONFLICT) printf 'mWakefulness=Awake\\nmWakefulness=Asleep\\n';; ERROR) exit 1;; *) printf '  mWakefulness = %s  \\n' \"$wake\";; esac; exit; fi; "+
                 "n=0; [ ! -f \"$FRONT_COUNT\" ] || n=$(/bin/cat \"$FRONT_COUNT\"); n=$((n+1)); echo \"$n\" > \"$FRONT_COUNT\"; "+
@@ -52,6 +53,14 @@ public class NiuRc88GuardTest {
                 "  Wakefulness Session Power Group powerGroupId: 0\n    current wakefulness: 1\n    mIsInteractive: true\n"+
                 "  Wakefulness Session Power Group powerGroupId: 25\n    current wakefulness: 0\n    mIsInteractive: false";
             assertEquals(0,fixture(d,ORIGINAL,false,Map.of("POWER_DUMP",oneplus)).code);
+            // Real handset: power 388189 bytes, activities 138562 bytes.
+            // Large fixtures exceed both sizes; force external printf even on CI's
+            // shell where printf is normally a builtin. All launch gates must pass.
+            assertEquals(0,fixture(d,ORIGINAL,false,Map.of("POWER_DUMP",oneplus,"LARGE_DUMPS","1")).code);
+            assertEquals(63,fixture(d,ORIGINAL,false,Map.of("WAKE","Asleep","LARGE_DUMPS","1")).code);
+            assertEquals(64,fixture(d,ORIGINAL,false,Map.of("TASK_CHANGE_AT","2","LARGE_DUMPS","1")).code);
+            assertEquals(68,fixture(d,ORIGINAL,false,Map.of("WAKE","ERROR","LARGE_DUMPS","1")).code);
+
             assertEquals(0,fixture(d,ORIGINAL,false,Map.of("POWER_DUMP",oneplus.replace("  mWakefulness=Awake\n",""))).code);
             assertEquals(0,fixture(d,ORIGINAL,false,Map.of("POWER_DUMP",oneplus+"\n    mWakefulness=Asleep")).code);
             RootOps.Result powerConflict=fixture(d,ORIGINAL,false,Map.of("POWER_DUMP",oneplus.replace("mHalInteractiveModeEnabled=true","mHalInteractiveModeEnabled=false")));
