@@ -27,7 +27,8 @@ data class MeasuredBin(val km:Double=0.0,val wh:Double=0.0,val seconds:Double=0.
 data class CapacityRun(val start:Long,val end:Long,val charge:Boolean,val rated:Double,val startSoc:Int,val endSoc:Int,
     val startAh:Double,val endAh:Double,val startIn:Double?,val startOut:Double?,val endIn:Double?,val endOut:Double?,
     val totals:Measure=Measure(),val gaps:Int=0,val validCounters:Boolean=true,val finished:Boolean=false,
-    val trackingGaps:Boolean=false,val gapEvidence:List<CapacityGap> = emptyList(),val omittedGaps:Int=0){
+    val trackingGaps:Boolean=false,val gapEvidence:List<CapacityGap> = emptyList(),val omittedGaps:Int=0,
+    val startVoltage:Double?=null,val endVoltage:Double?=null){
     val recoveredIn get()=gapEvidence.filter{it.verified}.sumOf{it.input?:0.0}
     val recoveredOut get()=gapEvidence.filter{it.verified}.sumOf{it.output?:0.0}
     val referenceIn get()=gapEvidence.filter{!it.verified}.sumOf{it.input?:0.0}
@@ -39,7 +40,7 @@ data class CapacityRun(val start:Long,val end:Long,val charge:Boolean,val rated:
     fun finishAt(now:Long,fresh:Boolean):CapacityRun{
         if(fresh||now<=end)return copy(finished=true)
         val g=CapacityGap(end,now,null,null,false)
-        return copy(end=now,endIn=null,endOut=null,gaps=gaps+1,validCounters=false,finished=true,
+        return copy(end=now,endIn=null,endOut=null,endVoltage=null,gaps=gaps+1,validCounters=false,finished=true,
             gapEvidence=if(trackingGaps&&gapEvidence.size<512)gapEvidence+g else gapEvidence,
             omittedGaps=omittedGaps+if(trackingGaps&&gapEvidence.size>=512)1 else 0)
     }
@@ -49,7 +50,7 @@ data class CapacityRun(val start:Long,val end:Long,val charge:Boolean,val rated:
         val d=CounterReconciliation.between(end,p.wall,endIn,endOut,ci,co)
         val isGap=m==null
         val entry=CapacityGap(end,p.wall,d?.input,d?.output,verified&&d!=null&&validCounters)
-        return copy(end=p.wall,endSoc=b.soc,endAh=b.remaining,endIn=ci,endOut=co,
+        return copy(end=p.wall,endSoc=b.soc,endAh=b.remaining,endIn=ci,endOut=co,endVoltage=b.voltage,
             totals=totals+(m?:Measure()),gaps=gaps+if(isGap)1 else 0,
             validCounters=validCounters&&d!=null,
             gapEvidence=if(isGap&&trackingGaps&&gapEvidence.size<512)gapEvidence+entry else gapEvidence,

@@ -191,7 +191,8 @@ class MonitorService:Service(){
             // Recording modes affect rides only; charge and battery health remain independent.
             val historySpeed=speed?.takeIf{it.source!=SpeedSource.VEHICLE||t-it.at<=1500}
             val observed=lastPhysicalChargeObservation?.takeIf{b!=null&&d.batteryAt==lastBatteryAt}
-            if(b!=null&&k!=null&&lastPhysicalWall>0L&&d.batteryAt==lastBatteryAt)AdvancedStore.sample(this@MonitorService,k,MeasureSample(d.batteryAt,lastPhysicalWall,b,historySpeed,allow),observed)else AdvancedStore.pause(this@MonitorService)
+            val capacitySample=if(b!=null&&k!=null&&lastPhysicalWall>0L&&d.batteryAt==lastBatteryAt&&!lastPhysicalClockConflict)MeasureSample(d.batteryAt,lastPhysicalWall,b,historySpeed,allow)else null
+            if(capacitySample!=null&&k!=null)AdvancedStore.sample(this@MonitorService,k,capacitySample,observed)else AdvancedStore.pause(this@MonitorService)
             val sample=if(b!=null&&k!=null)SessionSample(k,t,wall,historySpeed?.kmh,b.power.toDouble(),b.current,b.soc,b.delta,(b.temperatures+listOf(b.mos,b.balanceTemp)).maxOrNull()?:b.mos,historySpeed?.source,b.counters.chargeAh,b.counters.dischargeAh,b.voltage,b.remaining,routeFix?.takeIf{routeEnabled&&allow&&t-routeFixElapsed in 0..2999},b.counters.chargeSeconds,historySpeed?.takeIf{kotlin.math.abs(it.at-d.batteryAt)<=1500}?.let{d.batteryAt}) else null
             val logPoints=if(b!=null&&k!=null&&lastBatteryAt==d.batteryAt&&lastBattery==b&&lastPhysicalWall>0L&&!lastPhysicalClockConflict)
                 batteryLog.step(k,d.batteryAt,lastPhysicalWall,b,lastPhysicalSpeed,allow)
@@ -210,6 +211,8 @@ class MonitorService:Service(){
             val priorCharge=charges?.captureRecord
             charges?.step(sample?.takeIf{lastPhysicalWall>0L&&d.batteryAt==lastBatteryAt}?.copy(elapsed=d.batteryAt,wall=lastPhysicalWall),
                 allow&&tracker.liveRide!=null,observed?.qualified==true,ChargeBills.state.value.keys,observed)?.forEach(::saveCharge)
+            val alertPrefs=AssetBatteryPreferences.read(this@MonitorService,k)
+            CapacityPrompts.observe(this@MonitorService,k,charges?.captureRecord,capacitySample,alertPrefs.ratedAh)
             if(k!=null&&logPoints.isNotEmpty())BmsArchiveStore.saveTelemetry(this@MonitorService,k,logPoints,deliverNotices=true,
                 gapContext=CounterGapContext(batteryLog.recoveryReason,CounterGapCharge.from(priorCharge,charges?.captureRecord),
                      batteryLog.recoveryClock,batteryLog.recoveryBaseline,requirePhysicalClock=true))
@@ -241,7 +244,6 @@ class MonitorService:Service(){
                     healthPack=k;healthAt=t;BmsArchiveStore.saveCells(this@MonitorService,k,snapshot)
                 }
             }
-            val alertPrefs=AssetBatteryPreferences.read(this@MonitorService,k)
             val warning=reminders.step(t,b,alertPrefs,NoticePrefs.reminderDurations(this@MonitorService))
             if(b!=null&&k!=null){
                 val at=physicalPoint?.at?:wall-(t-d.batteryAt)

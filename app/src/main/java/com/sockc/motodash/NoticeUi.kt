@@ -92,6 +92,7 @@ import androidx.compose.ui.unit.sp
                                 Text(n.level.label,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Text(n.detail,fontSize=12.sp)
+                            CapacityNoticeActions(n,livePack,livePack!=null)
                             val owner=owners[n.id]
                             val label=if(assetCatalog!=null&&owner!=null){if(owner.confirmed)listOfNotNull(owner.vehicle?.let{assetCatalog.name(AssetRef(AssetKind.VEHICLE,it))},owner.battery?.let{assetCatalog.name(AssetRef(AssetKind.BATTERY,it))}).joinToString(" · ").ifBlank{"已归属"}else "历史归属待确认"}else if(n.pack==livePack)"当前监控电池" else "历史电池 "+n.pack.takeLast(8)
                             Text(homeTime(n.at)+" · "+n.kind.category.label+" · "+label+(if(n.count>1)" · ${n.count} 次观察" else ""),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)

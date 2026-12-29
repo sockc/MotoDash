@@ -927,9 +927,10 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     var settingsFromNotice by rememberSaveable{mutableStateOf(false)}
     var noticeOpen by rememberSaveable{mutableStateOf(false)}
     var noticeDetail by remember{mutableStateOf<NoticeEntry?>(null)}
+    var noticeSessionOnly by remember{mutableStateOf(false)}
     val noticeState by NoticeCenter.state.collectAsState()
     val noticeRequest by NoticeRouter.requested.collectAsState()
-    fun openNotice(n:NoticeEntry){NoticeCenter.read(context,n.id);noticeDetail=n}
+    fun openNotice(n:NoticeEntry){NoticeCenter.read(context,n.id);noticeSessionOnly=false;noticeDetail=n}
     LaunchedEffect(noticeRequest){
         val id=noticeRequest
         if(id!=null){
@@ -953,7 +954,9 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
             {noticeOpen=false;noticeDetail=null;settingsFromNotice=true;settingsPage="通知与提醒";tab=4},assetCatalog,assetHistory,{ids->NoticeCenter.readRows(context,ids)})
         noticeDetail?.let{n->
             val focus=n.focus
-            if(focus!=null)EventInspectorDialog(n.pack,focus,n.sessionId){noticeDetail=null}
+            if(n.kind.category==NoticeCategory.CAPACITY&&!noticeSessionOnly)CapacityPromptDialog(n,pack,b!=null,{noticeDetail=null},{noticeSessionOnly=true},
+                if(n.pack==pack&&assetCatalog==null){{noticeDetail=null;noticeOpen=false;batteryTab=3;tab=1}}else null)
+            else if(focus!=null)EventInspectorDialog(n.pack,focus,n.sessionId){noticeDetail=null}
             else if(n.sessionId!=null)NoticeSessionDialog(n,combined,bills,links){noticeDetail=null}
             else AlertDialog(onDismissRequest={noticeDetail=null},title={Text(n.title)},text={Text(n.detail+"\n"+homeTime(n.at))},
                 confirmButton={TextButton(onClick={noticeDetail=null}){Text("关闭")}},

@@ -18,17 +18,18 @@ object AdvancedStore{
     @Synchronized fun invalidate(){state.value=emptyMap();last.clear();endpoints.clear();persisted.clear();activePack=null}
     private fun prefs(c:Context)=c.getSharedPreferences("motodash_advanced_v1",Context.MODE_PRIVATE)
     private fun JSONObject.n(k:String)=if(isNull(k))null else optDouble(k).takeIf{it.isFinite()}
-    private fun runJson(r:CapacityRun)=JSONObject().apply{
+    internal fun runJson(r:CapacityRun)=JSONObject().apply{
         put("start",r.start);put("end",r.end);put("charge",r.charge);put("rated",r.rated);put("ss",r.startSoc);put("es",r.endSoc)
         put("sa",r.startAh);put("ea",r.endAh);put("si",r.startIn?:JSONObject.NULL);put("so",r.startOut?:JSONObject.NULL)
         put("ei",r.endIn?:JSONObject.NULL);put("eo",r.endOut?:JSONObject.NULL);put("gaps",r.gaps);put("valid",r.validCounters);put("finished",r.finished)
         put("trackingGaps",r.trackingGaps);put("omittedGaps",r.omittedGaps)
         put("gapEvidence",JSONArray().apply{r.gapEvidence.forEach{g->put(JSONArray().put(g.start).put(g.end).put(g.input?:JSONObject.NULL).put(g.output?:JSONObject.NULL).put(g.verified))}})
+        put("sv",r.startVoltage?:JSONObject.NULL);put("ev",r.endVoltage?:JSONObject.NULL)
         put("outAh",r.totals.outAh);put("inAh",r.totals.inAh);put("outWh",r.totals.outWh);put("inWh",r.totals.inWh);put("sec",r.totals.seconds)
     }
     internal fun parseRun(j:JSONObject)=CapacityRun(j.getLong("start"),j.getLong("end"),j.getBoolean("charge"),j.getDouble("rated"),
         j.getInt("ss"),j.getInt("es"),j.getDouble("sa"),j.getDouble("ea"),j.n("si"),j.n("so"),j.n("ei"),j.n("eo"),
-        Measure(j.getDouble("outAh"),j.getDouble("inAh"),j.getDouble("outWh"),j.getDouble("inWh"),j.getDouble("sec")),j.getInt("gaps"),j.getBoolean("valid"),j.getBoolean("finished"),j.optBoolean("trackingGaps"),parseGaps(j),j.optInt("omittedGaps").also{require(it>=0)})
+        Measure(j.getDouble("outAh"),j.getDouble("inAh"),j.getDouble("outWh"),j.getDouble("inWh"),j.getDouble("sec")),j.getInt("gaps"),j.getBoolean("valid"),j.getBoolean("finished"),j.optBoolean("trackingGaps"),parseGaps(j),j.optInt("omittedGaps").also{require(it>=0)},j.n("sv"),j.n("ev"))
     private fun parseGaps(j:JSONObject):List<CapacityGap>{
         val a=j.optJSONArray("gapEvidence")?:return emptyList()
         require(a.length()<=512)
@@ -51,20 +52,68 @@ object AdvancedStore{
         }.getOrElse{AdvancedState(error="容量检测数据读取失败，未覆盖原记录")}
         state.value=state.value+(k to s);return s
     }
-    private fun save(c:Context,k:String,s:AdvancedState){
-        if(s.error!=null)return
+    private fun save(c:Context,k:String,s:AdvancedState,durable:Boolean=false):Boolean{
+        if(s.error!=null)return false
         val j=JSONObject().put("run",s.run?.let(::runJson)?:JSONObject.NULL)
         j.put("reports",JSONArray().apply{s.reports.forEach{put(runJson(it))}})
         val bins=JSONObject();s.bins.forEach{(i,b)->bins.put(i.toString(),JSONArray().put(b.km).put(b.wh).put(b.seconds).put(b.count))}
         j.put("bins",bins)
-        prefs(c).edit().putString(k,j.toString()).apply()
+        val edit=prefs(c).edit().putString(k,j.toString())
+        return if(durable)edit.commit()else {edit.apply();true}
     }
     @Synchronized fun start(c:Context,k:String,charge:Boolean,rated:Double):Boolean{
         val s=load(c,k);val p=last[k]?:return false
         if(s.error!=null||s.run!=null||k!=activePack||android.os.SystemClock.elapsedRealtime()-p.at !in 0..3000)return false
         val b=p.battery
-        val r=CapacityRun(p.wall,p.wall,charge,rated,b.soc,b.soc,b.remaining,b.remaining,b.counters.chargeAh,b.counters.dischargeAh,b.counters.chargeAh,b.counters.dischargeAh,trackingGaps=true)
-        val n=s.copy(run=r);state.value=state.value+(k to n);save(c,k,n);return true
+        val r=CapacityRun(p.wall,p.wall,charge,rated,b.soc,b.soc,b.remaining,b.remaining,b.counters.chargeAh,b.counters.dischargeAh,b.counters.chargeAh,b.counters.dischargeAh,trackingGaps=true,startVoltage=b.voltage,endVoltage=b.voltage)
+        val n=s.copy(run=r);if(!save(c,k,n,true))return false;state.value=state.value+(k to n);return true
+    }
+    /** Exact physical endpoint used by the existing capacity detector. No reconstruction of a prior charge. */
+    @Synchronized internal fun checkpoint(c:Context,k:String,wall:Long,rated:Double):CapacityPromptAnchor?{
+        val p=last[k]?:return null
+        if(activePack!=k||p.wall!=wall||android.os.SystemClock.elapsedRealtime()-p.at !in 0..3000||!rated.isFinite()||rated<=0)return null
+        val b=p.battery
+        val s=load(c,k);if(s.error!=null)return null
+        if(!b.remaining.isFinite()||!b.voltage.isFinite()||b.soc !in 0..100)return null
+        val r=CapacityRun(p.wall,p.wall,false,rated,b.soc,b.soc,b.remaining,b.remaining,b.counters.chargeAh,b.counters.dischargeAh,b.counters.chargeAh,b.counters.dischargeAh,
+            trackingGaps=true,startVoltage=b.voltage,endVoltage=b.voltage)
+        return CapacityPromptAnchor(r,s.run?.takeIf{it.charge&&it.end==wall})
+    }
+    @Synchronized internal fun startChargingPrompt(c:Context,k:String,rated:Double):Boolean{
+        val p=last[k]?:return false
+        if(p.riding||p.speed?.kmh?.let{it>=2}==true||p.battery.current>=-.1||p.battery.power>=-10)return false
+        return start(c,k,true,rated)
+    }
+    /** Commit a charge result only as actually measured up to this endpoint and optionally start the
+     * existing discharge detector at the same endpoint. Never rebase an unrelated active run. */
+    @Synchronized internal fun confirmChargeEndpoint(c:Context,k:String,anchor:CapacityPromptAnchor,discharge:Boolean,sameOpenCharge:Boolean):Boolean{
+        if(activePack!=null&&activePack!=k)return false
+        val s=load(c,k);if(s.error!=null)return false
+        val a=anchor.dischargeStart
+        if(a.charge||a.start!=a.end||a.finished||a.start<=0)return false
+        if(discharge&&s.run?.let{!it.charge&&it.start==a.start}==true)return true // retry after durable commit
+        val charge=anchor.chargeRun
+        if(!discharge&&charge!=null&&s.reports.any{it.charge&&it.start==charge.start&&it.end==charge.end&&it.finished}&&s.run?.start!=charge.start)return true
+        // A persisted anchor is evidence, not proof that charging has not restarted.
+        // Revalidate the selected pack's fresh physical sample before creating any new run.
+        val live=last[k]?.takeIf{activePack==k&&android.os.SystemClock.elapsedRealtime()-it.at in 0..3000}?:return false
+        if(live.wall<a.start)return false
+        val moving=live.riding||live.speed?.kmh?.let{it>=2}==true
+        if(!moving&&live.battery.current<-.1&&live.battery.power< -10)return false
+        if(sameOpenCharge&&!moving&&a.startIn?.let{old->live.battery.counters.chargeAh?.let{it-old>.02}}==true)return false
+        val matching=s.run?.let{it.charge&&charge!=null&&charge.start==it.start&&charge.end==a.start}==true
+        if(discharge&&s.run!=null&&!matching)return false
+        val reports=if(matching&&charge!=null&&s.reports.none{it.start==charge.start&&it.charge})
+            listOf(charge.copy(finished=true))+s.reports else s.reports
+        val n=s.copy(run=if(discharge)a else if(matching)null else s.run,reports=reports)
+        if(n!=s){
+            if(!save(c,k,n,true))return false
+            state.value=state.value+(k to n)
+        }
+        // A delayed acceptance has no measured intervals between the recorded anchor and the next
+        // sample. Suppress the old integration baseline; the existing detector records this gap.
+        if(discharge&&last[k]?.wall!=a.start){last.remove(k);endpoints.remove(k)}
+        return true
     }
     @Synchronized fun finish(c:Context,k:String){
         val s=load(c,k);val r=s.run?:return

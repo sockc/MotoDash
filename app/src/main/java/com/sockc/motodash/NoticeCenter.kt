@@ -15,7 +15,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.max
 
-internal enum class NoticeCategory(val label:String){PROTECTION("保护"),BATTERY("电池异常"),DATA("数据提醒"),CHARGE("充电"),RIDE("骑行"),DEVICE("连接")}
+internal enum class NoticeCategory(val label:String){PROTECTION("保护"),BATTERY("电池异常"),DATA("数据提醒"),CHARGE("充电"),CAPACITY("容量检测"),RIDE("骑行"),DEVICE("连接")}
 internal enum class NoticeLevel(val label:String){SEVERE("严重警报"),WARNING("异常警告"),STATUS("状态通知"),DATA("数据记录")}
 internal enum class NoticeKind(val label:String,val category:NoticeCategory,val defaultSystem:Boolean=true,val canRecover:Boolean=false,val defaultCooldown:Int=60){
     PROTECT("BMS 保护",NoticeCategory.PROTECTION,true,true,0),
@@ -30,6 +30,8 @@ internal enum class NoticeKind(val label:String,val category:NoticeCategory,val 
     CHARGE_PAUSE("充入暂停 / 停止观察",NoticeCategory.CHARGE,true),
     CHARGE_END("充入会话结束",NoticeCategory.CHARGE,true),
     CHARGE_TARGET("充入达到指定电量",NoticeCategory.CHARGE,true),
+    CAPACITY_START("充电开始检测提醒",NoticeCategory.CAPACITY,true,false,0),
+    CAPACITY_END("充电结束与放电检测",NoticeCategory.CAPACITY,true,false,0),
     RANGE_LOW("低续航估算",NoticeCategory.RIDE,true,true),
     RIDE_END("骑行记录结束",NoticeCategory.RIDE,false),
     DEVICE_LINK("BMS 使用中断连 / 恢复",NoticeCategory.DEVICE,true,true)
@@ -236,7 +238,7 @@ internal object NoticeCenter {
             require(group.all{it.pack==first.pack&&(it.at==first.at||
                 first.sessionId!=null&&it.sessionId==first.sessionId&&it.kind==first.kind&&
                 it.event==null&&first.event==null&&it.activeKey==null&&first.activeKey==null&&
-                it.kind in setOf(NoticeKind.CHARGE_START,NoticeKind.CHARGE_PAUSE,NoticeKind.CHARGE_END,NoticeKind.CHARGE_TARGET,NoticeKind.RIDE_END))})
+                it.kind in setOf(NoticeKind.CHARGE_START,NoticeKind.CHARGE_PAUSE,NoticeKind.CHARGE_END,NoticeKind.CHARGE_TARGET,NoticeKind.CAPACITY_START,NoticeKind.CAPACITY_END,NoticeKind.RIDE_END))})
             val latest=group.maxByOrNull{it.lastAt}!!
             latest.copy(read=group.any{it.read},resolvedAt=group.mapNotNull{it.resolvedAt}.maxOrNull(),
                 count=group.maxOf{it.count},lastSystemAt=group.mapNotNull{it.lastSystemAt}.maxOrNull(),lastAttemptAt=group.mapNotNull{it.lastAttemptAt}.maxOrNull(),
@@ -276,6 +278,25 @@ internal object NoticeCenter {
         val entry=n.copy(read=n.read||n.level==NoticeLevel.DATA,systemStatus=if(allowed)"待提交系统" else null)
         save(c,listOf(entry)+s.rows)
         if(allowed&&state.value.error==null)submitSystem(c,entry)
+    }
+    /** One reminder identity per charge session. A later online cessation can refresh its endpoint
+     * after a temporary pause, without a new unread event or system alert. */
+    @Synchronized internal fun recordCapacityPrompt(c:Context,n:NoticeEntry,published:Boolean):Boolean{
+        if(n.kind.category!=NoticeCategory.CAPACITY)return false
+        load(c);val s=state.value
+        if(s.error!=null)return false
+        val old=s.rows.firstOrNull{it.id==n.id}
+        if(old!=null){
+            if(old.pack!=n.pack||old.sessionId!=n.sessionId||old.kind!=n.kind)return false
+            if(n.kind==NoticeKind.CAPACITY_END&&n.at>old.lastAt){
+                val detail=old.detail.substringBefore("\n再次核验：")+"\n再次核验："+n.detail
+                save(c,s.rows.map{if(it.id==old.id)it.copy(lastAt=n.at,count=it.count+1,detail=detail)else it})
+            }
+            return true
+        }
+        if(published)return true // retained notices have their own bounded history; never re-alert after eviction
+        record(c,n,coalesce=false)
+        return state.value.rows.any{it.id==n.id}
     }
     private fun submitSystem(c:Context,n:NoticeEntry){
         val at=System.currentTimeMillis()
@@ -440,12 +461,14 @@ internal object NoticePublisher{
     private const val WARNING="motodash_bms_warning"
     private const val DATA="motodash_data_notice"
     private const val INFO="motodash_general_notice"
+    private const val CAPACITY="motodash_capacity_detection"
     private fun channel(n:NoticeEntry)=when{
         n.recovery->INFO
         n.level==NoticeLevel.SEVERE->HIGH
         n.kind in setOf(NoticeKind.DELTA,NoticeKind.TEMP,NoticeKind.SOC_LOW)->"battery_reminders"
         n.kind.category==NoticeCategory.BATTERY||n.kind==NoticeKind.DEVICE_LINK->WARNING
         n.kind.category==NoticeCategory.DATA->DATA
+        n.kind.category==NoticeCategory.CAPACITY->CAPACITY
         else->INFO
     }
     fun prepare(c:Context){
@@ -455,6 +478,7 @@ internal object NoticePublisher{
             NotificationChannel(WARNING,"设备与 BMS 告警",NotificationManager.IMPORTANCE_HIGH),
             NotificationChannel(DATA,"数据异常提醒",NotificationManager.IMPORTANCE_DEFAULT),
             NotificationChannel(INFO,"充电、骑行与恢复提醒",NotificationManager.IMPORTANCE_DEFAULT),
+            NotificationChannel(CAPACITY,"独立容量检测提醒",NotificationManager.IMPORTANCE_DEFAULT),
             NotificationChannel("battery_reminders","电池自定义提醒",NotificationManager.IMPORTANCE_DEFAULT)))
     }
     fun permitted(c:Context)=c.getSystemService(NotificationManager::class.java).areNotificationsEnabled()&&(Build.VERSION.SDK_INT<33||c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED)
