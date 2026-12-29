@@ -1,0 +1,71 @@
+name: MotoDash V0.34.2 verified promotion
+on:
+  push:
+    branches: [release/v0.34.2]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      VERIFIED_RUN: '52457067349'
+      VERIFIED_SHA: 'b984cfa59221b46257ff84f3d97c7afaf5e69071'
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Require exact successful candidate
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN" --jq .head_sha)" = "$VERIFIED_SHA"
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN" --jq .head_branch)" = verify/v0.34.2
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN" --jq .event)" = push
+          gh run watch "$VERIFIED_RUN" --repo "$GH_REPO" --interval 10 --exit-status
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN" --jq .conclusion)" = success
+          gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN/jobs" --jq '.jobs[] | [.name,.conclusion] | @tsv'
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN/jobs" --jq '.jobs[] | select(.name=="build") | .conclusion')" = success
+          test "$(gh api "repos/$GH_REPO/actions/runs/$VERIFIED_RUN/jobs" --jq '.jobs[] | select(.name=="navigation") | .conclusion')" = success
+      - uses: actions/download-artifact@v4
+        with:
+          name: MotoDash-v0.34.2-fixed-signed
+          run-id: 52457067349
+          github-token: ${{ github.token }}
+          path: dist/
+      - uses: actions/download-artifact@v4
+        with:
+          name: v0.34.2-real-render
+          run-id: 52457067349
+          github-token: ${{ github.token }}
+          path: theme-render/
+      - name: Verify fixed signature and publish verified APK
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum --check SHA256SUMS)
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33' dist/signature.txt
+          # Verify the actual APK once more; do not rely solely on signature.txt.
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          signer="$sdk/build-tools/35.0.0/apksigner"
+          if [[ ! -x "$signer" ]]; then
+            sdkmanager=$(find "$sdk/cmdline-tools" -path "*/bin/sdkmanager" -type f | sort -V | tail -1)
+            test -x "$sdkmanager"
+            "$sdkmanager" "build-tools;35.0.0"
+          fi
+          "$signer" verify --print-certs dist/MotoDash-v0.34.2.apk > /tmp/actual-signature.txt
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33' /tmp/actual-signature.txt
+          "$sdk/build-tools/35.0.0/aapt" dump badging dist/MotoDash-v0.34.2.apk | grep -E "^package: name='com.sockc.motodash' versionCode='91' versionName='0.34.2'"
+          if gh release view v0.34.2 --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "Release already exists; will not overwrite."
+            exit 1
+          fi
+          test "$(find theme-render -name '*.png' | wc -l)" -ge 44
+          (cd theme-render && zip -q ../MotoDash-v0.34.2-render-previews.zip *.png)
+          current=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
+          if [[ "$current" != "$VERIFIED_SHA" ]]; then
+            test "$current" = "1fb45df7003090296ae5f869c5de220ba4e4f3a6"
+            gh api "repos/$GH_REPO/git/refs/heads/main" --method PATCH -f sha="$VERIFIED_SHA" -F force=false --jq .object.sha
+          fi
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$VERIFIED_SHA"
+          gh release create v0.34.2 dist/MotoDash-v0.34.2.apk dist/SHA256SUMS dist/signature.txt MotoDash-v0.34.2-render-previews.zip --repo "$GH_REPO" --target "$VERIFIED_SHA" --latest --title "MotoDash V0.34.2" --notes "V0.34.2 Build 91：按已核验进程出生时间计时，增加熄屏物理任务识别保护、长期 AA 复核退避、持久化诊断字段和车辆授权作用域接口。现有单车授权与固定签名保持不变；未启用尚未完成的多资产功能。自动化与模拟器通过，真车和 ColorOS 锁屏需复测。"
+          test "$(gh api "repos/$GH_REPO/commits/v0.34.2" --jq .sha)" = "$VERIFIED_SHA"
+          gh release view v0.34.2 --repo "$GH_REPO" --json tagName,isDraft,isPrerelease,assets,url
