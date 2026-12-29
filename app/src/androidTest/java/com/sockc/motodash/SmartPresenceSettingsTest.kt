@@ -31,6 +31,13 @@ class SmartPresenceSettingsTest {
         p.edit().putBoolean("enabled",true).putString(SmartPresence.GENERATION,"new").commit()
         assertFalse(SmartPresence.beginDelivery(c,i))
     }
+    @Test fun legacyConsentWithoutPinnedBmsCannotWake(){
+        p.edit().putBoolean("enabled",true).putBoolean("scan_registered",true)
+            .putString("generation","old").commit()
+        SmartPresence.vehicleBindingChanged(c)
+        assertFalse(SmartPresence.settings(c).enabled)
+        assertFalse(p.getBoolean("scan_registered",true))
+    }
     @Test fun disabledRebootRestorationRetainsConservativeVisit(){
         if(Build.VERSION.SDK_INT<31)return
         p.edit().putBoolean("enabled",true).putBoolean("reboot",false)
