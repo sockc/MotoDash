@@ -33,15 +33,29 @@ internal object NiuAutoSettings {
     const val FILE="niu_auto_init_local_v1"
     private const val KEY="authorized_vehicle"
     private const val PAUSED="manual_pause"
+    private const val SCOPE="authorized_binding"
     private const val LAUNCHES="launch_window"
     private const val WAKES="wake_window"
     private const val TIMED_LAUNCHES="timed_launch_window"
     private const val STOP_SECONDS="timed_stop_seconds"
     private const val AA_LINK="timed_aa_link"
-    fun stopSeconds(c:Context)=TimedInitPolicy.seconds(prefs(c).getInt(STOP_SECONDS,2))
-    fun setStopSeconds(c:Context,value:Int)=prefs(c).edit().putInt(STOP_SECONDS,TimedInitPolicy.seconds(value)).commit()
-    fun aaLinked(c:Context)=prefs(c).getBoolean(AA_LINK,true)
-    fun setAaLinked(c:Context,value:Boolean)=prefs(c).edit().putBoolean(AA_LINK,value).commit()
+    private fun key(scope:NiuVehicleScope.Scope,k:String)=if(scope.profile==NiuVehicleScope.LEGACY)k else "vehicle_"+scope.profile+"_"+k
+    fun stopSeconds(c:Context):Int{
+        val scope=NiuVehicleScope.selected(c)?:return 2
+        return TimedInitPolicy.seconds(prefs(c).getInt(key(scope,STOP_SECONDS),2))
+    }
+    fun setStopSeconds(c:Context,value:Int):Boolean{
+        val scope=NiuVehicleScope.selected(c)?:return false
+        return prefs(c).edit().putInt(key(scope,STOP_SECONDS),TimedInitPolicy.seconds(value)).commit()
+    }
+    fun aaLinked(c:Context):Boolean{
+        val scope=NiuVehicleScope.selected(c)?:return true
+        return prefs(c).getBoolean(key(scope,AA_LINK),true)
+    }
+    fun setAaLinked(c:Context,value:Boolean):Boolean{
+        val scope=NiuVehicleScope.selected(c)?:return false
+        return prefs(c).edit().putBoolean(key(scope,AA_LINK),value).commit()
+    }
     @Synchronized fun reserveTimed(c:Context,now:Long=System.currentTimeMillis()):Boolean{
         val times=NiuInitBudget.parse(prefs(c).getString(TIMED_LAUNCHES,null))?:return false
         if(now<=0||times.any{it>now})return false
@@ -56,20 +70,43 @@ internal object NiuAutoSettings {
 
     @Volatile private var suspendedForProcess=false
     private fun prefs(c:Context)=c.applicationContext.getSharedPreferences(FILE,Context.MODE_PRIVATE)
-    fun address(c:Context):String?=if(suspendedForProcess)null else prefs(c).getString(KEY,null)
-    fun paused(c:Context)=prefs(c).getBoolean(PAUSED,false)
+    fun address(c:Context):String?{
+        if(suspendedForProcess)return null
+        val scope=NiuVehicleScope.selected(c)?:return null
+        val saved=prefs(c).getString(key(scope,KEY),null)
+        return saved.takeIf{bindingMatches(c,scope)}
+    }
+    private fun bindingMatches(c:Context,s:NiuVehicleScope.Scope)=
+        prefs(c).getString(key(s,SCOPE),if(s.profile==NiuVehicleScope.LEGACY)NiuVehicleScope.LEGACY else null)==s.binding
+    fun paused(c:Context):Boolean{
+        val scope=NiuVehicleScope.selected(c)?:return false
+        return prefs(c).getBoolean(key(scope,PAUSED),false)
+    }
     fun authorizedSelection(c:Context)=matches(c,c.getSharedPreferences("motodash",Context.MODE_PRIVATE).getString(VehicleProbeService.SAVED_ADDRESS,null),true)
-    fun matches(c:Context,addr:String?,paired:Boolean)=paired&&addr!=null&&address(c)==addr&&!paused(c)
-    fun pause(c:Context){if(address(c)!=null&&!prefs(c).edit().putBoolean(PAUSED,true).commit())suspendedForProcess=true}
-    fun resume(c:Context,addr:String,paired:Boolean){if(paired&&address(c)==addr) prefs(c).edit().remove(PAUSED).commit()}
+    fun matches(c:Context,addr:String?,paired:Boolean):Boolean{
+        if(suspendedForProcess||!paired||addr==null)return false
+        val scope=NiuVehicleScope.resolve(c,addr)?:return false
+        return scope==NiuVehicleScope.selected(c)&&prefs(c).getString(key(scope,KEY),null)==addr&&bindingMatches(c,scope)&&!prefs(c).getBoolean(key(scope,PAUSED),false)
+    }
+    fun pause(c:Context){
+        val scope=NiuVehicleScope.selected(c)?:return
+        if(address(c)!=null&&!prefs(c).edit().putBoolean(key(scope,PAUSED),true).commit())suspendedForProcess=true
+    }
+    fun resume(c:Context,addr:String,paired:Boolean){
+        val scope=NiuVehicleScope.resolve(c,addr)?:return
+        if(paired&&scope==NiuVehicleScope.selected(c)&&address(c)==addr) prefs(c).edit().remove(key(scope,PAUSED)).commit()
+    }
     fun enable(c:Context,addr:String):Boolean{
-        val ok=prefs(c).edit().putString(KEY,addr).remove(PAUSED).commit()
+        val scope=NiuVehicleScope.resolve(c,addr)?:return false
+        if(scope!=NiuVehicleScope.selected(c))return false
+        val ok=prefs(c).edit().putString(key(scope,KEY),addr).putString(key(scope,SCOPE),scope.binding).remove(key(scope,PAUSED)).commit()
         suspendedForProcess=!ok
         return ok
     }
     fun disable(c:Context):Boolean{
         suspendedForProcess=true // invalidate in-process even if storage is unavailable
-        val ok=prefs(c).edit().remove(KEY).remove(PAUSED).commit()
+        val scope=NiuVehicleScope.selected(c)?:return false
+        val ok=prefs(c).edit().remove(key(scope,KEY)).remove(key(scope,SCOPE)).remove(key(scope,PAUSED)).commit()
         if(ok)suspendedForProcess=false
         return ok
     }
@@ -90,4 +127,5 @@ internal object NiuAutoSettings {
     }
     fun reserveWake(c:Context)=reserve(c,WAKES,System.currentTimeMillis(),0L)
 }
+
 

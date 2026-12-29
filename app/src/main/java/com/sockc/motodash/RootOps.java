@@ -113,24 +113,35 @@ final class RootOps {
         Task t=new Task(m.group(1),Integer.parseInt(m.group(2)));
         return m.find()?null:t;
     }
-    // Fail closed on unknown OEM formats or multiple user-0 resumed activities.
-    private static String foregroundScript(){
-        return "front=$(dumpsys activity activities | awk '"+
+    // Physical display only. Some OEMs use mResumedActivity instead of
+    // topResumedActivity. Only an unambiguous current task is safe to restore.
+    private static String foregroundScript(){return foregroundScript(false);}
+    private static String foregroundScript(boolean lockedFocus){
+        // A focused-app fallback is only available inside a dark-screen guard,
+        // never accepted as the current task while the phone is interactive.
+        return (lockedFocus?darkPowerScript()+" || exit 63; ":"")+
+            "front=$(dumpsys activity activities | awk '"+
             "/^[[:space:]]*Display #[0-9]+/ {d=$2} "+
-            "d==\"#0\" && /topResumedActivity=ActivityRecord/ {seen++; for(i=1;i<NF;i++) if($i==\"u0\"){p=$(i+1); t=$(i+2); sub(/^t/, \"\", t); sub(/}.*/, \"\", t); if(p ~ /^[A-Za-z0-9_.]+\\/[A-Za-z_$.][A-Za-z0-9_$.]*$/ && t ~ /^[0-9]+$/){print p \":\" t; n++}}} "+
-            "END {if(n!=1 || seen!=1) exit 1}') || exit 61; ";
+            "d==\"#0\" && /(topResumedActivity|mResumedActivity)=ActivityRecord/ {seen++; for(i=1;i<NF;i++) if($i==\"u0\"){p=$(i+1); t=$(i+2); sub(/^t/, \"\", t); sub(/}.*/, \"\", t); if(p ~ /^[A-Za-z0-9_.]+\\/[A-Za-z_$.][A-Za-z0-9_$.]*$/ && t ~ /^[0-9]+$/){v=p \":\" t; if(!found[v]++) {n++; result=v} valid++}}} "+
+            (lockedFocus?"d==\"#0\" && /mFocusedApp=ActivityRecord/ {fs++; for(i=1;i<NF;i++) if($i==\"u0\"){p=$(i+1); t=$(i+2); sub(/^t/, \"\", t); sub(/}.*/, \"\", t); if(p ~ /^[A-Za-z0-9_.]+\\/[A-Za-z_$.][A-Za-z0-9_$.]*$/ && t ~ /^[0-9]+$/){v=p \":\" t; if(!focus[v]++){fn++; fr=v} fv++}}} ":"")+
+            "END {if(seen){if(n!=1 || valid!=seen) exit 1; print result} "+
+            (lockedFocus?"else if(fn==1 && fv==fs) print fr; ":"")+
+            "else exit 1}') || exit 61; ";
     }
     Task foreground(){return parseTask(run(foregroundScript()+"printf 'front=%s\\n' \"$front\"",5));}
     Task foregroundTimed(){return parseTask(run(foregroundScript()+"printf 'front=%s\\n' \"$front\"",2));}
-    static String timedLauncherCommand(String component,String category,Task previous){
+    Task lockedFocusTimed(){return parseTask(run(foregroundScript(true)+"printf 'front=%s\\n' \"$front\"",2));}
+    static String timedLauncherCommand(String component,String category,Task previous){return timedLauncherCommand(component,category,previous,false);}
+    static String timedLauncherCommand(String component,String category,Task previous,boolean lockedFocus){
         String base=launcherCommand(component,category);
         if(base==null||previous!=null&&(!previous.valid()||previous.niu()))return null;
         String guard=previous==null?darkPowerScript()+" || exit 63; ":
-            foregroundScript()+"[ \"$front\" = '"+previous.token()+"' ] || exit 64; ";
+            foregroundScript(lockedFocus)+"[ \"$front\" = '"+previous.token()+"' ] || exit 64; ";
         return guard+base.replace("am start -W ","am start -W --display 0 --activity-no-animation ");
     }
-    Result startTimed(String component,String category,Task previous){
-        String cmd=timedLauncherCommand(component,category,previous);
+    Result startTimed(String component,String category,Task previous){return startTimed(component,category,previous,false);}
+    Result startTimed(String component,String category,Task previous,boolean lockedFocus){
+        String cmd=timedLauncherCommand(component,category,previous,lockedFocus);
         return cmd==null?new Result("none",-7,"","启动条件不可用"):run(
             "x=$(dumpsys package "+PKG+" | grep -E '^ *User 0:' | grep -oE 'stopped=(true|false)' | head -n 1); "+
             "[ \"$x\" = stopped=true ] || exit 65; "+
@@ -139,20 +150,21 @@ final class RootOps {
     }
     static String restoreCommand(Task before,Task owned,String identity){
         if(!validIdentity(identity))return null;
-        return restoreCommandInternal(before,owned,identity);
+        return restoreCommandInternal(before,owned,identity,false);
     }
     // The just-confirmed cold launcher and exact physical task establish UI ownership;
     // process ownership is independently required for force-stop, not for returning UI.
     static String restoreTimedCommand(Task before,Task owned){
-        return restoreCommandInternal(before,owned,null);
+        return restoreCommandInternal(before,owned,null,false);
     }
-    private static String restoreCommandInternal(Task before,Task owned,String identity){
+    static String restoreLockedTimedCommand(Task before,Task owned){return restoreCommandInternal(before,owned,null,true);}
+    private static String restoreCommandInternal(Task before,Task owned,String identity,boolean lockedFocus){
         if(before==null||!before.valid()||before.niu()||owned==null||!owned.valid()||!owned.niu())return null;
-        return foregroundScript()+"case \"$front\" in "+PKG+"/*:"+owned.id+") ;; *) exit 64;; esac; "+
+        return foregroundScript(lockedFocus)+"case \"$front\" in "+PKG+"/*:"+owned.id+") ;; *) exit 64;; esac; "+
             "dumpsys activity activities | awk -v p='"+before.component+"' -v t='t"+before.id+"' '"+
             "/^[[:space:]]*Display #[0-9]+/ {d=$2} d==\"#0\" && /ActivityRecord/ {for(i=1;i<NF;i++) if($i==\"u0\"){x=$(i+1); y=$(i+2);sub(/}.*/, \"\",y);if(x==p&&y==t)found=1}} END{exit !found}' || exit 62; "+
             (identity==null?"":identityCommand()+"[ \"$identity\" = '"+identity+"' ] || exit 57; ")+
-            foregroundScript()+"case \"$front\" in "+PKG+"/*:"+owned.id+") ;; *) exit 64;; esac; "+
+            foregroundScript(lockedFocus)+"case \"$front\" in "+PKG+"/*:"+owned.id+") ;; *) exit 64;; esac; "+
             "am start -W --user 0 --display 0 --activity-reorder-to-front --activity-no-animation -n '"+before.component+"'";
     }
     Result restore(Task before,Task owned,String identity){
@@ -161,6 +173,10 @@ final class RootOps {
     }
     Result restoreTimed(Task before,Task owned){
         String cmd=restoreTimedCommand(before,owned);
+        return cmd==null?new Result("none",-8,"","task unavailable"):run(cmd,3);
+    }
+    Result restoreLockedTimed(Task before,Task owned){
+        String cmd=restoreLockedTimedCommand(before,owned);
         return cmd==null?new Result("none",-8,"","task unavailable"):run(cmd,3);
     }
     // pidof can return auxiliary/duplicate PIDs on some builds. The exact
@@ -226,6 +242,14 @@ final class RootOps {
             long ticks=Long.parseLong(identity.substring(identity.indexOf(':')+1));
             return ticks>=Math.max(0,startMs*hz/1000-2)&&ticks<=endMs*hz/1000+2;
         }catch(NumberFormatException e){return false;}
+    }
+    static long birthElapsedMs(String identity,long hz,long earliest,long latest){
+        if(!validIdentity(identity)||hz<=0||hz>100000||earliest<0||latest<earliest)return -1;
+        try{
+            long ticks=Long.parseLong(identity.substring(identity.indexOf(':')+1));
+            if(ticks>(Long.MAX_VALUE-hz+1)/1000)return -1;
+            return Math.max(earliest,Math.min(latest,(ticks*1000+hz-1)/hz));
+        }catch(NumberFormatException e){return -1;}
     }
     /** A foreground fallback is one-way: once NIU leaves the front or becomes ambiguous,
      * it cannot be reacquired by this automatic attempt. */
@@ -300,6 +324,8 @@ final class RootOps {
     }
 
 }
+
+
 
 
 

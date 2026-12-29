@@ -138,10 +138,17 @@ class VehicleProbeService:Service(){
         return START_NOT_STICKY
     }
     private fun manualConnect(device:VehicleDevice){
-        if((NiuAutoSettings.address(this)!=null&&NiuAutoSettings.address(this)!=device.address)||(NiuAutoSession.grant?.address!=null&&NiuAutoSession.grant?.address!=device.address))smartInit.cancel("切换车辆 · 旧授权已撤销",forget=true)
-        NiuAutoSettings.resume(this,device.address,runCatching{adapter.getRemoteDevice(device.address).bondState==BluetoothDevice.BOND_BONDED}.getOrDefault(false))
+        if(AssetCaptureRuntime.ENABLED){
+            val next=NiuVehicleScope.resolve(this,device.address)
+            if(next==null){setStatus("车辆资产绑定未核验 · 不启动自动初始化");return}
+            if(NiuAutoSession.grant?.scope?.let{it!=next}==true)
+                smartInit.cancel("切换车辆资产 · 撤销原运行授权")
+        }else if((NiuAutoSettings.address(this)!=null&&NiuAutoSettings.address(this)!=device.address)||(NiuAutoSession.grant?.address!=null&&NiuAutoSession.grant?.address!=device.address)){
+            smartInit.cancel("切换车辆 · 旧授权已撤销",forget=true)
+        }
         paused=false
         prefs.edit().putString(SAVED_ADDRESS,device.address).putString(SAVED_NAME,device.name).apply()
+        NiuAutoSettings.resume(this,device.address,runCatching{adapter.getRemoteDevice(device.address).bondState==BluetoothDevice.BOND_BONDED}.getOrDefault(false))
         managed.value=MonitorService.data.value.active
         autoSubscribe=true
         connect(device)
@@ -214,7 +221,7 @@ class VehicleProbeService:Service(){
         if(enable){
             val registered=runCatching{g.setCharacteristicNotification(c,true)}.getOrDefault(false)
             event("local notification $registered $id")
-            if(!registered){setStatus("本地通知注册失败");return}
+            if(!registered){if(autoSubscribe&&NiuSpeedCandidate.matches(c.service.uuid.toString(),c.uuid.toString()))fail("本地通知注册失败 · 等待重新连接") else setStatus("本地通知注册失败");return}
         }
         pending=c;enabling=enable;val op=++operation
         state.update{it.copy(pending=true,status=if(enable)"正在订阅通知…" else "正在取消订阅…")}
@@ -250,8 +257,8 @@ class VehicleProbeService:Service(){
             state.update{it.copy(status="小牛已连接 · 等待车辆车速",connected=true,discovering=false,characteristics=rows)}
             event("services discovered=${rows.size}; auto=$autoSubscribe")
             if(autoSubscribe){
-                val speed=rows.firstOrNull{NiuSpeedCandidate.matches(it.service,it.uuid)&&it.notify}
-                if(speed!=null)select(speed.key,true)else setStatus("未发现支持的车速通道")
+                val speed=rows.firstOrNull{NiuSpeedCandidate.matches(it.service,it.uuid)&&(it.notify||it.indicate)}
+                if(speed!=null)select(speed.key,true)else fail("未发现支持的车速通道 · 等待重新连接")
             }
         }}
         override fun onDescriptorWrite(g:BluetoothGatt,d:BluetoothGattDescriptor,status:Int){handler.post{
@@ -307,4 +314,6 @@ class VehicleProbeService:Service(){
         super.onDestroy()
     }
 }
+
+
 
