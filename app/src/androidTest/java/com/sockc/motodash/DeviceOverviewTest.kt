@@ -37,16 +37,26 @@ class DeviceOverviewTest{
         compose.onNodeWithTag("device-card-vehicle").assertExists()
         compose.onNodeWithTag("device-card-aa").assertExists()
         compose.onAllNodesWithText("蚂蚁 BMS").assertCountEquals(1)
-        compose.onNodeWithText("连接上次设备").performScrollTo().performClick()
+        compose.onNodeWithText("连接上次设备").assertDoesNotExist()
+        val quickBms=compose.onNodeWithTag("device-quick-action-bms")
+        quickBms.performScrollTo()
+        val quickBounds=quickBms.fetchSemanticsNode().boundsInRoot
+        val stateBounds=compose.onNodeWithText("离车休眠").fetchSemanticsNode().boundsInRoot
+        assertEquals(stateBounds.center.y,quickBounds.center.y,1f)
+        assertTrue(quickBounds.center.x>stateBounds.center.x)
+        quickBms.performClick()
         compose.runOnIdle{assertEquals(address,connected)}
         compose.onNodeWithText("扫描设备").assertDoesNotExist()
         compose.onNodeWithText("扫描并连接").assertDoesNotExist()
         compose.onNodeWithTag("device-bms-settings").performScrollTo().performClick()
         compose.onNodeWithText("连接通道与详情").assertExists()
+        compose.onNodeWithText("连接上次设备").assertExists()
+        compose.onNodeWithTag("device-quick-action-bms").assertDoesNotExist()
         compose.onNodeWithText("扫描设备").performScrollTo().performClick()
         compose.runOnIdle{assertEquals(1,scanCount)}
         compose.onNodeWithTag("device-detail-back").performScrollTo().performClick()
-        compose.onNodeWithTag("device-connection-vehicle").performScrollTo().performClick()
+        compose.onNodeWithTag("device-quick-action-vehicle").performScrollTo().performClick()
+        compose.runOnIdle{assertEquals("",vehicleAction)}
         compose.onNodeWithText("自动初始化").assertExists()
         compose.onNodeWithText("扫描并连接").performScrollTo().performClick()
         compose.runOnIdle{assertEquals(VehicleProbeService.SCAN,vehicleAction)}
@@ -61,7 +71,8 @@ class DeviceOverviewTest{
         compose.onNodeWithTag("device-detail-back").performScrollTo().performClick()
         compose.onNodeWithText("复制全部车机诊断").assertDoesNotExist()
         compose.runOnIdle{setDashboard(Dashboard(status="BMS 已连接",active=true,chosen=address,antChannel=AntChannel.A))}
-        compose.onNodeWithText("断开监控").performScrollTo().performClick()
+        compose.onNodeWithText("断开监控").assertDoesNotExist()
+        compose.onNodeWithTag("device-quick-action-bms").performScrollTo().performClick()
         compose.runOnIdle{assertEquals(1,stopCount)}
     }
     @Test fun quickWakeRowsHaveEqualHeightsAndSeparateSettingsNavigation(){

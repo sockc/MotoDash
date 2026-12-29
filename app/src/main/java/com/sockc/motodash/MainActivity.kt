@@ -685,14 +685,19 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     val scanning=d.status.contains("扫描中")
     val savedName=d.devices.firstOrNull{it.address==d.chosen}?.name
     DeviceCard("bms","蚂蚁 BMS",badge,
-        (if(d.chosen!=null)(savedName?:"已保存保护板") else "尚未选择保护板")+" · "+channel.title){
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        (if(d.chosen!=null)(savedName?:"已保存保护板") else "尚未选择保护板")+" · "+channel.title,
+        compactHeader=!detail,headerAction={
+            when{
+                d.active->DeviceQuickAction("bms",if(live)"断开" else "停止",if(live)"断开监控" else "停止监控",false,onStop)
+                d.chosen!=null->DeviceQuickAction("bms","连接","连接上次设备",true){onConnect(d.chosen,channel)}
+                else->DeviceQuickAction("bms","扫描","进入保护板设置扫描设备",true,onDetails)
+            }
+        }){
+        if(detail)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
             if(d.active)OutlinedButton(onClick=onStop,modifier=Modifier.weight(1f)){Text(if(live)"断开监控" else "停止监控",fontSize=13.sp)}
             else if(d.chosen!=null)Button(onClick={onConnect(d.chosen,channel)},modifier=Modifier.weight(1f)){Text("连接上次设备",fontSize=13.sp)}
-            if(detail){
-                if(!d.active&&d.chosen==null)Button(onClick=onScan,modifier=Modifier.weight(1f)){Text("扫描设备",fontSize=13.sp)}
-                else OutlinedButton(onClick=onScan,enabled=!scanning,modifier=Modifier.weight(1f)){Text(if(scanning)"扫描中…" else "扫描设备",fontSize=13.sp)}
-            }
+            if(!d.active&&d.chosen==null)Button(onClick=onScan,modifier=Modifier.weight(1f)){Text("扫描设备",fontSize=13.sp)}
+            else OutlinedButton(onClick=onScan,enabled=!scanning,modifier=Modifier.weight(1f)){Text(if(scanning)"扫描中…" else "扫描设备",fontSize=13.sp)}
         }
         if(!detail)DeviceLink("BMS 设置","通道 / 扫描",tag="device-bms-settings",onClick=onDetails)
         if(detail&&DevicePresentation.bmsScanResults(d.status)){
@@ -768,14 +773,19 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     val badge=DevicePresentation.vehicle(v)
     val scanning=v.status.contains("扫描小牛蓝牙")
     val savedAddress=prefs.getString(VehicleProbeService.SAVED_ADDRESS,null)
-    DeviceCard("vehicle","原车车辆",badge,v.selectedName?:prefs.getString(VehicleProbeService.SAVED_NAME,null)?:"未选择车辆"){
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+    DeviceCard("vehicle","原车车辆",badge,v.selectedName?:prefs.getString(VehicleProbeService.SAVED_NAME,null)?:"未选择车辆",
+        compactHeader=!detail,headerAction={
+            when{
+                v.active->DeviceQuickAction("vehicle",if(v.connected)"断开" else "停止","断开小牛",false){action(VehicleProbeService.STOP,null)}
+                savedAddress!=null->DeviceQuickAction("vehicle","连接","连接上次车辆",true){action(VehicleProbeService.CONNECT_SAVED,null)}
+                else->DeviceQuickAction("vehicle","扫描","进入原车设置扫描车辆",true,onDetails)
+            }
+        }){
+        if(detail)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
             if(v.active)OutlinedButton(onClick={action(VehicleProbeService.STOP,null)},modifier=Modifier.weight(1f)){Text("断开小牛",fontSize=13.sp)}
             else if(savedAddress!=null)Button(onClick={action(VehicleProbeService.CONNECT_SAVED,null)},modifier=Modifier.weight(1f)){Text("连接上次车辆",fontSize=13.sp)}
-            if(detail){
-                if(!v.active&&savedAddress==null)Button(onClick={action(VehicleProbeService.SCAN,null)},modifier=Modifier.weight(1f)){Text("扫描并连接",fontSize=13.sp)}
-                else OutlinedButton(onClick={action(VehicleProbeService.SCAN,null)},enabled=!scanning,modifier=Modifier.weight(1f)){Text(if(scanning)"扫描中…" else "扫描小牛车辆",fontSize=13.sp)}
-            }
+            if(!v.active&&savedAddress==null)Button(onClick={action(VehicleProbeService.SCAN,null)},modifier=Modifier.weight(1f)){Text("扫描并连接",fontSize=13.sp)}
+            else OutlinedButton(onClick={action(VehicleProbeService.SCAN,null)},enabled=!scanning,modifier=Modifier.weight(1f)){Text(if(scanning)"扫描中…" else "扫描小牛车辆",fontSize=13.sp)}
         }
         if(!detail)DeviceLink("原车设置","Smart BLE / 授权",tag="device-vehicle-settings",onClick=onDetails)
         if(detail&&v.active&&!v.connected&&!v.discovering&&!scanning&&savedAddress!=null&&!DevicePresentation.vehicleScanResults(v.status))TextButton(onClick={action(VehicleProbeService.CONNECT_SAVED,null)}){Text("重连已保存车辆")}

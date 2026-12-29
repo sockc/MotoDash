@@ -145,13 +145,25 @@ internal val DeviceStatusGroupWidth=DeviceStatusItemWidth*3
     }
     Box(Modifier.fillMaxWidth().bringIntoViewRequester(requester)){content()}
 }
-@Composable internal fun DeviceCard(kind:String,title:String,badge:DeviceBadge,subtitle:String="",content:@Composable ColumnScope.()->Unit){
+/** Small header action: navigation/connection still uses the caller's
+ * existing callback. Keep Material's interactive target and min dimensions. */
+@Composable internal fun DeviceQuickAction(kind:String,label:String,description:String,primary:Boolean,onClick:()->Unit){
+    val modifier=Modifier.testTag("device-quick-action-$kind").semantics{contentDescription=description}
+    val padding=PaddingValues(horizontal=10.dp,vertical=4.dp)
+    if(primary)Button(onClick=onClick,modifier=modifier,contentPadding=padding){Text(label,fontSize=12.sp,maxLines=1)}
+    else OutlinedButton(onClick=onClick,modifier=modifier,contentPadding=padding){Text(label,fontSize=12.sp,maxLines=1)}
+}
+
+@Composable internal fun DeviceCard(kind:String,title:String,badge:DeviceBadge,subtitle:String="",compactHeader:Boolean=false,headerAction:@Composable ()->Unit={},
+    content:@Composable ColumnScope.()->Unit){
     Card(Modifier.fillMaxWidth().testTag("device-card-"+kind),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surface),shape=RoundedCornerShape(14.dp)){
         Column(Modifier.fillMaxWidth().padding(horizontal=11.dp,vertical=9.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(if(compactHeader)6.dp else 8.dp)){
                 DeviceGlyph(kind,badge.iconTone)
-                Text(title,Modifier.weight(1f),fontSize=16.sp,fontWeight=FontWeight.SemiBold)
+                Text(title,Modifier.weight(1f),fontSize=16.sp,fontWeight=FontWeight.SemiBold,
+                    maxLines=if(compactHeader)1 else Int.MAX_VALUE,overflow=TextOverflow.Ellipsis)
                 DeviceStatus(badge)
+                if(compactHeader)headerAction()
             }
             if(subtitle.isNotBlank())Text(subtitle,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=2,overflow=TextOverflow.Ellipsis)
             content()
