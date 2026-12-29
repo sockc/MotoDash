@@ -21,6 +21,22 @@ final class VehicleRxPolicy {
     static boolean replay(boolean success,boolean current,boolean subscribed,boolean blocked,long now,long at){
         return success&&current&&subscribed&&!blocked&&now>=at&&now-at<=EARLY_MAX_AGE_MS;
     }
+    /** One fresh session comparison per explicit connection lifecycle, not per
+     * automatic reconnect. Only confirmed motion can justify losing a quiet link. */
+    static final class FreshSession {
+        private boolean used;
+        private long movingSince=-1;
+        void manualReset(){used=false;movingSince=-1;}
+        void linkChanged(){movingSince=-1;}
+        boolean due(long now,long subscribedAt,boolean eligible,boolean moving,boolean observed){
+            if(used||!eligible||!moving||observed||subscribedAt<0||now<subscribedAt||now-subscribedAt<60000){
+                movingSince=-1;return false;
+            }
+            if(movingSince<0||now<movingSince){movingSince=now;return false;}
+            return now-movingSince>=3000;
+        }
+        void attempted(){used=true;movingSince=-1;}
+    }
     /** One probe per actual connection, only when no payload-bearing selected
      * channel callback has ever arrived. Silence is not proof of link failure. */
     static final class SilentProbe {
