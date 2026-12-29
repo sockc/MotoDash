@@ -1,7 +1,7 @@
 name: Smart Presence Lab
 on:
   push:
-    branches: [verify/smart-presence-lab]
+    branches: [verify/smart-presence-lab-v0.2]
   workflow_dispatch:
 permissions:
   contents: read
@@ -46,14 +46,14 @@ jobs:
           unset KEY_B64
           gradle -p presence-lab --no-daemon assembleRelease
           mkdir -p dist
-          apk=$(find presence-lab/build/outputs/apk/release -maxdepth 1 -name "*-release.apk" -type f); test -f "$apk"; cp "$apk" dist/Smart-Presence-Lab-0.1.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs dist/Smart-Presence-Lab-0.1.apk > dist/signature.txt
+          apk=$(find presence-lab/build/outputs/apk/release -maxdepth 1 -name "*-release.apk" -type f); test -f "$apk"; cp "$apk" dist/Smart-Presence-Lab-0.2.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs dist/Smart-Presence-Lab-0.2.apk > dist/signature.txt
           actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' dist/signature.txt | tr '[:upper:]' '[:lower:]')
           [[ "$actual" == "$EXPECTED" ]]
-          (cd dist && sha256sum Smart-Presence-Lab-0.1.apk > SHA256SUMS)
+          (cd dist && sha256sum Smart-Presence-Lab-0.2.apk > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: Smart-Presence-Lab-0.1
+          name: Smart-Presence-Lab-0.2
           path: dist/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
