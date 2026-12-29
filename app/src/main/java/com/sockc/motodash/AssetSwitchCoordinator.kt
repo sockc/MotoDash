@@ -40,6 +40,7 @@ internal object AssetSwitchCoordinator{
     private val busy=AtomicBoolean(false)
     private fun prefs(c:Context)=c.getSharedPreferences(FILE,Context.MODE_PRIVATE)
     fun connectionAllowed(c:Context):Boolean{
+        if(AssetPreflightRunner.state.value.running)return false
         if(!AssetCaptureRuntime.ENABLED)return true
         if(!AssetActivationPolicy.READY||!AssetMigration.RUNTIME_ENABLED)return false
         return !busy.get()&&!prefs(c).getBoolean(PENDING,false)&&AssetRestoreGuard.pending(c)==null
@@ -52,7 +53,7 @@ internal object AssetSwitchCoordinator{
     private fun stationary()=!MonitorService.data.value.active&&!VehicleProbeService.state.value.active&&
         !MonitorService.manualRide.value&&!MonitorService.data.value.recording&&
         !NiuAutoSession.rootBusy.get()&&!NiuAutoSession.hold(SystemClock.elapsedRealtime())&&
-        !LocalBackup.state.value.busy&&!ConfigBackup.state.value.busy&&!AssetCaptureRuntime.hasOpenSessions()
+        !LocalBackup.state.value.busy&&!ConfigBackup.state.value.busy&&!AssetPreflightRunner.state.value.running&&!AssetCaptureRuntime.hasOpenSessions()
     private fun syncTargets(c:Context,t:AssetConnectionTargets):Boolean{
         val p=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
         val edit=p.edit()
@@ -68,14 +69,16 @@ internal object AssetSwitchCoordinator{
     }
     suspend fun apply(c:Context,expected:String,command:AssetCommand):Result<AssetCatalog> = withContext(Dispatchers.Main.immediate){
         if(!AssetCatalogService.available()||AssetRestoreGuard.pending(c)!=null)return@withContext Result.failure(IllegalStateException("资产功能未启用或备份恢复待完成"))
+        // History-only selection never raises the connection fence.
+        if(command is AssetCommand.ViewBattery){
+            if(busy.get()||AssetPreflightRunner.state.value.running)return@withContext Result.failure(IllegalStateException("资产校验中"))
+            return@withContext runCatching{withContext(Dispatchers.IO){
+                require(!prefs(c).getBoolean(PENDING,false))
+                SessionStore.backupAccess(c){db->AssetCatalogTransaction.apply(db,expected,command,System.currentTimeMillis(),false)}
+            }}
+        }
         if(!busy.compareAndSet(false,true))return@withContext Result.failure(IllegalStateException("已有资产操作"))
         try{
-            if(command is AssetCommand.ViewBattery){
-                return@withContext runCatching{withContext(Dispatchers.IO){
-                    require(!prefs(c).getBoolean(PENDING,false))
-                    SessionStore.backupAccess(c){db->AssetCatalogTransaction.apply(db,expected,command,System.currentTimeMillis(),false)}
-                }}
-            }
             require(stationary()){"请停车、结束充电并停止监控后操作"}
             val oldScope=NiuVehicleScope.selected(c)
             val next=withContext(Dispatchers.IO){

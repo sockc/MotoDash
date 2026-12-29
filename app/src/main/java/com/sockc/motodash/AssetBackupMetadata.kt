@@ -64,7 +64,7 @@ internal object AssetBackupMetadata{
         }
         return v
     }
-    fun hasCatalog(db:SQLiteDatabase)=listOf("asset_vehicles","asset_batteries","asset_devices").any{table->
+    fun hasCatalog(db:SQLiteDatabase)=specs.filter{!it.archive&&it.name!="asset_selection"}.map{it.name}.any{table->
         AssetHistoryIndex.exists(db,table)&&db.rawQuery("SELECT 1 FROM "+table+" LIMIT 1",null).use{it.moveToFirst()}
     }
     fun export(db:SQLiteDatabase,archive:Boolean,emit:(Row)->Unit){

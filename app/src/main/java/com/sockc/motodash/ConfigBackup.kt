@@ -44,7 +44,7 @@ internal object ConfigBackup{
     val state=MutableStateFlow(Status())
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private var pending:Payload?=null
-    private fun stopped()=!MonitorService.data.value.active&&!VehicleProbeService.state.value.active&&!LocalBackup.state.value.busy
+    private fun stopped()=!MonitorService.data.value.active&&!VehicleProbeService.state.value.active&&!LocalBackup.state.value.busy&&!AssetPreflightRunner.state.value.running
     private fun prefs(c:Context)=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
     private fun sha(s:String)=java.security.MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it.toInt() and 255)}
     @Synchronized fun start(c:Context,uri:Uri,read:Boolean){

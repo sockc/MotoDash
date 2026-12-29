@@ -125,6 +125,32 @@ internal object NiuAutoSettings {
         if(recent.size>=TimedInitPolicy.MAX_ATTEMPTS||recent.lastOrNull()?.let{now-it<TimedInitPolicy.COOLDOWN_MS}==true)return false
         return reserve(c,LAUNCHES,now,NiuInitBudget.COOLDOWN_MS)
     }
+    /** Explicit cutover-only promotion; never called by legacy connection or
+     * backup restore. Preserve the global rolling budgets verbatim. */
+    @android.annotation.SuppressLint("MissingPermission")
+    internal fun promoteVerifiedLegacy(c:Context,receipt:AssetMigrationReceipt,address:String,paired:Boolean):Boolean{
+        if(!AssetActivationPolicy.READY||!AssetCaptureRuntime.ENABLED||!AssetMigration.RUNTIME_ENABLED)return false
+        val scope=NiuVehicleScope.resolve(c,address)?:return false
+        val actualBond=runCatching{c.getSystemService(android.bluetooth.BluetoothManager::class.java).adapter.getRemoteDevice(address).bondState==android.bluetooth.BluetoothDevice.BOND_BONDED}.getOrDefault(false)
+        val verifiedBinding=SessionStore.backupAccess(c){db->
+            db.rawQuery("""SELECT b.id FROM asset_migration_run r JOIN asset_bindings b
+                ON b.device_id=r.vehicle_device_id AND b.vehicle_id=r.vehicle_id AND b.from_ms=r.created_ms AND b.until_ms IS NULL AND b.slot='main'
+                WHERE r.id=1 AND r.run_id=? AND r.state='VERIFIED' AND r.vehicle_id=? AND r.vehicle_device_id=? AND r.local_grant_ref=1""",
+                arrayOf(receipt.run.value,receipt.vehicle?.value?:"",receipt.vehicleDevice?.value?:"")).use{q->
+                    if(q.moveToFirst())AssetId.parse(q.getString(0))else null
+                }
+        }
+        val device=SessionStore.backupAccess(c){db->CaptureTopology.resolve(AssetRepository(db),System.currentTimeMillis()).vehicle?.scope?.device}
+        val p=prefs(c)
+        if(!NiuGrantMigration.eligible(receipt,scope,device,verifiedBinding,p.getString(KEY,null),address,paired&&actualBond,p.getBoolean(PAUSED,false)))return false
+        if(scope!=NiuVehicleScope.selected(c)||p.getString(key(scope,KEY),null)?.let{it!=address}==true)return false
+        if(p.getString(key(scope,SCOPE),null)?.let{it!=scope.binding}==true)return false
+        if(p.getString(key(scope,KEY),null)==address&&bindingMatches(c,scope))return true
+        val edit=p.edit().putString(key(scope,KEY),address).putString(key(scope,SCOPE),scope.binding)
+        if(!p.contains(key(scope,STOP_SECONDS)))edit.putInt(key(scope,STOP_SECONDS),TimedInitPolicy.seconds(p.getInt(STOP_SECONDS,2)))
+        if(!p.contains(key(scope,AA_LINK)))edit.putBoolean(key(scope,AA_LINK),p.getBoolean(AA_LINK,true))
+        return edit.commit()
+    }
     fun reserveWake(c:Context)=reserve(c,WAKES,System.currentTimeMillis(),0L)
 }
 

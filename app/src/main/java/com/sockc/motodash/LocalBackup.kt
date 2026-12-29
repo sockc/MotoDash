@@ -32,7 +32,7 @@ object LocalBackup{
     private val tables=listOf(sessions,points,logs,cells,telemetry)
     private fun stopped()=!MonitorService.data.value.active&&!VehicleProbeService.state.value.active
     @Synchronized fun start(context:Context,uri:Uri,importing:Boolean){
-        if(state.value.busy||ConfigBackup.state.value.busy)return
+        if(state.value.busy||ConfigBackup.state.value.busy||AssetPreflightRunner.state.value.running)return
         if(!importing&&AssetRestoreGuard.pending(context)!=null){state.value=BackupStatus(message="资产恢复未完成，请重试同一备份后再导出");return}
         if(!stopped()){state.value=BackupStatus(message="请先停止 BMS 与小牛监控");return}
         state.value=BackupStatus(true,if(importing)"正在校验并恢复…" else "正在备份…")

@@ -854,6 +854,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                     DeviceDisclosure("Smart BLE 初始化诊断",tag="diag-smart"){NiuInitializationDiagnostics(vehicle)}
                     DeviceDisclosure("Android Auto 车机诊断",tag="diag-aa"){SurfaceDiagnosticsPanel()}
                     DeviceDisclosure("自动唤醒诊断",tag="diag-wake"){DeviceWakeDiagnostics()}
+                    DeviceDisclosure("资产升级隔离验收",tag="diag-asset-preflight"){AssetPreflightPanel(!d.active&&!vehicle.active)}
                 }
             }
         }
