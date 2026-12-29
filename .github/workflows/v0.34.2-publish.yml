@@ -10,8 +10,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
-      VERIFIED_RUN: '52457067349'
-      VERIFIED_SHA: 'b984cfa59221b46257ff84f3d97c7afaf5e69071'
+      VERIFIED_RUN: '52457465190'
+      VERIFIED_SHA: '29eebcfb55ce79c87b6c77938acc0280140f8295'
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
@@ -29,13 +29,13 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: MotoDash-v0.34.2-fixed-signed
-          run-id: 52457067349
+          run-id: 52457465190
           github-token: ${{ github.token }}
           path: dist/
       - uses: actions/download-artifact@v4
         with:
           name: v0.34.2-real-render
-          run-id: 52457067349
+          run-id: 52457465190
           github-token: ${{ github.token }}
           path: theme-render/
       - name: Verify fixed signature and publish verified APK
