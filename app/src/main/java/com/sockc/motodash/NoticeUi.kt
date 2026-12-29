@@ -67,7 +67,7 @@ import androidx.compose.ui.unit.sp
                 NoticeCategory.entries.forEach{k->FilterChip(category==k.name,{category=k.name},label={Text(k.label)})}
             }
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                TextButton(onClick=history,contentPadding=PaddingValues(horizontal=2.dp)){Text("原始报警历史",fontSize=12.sp)}
+                TextButton(onClick=history,contentPadding=PaddingValues(horizontal=2.dp)){Text("查看原始报警历史",fontSize=12.sp)}
                 Spacer(Modifier.weight(1f))
                 if(filtered&&markRows!=null)TextButton(onClick={markRows(selectedUnread)},enabled=selectedUnread.isNotEmpty()){Text("分类已读",fontSize=12.sp)}
             }
