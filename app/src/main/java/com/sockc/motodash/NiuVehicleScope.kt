@@ -25,13 +25,13 @@ internal object NiuVehicleScope {
     /** Only published by the existing serialized SessionStore worker after
      * topology validation. No query during BLE callbacks or root polling. */
     internal fun install(db:android.database.sqlite.SQLiteDatabase,topology:CaptureTopology){
-        cached=null
-        if(!AssetCaptureRuntime.ENABLED||!AssetActivationPolicy.READY||!AssetMigration.RUNTIME_ENABLED)return
-        if(!AssetHistoryIndex.exists(db,"asset_migration_run"))return
-        if(!db.rawQuery("SELECT state FROM asset_migration_run WHERE id=1",null).use{it.moveToFirst()&&it.getString(0)=="VERIFIED"})return
-        val address=topology.vehicle?.address?:return
-        val scope=fromTopology(topology,address)?:return
-        cached=Cached(address,scope)
+        val ready=AssetCaptureRuntime.ENABLED&&AssetActivationPolicy.READY&&AssetMigration.RUNTIME_ENABLED&&
+            AssetHistoryIndex.exists(db,"asset_migration_run")&&
+            db.rawQuery("SELECT state FROM asset_migration_run WHERE id=1",null).use{it.moveToFirst()&&it.getString(0)=="VERIFIED"}
+        val address=topology.vehicle?.address
+        // Publish once: a history-only refresh must not transiently revoke an
+        // otherwise unchanged verified vehicle scope.
+        cached=if(ready&&address!=null)fromTopology(topology,address)?.let{Cached(address,it)}else null
     }
     fun resolve(c:Context,address:String?):Scope?{
         if(!AssetCaptureRuntime.ENABLED)return Scope(LEGACY,LEGACY)
