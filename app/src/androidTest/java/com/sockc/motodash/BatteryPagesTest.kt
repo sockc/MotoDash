@@ -90,4 +90,19 @@ class BatteryPagesTest{
         compose.onNodeWithTag("battery-page-0").assertIsDisplayed()
         compose.runOnIdle{assertEquals(saved,scrolls[0].value)}
     }
+    @Test fun contextualHistoryToolsKeepActionsBehindMenu(){
+        val controls=PanelControls().apply{filterReady=true}
+        compose.setContent{
+            MaterialTheme{
+                PanelTools(controls,true,listOf(PanelMenuItem("导出当前筛选 CSV"){controls.command="history-csv"}))
+            }
+        }
+        compose.onNodeWithText("导出当前筛选 CSV").assertDoesNotExist()
+        compose.onNodeWithTag("history-filter").performClick()
+        compose.runOnIdle{assertTrue(controls.filterOpen)}
+        compose.onNodeWithTag("page-menu").performClick()
+        compose.onNodeWithText("导出当前筛选 CSV").performClick()
+        compose.runOnIdle{assertEquals("history-csv",controls.command)}
+        compose.onNodeWithText("导出当前筛选 CSV").assertDoesNotExist()
+    }
 }
