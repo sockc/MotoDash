@@ -62,6 +62,7 @@ object AutoWake {
     internal fun requestPresence(c:Context,generation:String,id:String,address:String,bms:String):PresenceWakeResult =
         requestInternal(c,WakeSource.PRESENCE,false,arrayOf(generation,id,address,bms))
     private fun requestInternal(context:Context,source:WakeSource,explicit:Boolean,presence:Array<String>?):PresenceWakeResult{
+        if(source==WakeSource.PHONE)SmartPresence.recoverScan(context.applicationContext)
         if(source==WakeSource.PHONE&&!explicit&&ReconnectPolicy.phoneCooling(SystemClock.elapsedRealtime(),phoneSleepAt)){stage("离车休眠 · 可手动连接");return PresenceWakeResult.DENIED}
         val c=context.applicationContext
         val p=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
@@ -113,3 +114,4 @@ object AutoWake {
         }
     }
 }
+

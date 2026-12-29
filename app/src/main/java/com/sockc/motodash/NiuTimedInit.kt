@@ -20,7 +20,8 @@ internal class NiuTimedInit(
     private fun locked():Boolean=c.getSystemService(KeyguardManager::class.java)?.let{it.isDeviceLocked||it.isKeyguardLocked}==true
     private fun dark():Boolean=c.getSystemService(PowerManager::class.java)?.isInteractive==false
     private fun aa():Boolean=MonitorService.data.value.let{it.active&&(it.aaConnected||AutoWake.carVisible.value)}
-    private fun demand()=aa()||!NiuAutoSettings.aaLinked(c)||locked()&&dark()
+    private fun presence(t:Long=now())=currentGrant()?.let{SmartPresence.initializationDemand(c,it.address,t)}==true
+    private fun demand()=aa()||presence()||!NiuAutoSettings.aaLinked(c)||locked()&&dark()
     private fun launchMode():Int {
         val keyguard=c.getSystemService(KeyguardManager::class.java)?:return TimedInitPolicy.PRESENTATION_TRANSIENT
         val power=c.getSystemService(PowerManager::class.java)?:return TimedInitPolicy.PRESENTATION_TRANSIENT
@@ -28,7 +29,7 @@ internal class NiuTimedInit(
     }
     private fun admitted(t:Long):Boolean {
         val mode=launchMode()
-        return mode!=TimedInitPolicy.PRESENTATION_TRANSIENT&&TimedInitPolicy.admit(NiuAutoSettings.aaLinked(c),aa(),mode==TimedInitPolicy.PRESENTATION_DARK,VehicleMotion.assess(t).possibleMotion())
+        return mode!=TimedInitPolicy.PRESENTATION_TRANSIENT&&TimedInitPolicy.admit(NiuAutoSettings.aaLinked(c),aa()||presence(t),mode==TimedInitPolicy.PRESENTATION_DARK,VehicleMotion.assess(t).possibleMotion())
     }
     private fun authorized(g:NiuAutoSession.Grant)=NiuAutoSession.valid(g)&&g.scope==NiuVehicleScope.resolve(c,g.address)&&
         (!g.persistent||NiuAutoSettings.matches(c,g.address,true))&&
@@ -405,6 +406,7 @@ internal class NiuTimedInit(
         },"niu-init").start()
     }
 }
+
 
 
 
