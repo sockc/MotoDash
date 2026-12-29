@@ -20,6 +20,14 @@ final class TimedInitPolicy {
     }
     void verifiedOther(){verified=true;episode=-1;attempts=0;}
     void abandon(){abandoned=true;}
+    // A verified user stop or genuinely renewed demand may reopen an episode;
+    // leave the last-attempt cooldown intact and never discard valid telemetry.
+    void resume(long now){abandoned=false;episode=-1;attempts=0;connectedAt=now;}
+    boolean exhausted(long now){return episode>=0&&(now-episode>=WINDOW_MS||attempts>=MAX_ATTEMPTS);}
+    boolean canRenew(long now,boolean moving){return moving&&exhausted(now)&&lastAttempt>=0&&now-lastAttempt>=WINDOW_MS;}
+    static boolean admit(boolean linked,boolean aa,boolean lockedDark,boolean moving){
+        return (aa||!linked||lockedDark)&&(!moving||lockedDark);
+    }
     boolean shouldLaunch(long now,boolean moving,boolean allowRecovery){
         if(!aa||abandoned||connectedAt<0||now-connectedAt<LOSS_MS)return false;
         if(lastSpeed>=0&&now-lastSpeed<LOSS_MS)return false;
@@ -34,3 +42,4 @@ final class TimedInitPolicy {
     int attempts(){return attempts;}
     boolean active(){return aa;}
 }
+

@@ -113,12 +113,13 @@ final class RootOps {
         Task t=new Task(m.group(1),Integer.parseInt(m.group(2)));
         return m.find()?null:t;
     }
-    // Fail closed on unknown OEM formats or multiple user-0 resumed activities.
+    // Physical display only. Some OEMs use mResumedActivity instead of
+    // topResumedActivity. Only an unambiguous current task is safe to restore.
     private static String foregroundScript(){
         return "front=$(dumpsys activity activities | awk '"+
             "/^[[:space:]]*Display #[0-9]+/ {d=$2} "+
-            "d==\"#0\" && /topResumedActivity=ActivityRecord/ {seen++; for(i=1;i<NF;i++) if($i==\"u0\"){p=$(i+1); t=$(i+2); sub(/^t/, \"\", t); sub(/}.*/, \"\", t); if(p ~ /^[A-Za-z0-9_.]+\\/[A-Za-z_$.][A-Za-z0-9_$.]*$/ && t ~ /^[0-9]+$/){print p \":\" t; n++}}} "+
-            "END {if(n!=1 || seen!=1) exit 1}') || exit 61; ";
+            "d==\"#0\" && /(topResumedActivity|mResumedActivity)=ActivityRecord/ {seen++; for(i=1;i<NF;i++) if($i==\"u0\"){p=$(i+1); t=$(i+2); sub(/^t/, \"\", t); sub(/}.*/, \"\", t); if(p ~ /^[A-Za-z0-9_.]+\\/[A-Za-z_$.][A-Za-z0-9_$.]*$/ && t ~ /^[0-9]+$/){v=p \":\" t; if(!found[v]++) {n++; result=v} valid++}}} "+
+            "END {if(n!=1 || valid!=seen) exit 1; print result}') || exit 61; ";
     }
     Task foreground(){return parseTask(run(foregroundScript()+"printf 'front=%s\\n' \"$front\"",5));}
     Task foregroundTimed(){return parseTask(run(foregroundScript()+"printf 'front=%s\\n' \"$front\"",2));}
@@ -300,6 +301,7 @@ final class RootOps {
     }
 
 }
+
 
 
 

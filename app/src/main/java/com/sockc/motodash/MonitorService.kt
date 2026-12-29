@@ -71,6 +71,9 @@ class MonitorService:Service(){
         if(VehicleProbeService.paused||prefs.getString(VehicleProbeService.SAVED_ADDRESS,null)==null){vehicleWaitingSince=null;return}
         if(v.connected&&!v.discovering){if(v.selectedAddress==prefs.getString(VehicleProbeService.SAVED_ADDRESS,null))VehicleProbeService.managed.value=true;if(verifiedVehicleSpeed.value?.fresh(t)==true){vehicleWaitingSince=null;if(NiuAutoSession.grant?.let{it.timedEnabled&&NiuAutoSession.valid(it,t)}==true){vehicleAttempts=0;vehicleAttemptAt=null}};return}
         if(v.discovering||v.active&&!VehicleProbeService.managed.value)return
+        // A continuing AA session can recover a genuinely disconnected GATT after
+        // a bounded quiet window. Parked non-AA use remains one attempt episode.
+        if(vehicleAttempts>=3&&data.value.aaConnected&&vehicleAttemptAt?.let{t-it>=300000L}==true)vehicleAttempts=0
         if(vehicleAttempts>=3||vehicleAttemptAt?.let{t-it<60000L}==true)return
         vehicleAttempts++;vehicleAttemptAt=t
         runCatching{startForegroundService(Intent(this,VehicleProbeService::class.java).setAction(VehicleProbeService.AUTO_CONNECT))}
@@ -554,5 +557,6 @@ class MonitorService:Service(){
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);if(data.value.overlay)overlay.clamp()}
     override fun onDestroy(){DashboardWeb.stop();if(data.value.overlay)overlay.hide();foreground=false;manualRide.value=false;manageVehicle(now(),false);verifiedVehicleSpeed.value=null;aaConnection?.removeObserver(aaObserver);aaConnection=null;address=null;hasConnectionTarget.value=false;stopScan();closeLink();handler.removeCallbacksAndMessages(null);stopGps();gpsPolicy.reset();gpsPromoted=false;monitorNotification=null;AutoWake.gpsPromoted(false);data.update{it.copy(active=false,status=if(sleepingStop)"离车休眠" else "已停止",speed=null,gpsAt=0,gpsStatus=if(sleepingStop)"离车休眠" else "已停止",aaConnected=false,recording=false,speedSource=null,diagnostics=it.diagnostics.copy(capture=false))};super.onDestroy()}
 }
+
 
 

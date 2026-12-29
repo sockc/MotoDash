@@ -208,7 +208,7 @@ class VehicleProbeService:Service(){
         if(enable){
             val registered=runCatching{g.setCharacteristicNotification(c,true)}.getOrDefault(false)
             event("local notification $registered $id")
-            if(!registered){setStatus("本地通知注册失败");return}
+            if(!registered){if(autoSubscribe&&NiuSpeedCandidate.matches(c.service.uuid.toString(),c.uuid.toString()))fail("本地通知注册失败 · 等待重新连接") else setStatus("本地通知注册失败");return}
         }
         pending=c;enabling=enable;val op=++operation
         state.update{it.copy(pending=true,status=if(enable)"正在订阅通知…" else "正在取消订阅…")}
@@ -244,8 +244,8 @@ class VehicleProbeService:Service(){
             state.update{it.copy(status="小牛已连接 · 等待车辆车速",connected=true,discovering=false,characteristics=rows)}
             event("services discovered=${rows.size}; auto=$autoSubscribe")
             if(autoSubscribe){
-                val speed=rows.firstOrNull{NiuSpeedCandidate.matches(it.service,it.uuid)&&it.notify}
-                if(speed!=null)select(speed.key,true)else setStatus("未发现支持的车速通道")
+                val speed=rows.firstOrNull{NiuSpeedCandidate.matches(it.service,it.uuid)&&(it.notify||it.indicate)}
+                if(speed!=null)select(speed.key,true)else fail("未发现支持的车速通道 · 等待重新连接")
             }
         }}
         override fun onDescriptorWrite(g:BluetoothGatt,d:BluetoothGattDescriptor,status:Int){handler.post{
@@ -300,4 +300,5 @@ class VehicleProbeService:Service(){
         super.onDestroy()
     }
 }
+
 
