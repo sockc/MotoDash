@@ -57,8 +57,8 @@ data class EngineJumpEvidence(val before:EngineSample,val after:EngineSample,val
 }
 data class EngineEvent(val at:Long,val kind:String,val reason:String,val before:Double?,val after:Double?,val input:Double?=null,val output:Double?=null,val previousAt:Long?=null,
     val jump:EngineJumpEvidence?=null)
-data class CapacityEvidence(val start:Long,val end:Long,val ah:Double,val observedAh:Double,val recoveredAh:Double,val rated:Double,val recoveredGaps:Int=0)
-data class EngineCycle(val start:Long,val measured:EngineAmounts=EngineAmounts(),val recovered:EngineAmounts=EngineAmounts(),val invalid:Boolean=false,val recoveredGaps:Int=0)
+data class CapacityEvidence(val start:Long,val end:Long,val ah:Double,val observedAh:Double,val recoveredAh:Double,val rated:Double,val recoveredGaps:Int=0,val detector:DetectorCapacityLink?=null)
+data class EngineCycle(val start:Long,val measured:EngineAmounts=EngineAmounts(),val recovered:EngineAmounts=EngineAmounts(),val invalid:Boolean=false,val recoveredGaps:Int=0,val detectorStart:DetectorAnchor?=null)
 data class CounterWitness(val start:EngineSample,val totals:EngineAmounts=EngineAmounts())
 data class EngineRest(val since:Long,val voltage:Double,val temp:Int,val sinceElapsed:Long?=null,val deltaMv:Int?=null)
 data class RestEvidence(val at:Long,val cycle:Long,val voltage:Double,val temp:Int,val remaining:Double,val capacity:Double?=null,
