@@ -90,7 +90,7 @@ jobs:
           gradle-version: '8.11.1'
       - name: Build exact V0.34.2 upgrade baseline
         run: |
-          git worktree add --detach "$RUNNER_TEMP/v0342-upgrade" b984cfa59221b46257ff84f3d97c7afaf5e69071
+          git worktree add --detach "$RUNNER_TEMP/v0342-upgrade" 29eebcfb55ce79c87b6c77938acc0280140f8295
           gradle --no-daemon -p "$RUNNER_TEMP/v0342-upgrade" :app:assembleDebug
           gradle --no-daemon :app:assembleDebug
       - name: Enable KVM

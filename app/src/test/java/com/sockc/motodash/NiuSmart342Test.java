@@ -26,7 +26,7 @@ public class NiuSmart342Test {
         assertFalse(TimedInitPolicy.manualReviewAllowed(20,true,false));
     }
     private static void script(Path dir,String name,String content)throws Exception{
-        Path p=dir.resolve(name);Files.writeString(p,"#!/bin/sh\n"+content+"\n");assertTrue(p.toFile().setExecutable(true));
+        Path p=dir.resolve(name);Files.write(p,("#!/bin/sh\n"+content+"\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));assertTrue(p.toFile().setExecutable(true));
     }
     private static int shell(Path dir,String command,Map<String,String> vars)throws Exception{
         ProcessBuilder b=new ProcessBuilder("sh","-c",command).redirectErrorStream(true);
@@ -54,7 +54,7 @@ public class NiuSmart342Test {
             assertEquals(64,shell(d,cmd,Map.of("WAKE","Asleep","RESUMED","1")));
             assertEquals(61,shell(d,RootOps.restoreTimedCommand(before,owned),Map.of("WAKE","Asleep")));
         }finally{
-            try(var f=Files.list(d)){for(Path p:f.toList())Files.deleteIfExists(p);}Files.deleteIfExists(d);
+            try(var f=Files.list(d)){for(Path p:f.collect(java.util.stream.Collectors.toList()))Files.deleteIfExists(p);}Files.deleteIfExists(d);
         }
     }
 }
