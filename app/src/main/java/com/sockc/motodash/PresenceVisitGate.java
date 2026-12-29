@@ -27,6 +27,8 @@ final class PresenceVisitGate {
         return state==State.NEAR||state==State.DENIED&&lastRequest>=0&&now>=lastRequest&&now-lastRequest>=(requests==1?15_000:30_000);
     }
     void request(long now,String id){state=State.REQUESTED;lastRequest=now;requests++;token=id;}
+    static boolean sameBms(String bound,String current){return bound!=null&&!bound.isEmpty()&&current!=null&&bound.equalsIgnoreCase(current);}
+    boolean ticketFresh(long now,String id){return state==State.REQUESTED&&matches(id)&&lastRequest>=0&&now>=lastRequest&&now-lastRequest<REQUEST_TIMEOUT;}
     boolean matches(String id){return id!=null&&!id.isEmpty()&&id.equals(token);}
     boolean started(String id){if(state!=State.REQUESTED||!matches(id))return false;state=State.STARTED;return true;}
     boolean denied(String id){if(state!=State.REQUESTED||!matches(id))return false;state=State.DENIED;return true;}
