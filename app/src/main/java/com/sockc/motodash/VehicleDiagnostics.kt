@@ -15,7 +15,8 @@ data class VehicleState(
     val frames:List<VehicleFrame> = emptyList(),val received:Long=0,
     val startedAt:Long=0L,val candidate:CandidateSpeedStats=CandidateSpeedStats(),
     val events:List<String> = emptyList(),val channels:Map<String,VehicleRxStats> = emptyMap(),
-    val ingress:Long=0,val rxReasons:Map<String,Long> = emptyMap()
+    val ingress:Long=0,val rxReasons:Map<String,Long> = emptyMap(),
+    val callbackModern:Long=0,val callbackLegacy:Long=0,val transportSession:Long=0
 )
 data class VehicleRxStats(val modern:Long=0,val legacy:Long=0,val accepted:Long=0,val firstMs:Long?=null,val lastMs:Long?=null){
     fun step(isModern:Boolean,keep:Boolean,elapsed:Long)=copy(
@@ -53,6 +54,7 @@ object VehicleDiagnostics {
         appendLine("Vehicle device identifiers omitted. Raw payloads may contain private data; inspect before sharing.")
         appendLine("State: "+state.status)
         appendLine("Subscribed: "+state.subscriptions.joinToString().ifEmpty{"—"}+"; pending="+state.pending)
+        appendLine("Transport: RC8.4 direct LE / isolated callback · session="+state.transportSession+" callbackModern="+state.callbackModern+" callbackLegacy="+state.callbackLegacy+" (counts since connection)")
         appendLine("RX ingress="+state.ingress+" admission="+state.rxReasons.entries.joinToString(" "){it.key+"="+it.value}.ifEmpty{"—"})
         state.channels.forEach{(id,rx)->appendLine("RX $id modern=${rx.modern} legacy=${rx.legacy} accepted=${rx.accepted} first=${rx.firstMs} last=${rx.lastMs}")}
         state.events.forEach{appendLine(it)}
