@@ -65,6 +65,12 @@ class VehicleProbeService:Service(){
     private var pending:BluetoothGattCharacteristic?=null
     private var enabling=false
     private var pendingRefresh=false
+    private var pendingQuietRefresh=false
+    private var quietTimedOut=false
+    private val silentProbe=VehicleRxPolicy.SilentProbe()
+    private data class EarlyFrame(val characteristic:BluetoothGattCharacteristic,val value:ByteArray,val at:Long)
+    private val earlyFrames=ArrayDeque<EarlyFrame>()
+    private var speedSubscribedAt=-1L
     private val deferredUnsubscribe=linkedSetOf<String>()
     private var operation=0L
     private var autoSubscribe=false
@@ -81,6 +87,7 @@ class VehicleProbeService:Service(){
         if(current!=u)NiuAutoSession.ui.value=current
         smartInit.reviewTimed(at,motion)
         recoverAa(at,motion)
+        recoverSilent(at,motion)
         val d=MonitorService.data.value
         val aa=d.active&&(d.aaConnected||AutoWake.carVisible.value)
         val waiting=smartInitPending()
@@ -126,7 +133,7 @@ class VehicleProbeService:Service(){
         val action=command.action
         if(action!=STOP&&!AssetSwitchCoordinator.connectionAllowed(this)){if(!foreground)stopSelf();return START_NOT_STICKY}
         if(action==null||action==STOP){if(action==STOP){NiuAutoSettings.pause(this);smartInit.cancel("用户主动断开 · 长期授权暂停");paused=true;MonitorService.verifiedVehicleSpeed.value=null};stopSelf();return START_NOT_STICKY}
-        if(action==CLEAR){MonitorService.verifiedVehicleSpeed.value=null;state.update{it.copy(frames=emptyList(),received=0,startedAt=now(),candidate=CandidateSpeedStats(),channels=emptyMap(),events=emptyList())};event("capture cleared; active subscriptions retained");if(!foreground)stopSelf();return START_NOT_STICKY}
+        if(action==CLEAR){MonitorService.verifiedVehicleSpeed.value=null;state.update{it.copy(frames=emptyList(),received=0,startedAt=now(),candidate=CandidateSpeedStats(),channels=emptyMap(),events=emptyList(),ingress=0,rxReasons=emptyMap())};event("capture cleared; active subscriptions retained");if(!foreground)stopSelf();return START_NOT_STICKY}
         if(!allowed()){setStatus("缺少蓝牙权限");stopSelf();return START_NOT_STICKY}
         if(!ensureForeground())return START_NOT_STICKY
         when(action){
@@ -196,7 +203,7 @@ class VehicleProbeService:Service(){
         AssetCaptureRuntime.close(assetVehicle);assetVehicle=null
         smartInit.detached()
         MonitorService.verifiedVehicleSpeed.value=null;lastSpeedAt=-1
-        val old=gatt;gatt=null;discovered=false;subscriptions.clear();pending=null;pendingRefresh=false;deferredUnsubscribe.clear();operation++
+        val old=gatt;gatt=null;discovered=false;subscriptions.clear();pending=null;pendingRefresh=false;pendingQuietRefresh=false;quietTimedOut=false;earlyFrames.clear();silentProbe.reset();speedSubscribedAt=-1;deferredUnsubscribe.clear();operation++
         runCatching{old?.disconnect();old?.close()}
         state.update{it.copy(connected=false,discovering=false,subscriptions=emptySet(),pending=false,candidate=it.candidate.clearLive())}
     }
@@ -230,7 +237,7 @@ class VehicleProbeService:Service(){
             assetVehicle=runCatching{AssetCaptureRuntime.open(this,CaptureSource.VEHICLE_BLE,d.address,System.currentTimeMillis())}.getOrNull()
             if(assetVehicle==null){setStatus("车辆资产归属未确认");return false}
         }
-        state.update{it.copy(status="小牛连接中…",selectedAddress=d.address,selectedName=d.name,connected=false,discovering=true,characteristics=emptyList(),frames=emptyList(),received=0,startedAt=now(),candidate=CandidateSpeedStats(),events=emptyList(),channels=emptyMap())}
+        state.update{it.copy(status="小牛连接中…",selectedAddress=d.address,selectedName=d.name,connected=false,discovering=true,characteristics=emptyList(),frames=emptyList(),received=0,startedAt=now(),candidate=CandidateSpeedStats(),events=emptyList(),channels=emptyMap(),ingress=0,rxReasons=emptyMap())}
         NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(linkPhase="CONNECTING")
         event("connectGatt LE")
         val link=try{adapter.getRemoteDevice(d.address).connectGatt(this,false,callback,BluetoothDevice.TRANSPORT_LE)}
@@ -269,18 +276,20 @@ class VehicleProbeService:Service(){
             if(id in subscriptions&&select(id,false))return
         }
     }
-    private fun select(id:String,enable:Boolean,refresh:Boolean=false,expectedLink:BluetoothGatt?=null):Boolean{
+    private fun select(id:String,enable:Boolean,refresh:Boolean=false,expectedLink:BluetoothGatt?=null,quiet:Boolean=false):Boolean{
         fun rejected(reason:String):Boolean{
             if(refresh)event("Smart BLE · 同链路重新订阅未发出 · "+reason)
             return false
         }
         val g=gatt?:return rejected("无连接")
         if(!discovered||pending!=null)return rejected("服务尚未完成或已有描述符操作")
-        val c=all(g).firstOrNull{key(it)==id}?:return rejected("当前连接无该特征")
+        val c=all(g).filter{key(it)==id}.singleOrNull()?:return rejected("当前连接无唯一对应特征")
         if(refresh){
             // Explicit unsubscribe disables automatic recovery, and a stale
             // characteristic from another GATT must never be re-enabled.
-            if(expectedLink!==g||subscriptions[id]!==c||!state.value.connected||paused||!autoSubscribe||!managed.value||
+            // Resolve the unique full service/characteristic instance key again
+            // on the same GATT rather than relying on Java wrapper identity.
+            if(expectedLink!==g||id !in subscriptions||!state.value.connected||paused||!autoSubscribe||(!quiet&&!managed.value)||
                 NiuAutoSession.rootBusy.get()||NiuAutoSession.hold(now()))return rejected("连接身份、监听状态或协作条件变化")
         }
         if(!VehicleDiagnostics.subscriptionAllowed(id,subscriptions.keys,enable,refresh)){
@@ -297,11 +306,11 @@ class VehicleProbeService:Service(){
             event("local notification $registered $id")
             if(!registered){
                 rejected("本地通知注册失败")
-                if(autoSubscribe&&NiuSpeedCandidate.matches(c.service.uuid.toString(),c.uuid.toString()))fail("本地通知注册失败 · 等待重新连接") else setStatus("本地通知注册失败")
+                if(!quiet&&autoSubscribe&&NiuSpeedCandidate.matches(c.service.uuid.toString(),c.uuid.toString()))fail("本地通知注册失败 · 等待重新连接") else setStatus("本地通知注册失败 · 保留原链路")
                 return false
             }
         }
-        pending=c;enabling=enable;pendingRefresh=refresh;val op=++operation
+        earlyFrames.clear();pending=c;enabling=enable;pendingRefresh=refresh;pendingQuietRefresh=quiet;quietTimedOut=false;val op=++operation
         state.update{it.copy(pending=true,status=if(refresh)"正在重新订阅原车通知…" else if(enable)"正在订阅通知…" else "正在取消订阅…")}
         val value=if(!enable)BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE
                   else if(notify)BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE else BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
@@ -310,9 +319,23 @@ class VehicleProbeService:Service(){
             else {descriptor.value=value;if(g.writeDescriptor(descriptor)) 0 else -1}
         }catch(e:Exception){-2}
         event("CCCD start=$result $id")
-        if(result!=0){rejected("CCCD 写入未发出 · code=$result");fail("小牛通知订阅失败，已断开");return false}
+        if(result!=0){
+            rejected("CCCD 写入未发出 · code=$result")
+            if(quiet){pending=null;pendingRefresh=false;pendingQuietRefresh=false;quietTimedOut=false;state.update{it.copy(pending=false,status="原车探测未发出 · 保留原订阅")}}
+            else fail("小牛通知订阅失败，已断开")
+            return false
+        }
         handler.postDelayed({
             if(gatt===g&&pending===c&&operation==op){
+                if(quiet){
+                    // An accepted write with no callback is ambiguous. Do not
+                    // issue further descriptor writes or Root work on it; a late
+                    // callback may complete it or the user can reconnect.
+                    quietTimedOut=true
+                    setStatus("原车探测回调超时 · 保留链路，必要时手动重连")
+                    event("RX silent probe timeout; pending retained, no automatic disconnect")
+                    return@postDelayed
+                }
                 if(refresh){
                     NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(aaRecoveryAction="RESUBSCRIBE_TIMEOUT")
                     event("Smart BLE · 同链路重新订阅回调超时")
@@ -321,6 +344,26 @@ class VehicleProbeService:Service(){
             }
         },9000)
         return true
+    }
+    /** A single recovery probe, even without Android Auto. Never disconnect a
+     * quiet stationary link merely because it has no frames. Root, explicit
+     * unsubscribe, asset ownership and another descriptor operation win. */
+    private fun recoverSilent(t:Long,motion:VehicleMotionPolicy.Decision){
+        val g=gatt?:return
+        val d=MonitorService.data.value
+        val aa=d.active&&(d.aaConnected||AutoWake.carVisible.value)
+        // Existing AA motion recovery owns its own bounded cycle.
+        if(aa&&motion.moving())return
+        val target=prefs.getString(SAVED_ADDRESS,null)
+        val speed=subscriptions.values.firstOrNull{NiuSpeedCandidate.matches(it.service.uuid.toString(),it.uuid.toString())}?:return
+        val eligible=!paused&&autoSubscribe&&pending==null&&deferredUnsubscribe.isEmpty()&&discovered&&state.value.connected&&
+            !NiuAutoSession.rootBusy.get()&&!NiuAutoSession.hold(t)&&AssetSwitchCoordinator.connectionAllowed(this)&&AssetCaptureRuntime.canUseVehicle()&&
+            target!=null&&target==state.value.selectedAddress&&target==g.device.address&&
+            runCatching{g.device.bondState==BluetoothDevice.BOND_BONDED}.getOrDefault(false)
+        if(!silentProbe.due(t,eligible))return
+        silentProbe.attempt()
+        val issued=select(key(speed),true,refresh=true,expectedLink=g,quiet=true)
+        event("RX silent one-shot probe "+if(issued)"issued; retain existing link" else "not issued; no retry")
     }
     /** Transport-only recovery while moving. Stationary silence never causes
      * reconnect; root owner and pending descriptor operations are not interrupted. */
@@ -334,7 +377,7 @@ class VehicleProbeService:Service(){
             return
         }
         val g=gatt?:return // MonitorService owns actual disconnection retry.
-        if(pending!=null||!discovered||!state.value.connected||
+        if((pending!=null&&!quietTimedOut)||!discovered||!state.value.connected||
             !AssetSwitchCoordinator.connectionAllowed(this)||!AssetCaptureRuntime.canUseVehicle()||
             NiuAutoSession.rootBusy.get()||NiuAutoSession.hold(t))return
         val target=prefs.getString(SAVED_ADDRESS,null)
@@ -348,7 +391,9 @@ class VehicleProbeService:Service(){
             VehicleAaRecoveryPolicy.Action.RESUBSCRIBE->{
                 // The operation is logged as issued only if standard CCCD
                 // writeDescriptor actually accepts it. Callback confirms later.
-                select(key(speedChannel),true,refresh=true,expectedLink=g)
+                silentProbe.issuedByMovingRecovery()
+                if(quietTimedOut){event("RX descriptor unresolved; no second write; moving recovery may reconnect after backoff");false}
+                else select(key(speedChannel),true,refresh=true,expectedLink=g)
             }
             VehicleAaRecoveryPolicy.Action.RECONNECT->{
                 connect(VehicleDevice(target,state.value.selectedName?:"小牛",0,emptyList()))
@@ -398,19 +443,29 @@ class VehicleProbeService:Service(){
             if(gatt!==g||c==null||d.uuid!=CCCD||key(d.characteristic)!=key(c))return@post
             event("CCCD callback=$status ${key(c)}")
             val refreshed=pendingRefresh
+            val quiet=pendingQuietRefresh
             if(status!=BluetoothGatt.GATT_SUCCESS){
+                earlyFrames.clear()
+                if(quiet){
+                    pending=null;pendingRefresh=false;pendingQuietRefresh=false;quietTimedOut=false
+                    state.update{it.copy(pending=false,status="原车探测失败 · 保留原订阅")}
+                    event("RX silent probe callback failed code=$status; no automatic disconnect")
+                    drainUnsubscribe()
+                    return@post
+                }
                 if(refreshed){
                     NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(aaRecoveryAction="RESUBSCRIBE_CALLBACK_FAILED")
                     event("Smart BLE · 同链路重新订阅回调失败 · code=$status")
                 }
                 fail("小牛通知订阅失败 "+status);return@post
             }
-            val enabled=enabling;pending=null;pendingRefresh=false
+            val enabled=enabling;pending=null;pendingRefresh=false;pendingQuietRefresh=false;quietTimedOut=false
             if(!refreshed&&NiuSpeedCandidate.matches(c.service.uuid.toString(),c.uuid.toString())){MonitorService.verifiedVehicleSpeed.value=null;lastSpeedAt=-1}
             if(enabled)subscriptions[key(c)]=c else {runCatching{g.setCharacteristicNotification(c,false)};subscriptions.remove(key(c))}
             state.update{it.copy(pending=false,subscriptions=subscriptions.keys.toSet(),status=if(subscriptions.isNotEmpty())"被动监听中 · 等待车辆数据" else "已停止监听",candidate=if(!refreshed&&NiuSpeedCandidate.matches(c.service.uuid.toString(),c.uuid.toString()))it.candidate.clearLive() else it.candidate)}
             if(NiuSpeedCandidate.matches(c.service.uuid.toString(),c.uuid.toString())){
                 if(enabled){
+                    if(!refreshed){speedSubscribedAt=now();silentProbe.subscribed(speedSubscribedAt)}
                     val enabledKey=key(c)
                     handler.postDelayed({
                         if(gatt===g&&enabledKey in subscriptions&&state.value.channels[enabledKey]?.accepted.let{it==null||it==0L}){
@@ -419,10 +474,22 @@ class VehicleProbeService:Service(){
                         }
                     },10000)
                 }
-                if(refreshed){smartInit.updateLinkPhase();NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(aaRecoveryAction="RESUBSCRIBE_CONFIRMED");event("Smart BLE · 同链路重新订阅成功 · 保留初始化与遥测证据")}
+                if(refreshed){smartInit.updateLinkPhase();if(!quiet)NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(aaRecoveryAction="RESUBSCRIBE_CONFIRMED");event(if(quiet)"RX silent probe confirmed; preserve initialization evidence" else "Smart BLE · 同链路重新订阅成功 · 保留初始化与遥测证据")}
                 else if(enabled&&key(c) !in deferredUnsubscribe)state.value.selectedAddress?.takeIf{it==prefs.getString(SAVED_ADDRESS,null)}?.let{addr->
                     smartInit.subscribed(g,addr,runCatching{g.device.bondState==BluetoothDevice.BOND_BONDED}.getOrDefault(false))
                 }else smartInit.detached()
+            }
+            // Replay only recent immutable payloads from this confirmed enable.
+            val buffered=earlyFrames.toList();earlyFrames.clear()
+            val at=now()
+            buffered.forEach{f->
+                val id=key(f.characteristic)
+                val blocked=id in deferredUnsubscribe||(NiuSpeedCandidate.matches(f.characteristic.service.uuid.toString(),f.characteristic.uuid.toString())&&paused)
+                if(VehicleRxPolicy.replay(enabled,gatt===g,id in subscriptions,blocked,at,f.at)&&AssetCaptureRuntime.accepts(assetVehicle,System.currentTimeMillis())){
+                    state.update{val stats=it.channels[id]?:VehicleRxStats();it.copy(channels=it.channels+(id to stats.copy(accepted=stats.accepted+1)))}
+                    countReason("EARLY_REPLAY")
+                    acceptFrame(g,f.characteristic,f.value,f.at)
+                }else countReason("EARLY_EXPIRED_OR_BLOCKED")
             }
             drainUnsubscribe()
         }}
@@ -430,23 +497,41 @@ class VehicleProbeService:Service(){
         @Deprecated("legacy Android callback")
         override fun onCharacteristicChanged(g:BluetoothGatt,c:BluetoothGattCharacteristic){receive(g,c,if(Build.VERSION.SDK_INT<33)c.value?.copyOf() else null,false,now())}
     }
+    private fun countReason(reason:String){
+        state.update{it.copy(rxReasons=it.rxReasons+(reason to ((it.rxReasons[reason]?:0L)+1)))}
+    }
     private fun receive(g:BluetoothGatt,c:BluetoothGattCharacteristic,value:ByteArray?,modern:Boolean,t:Long){handler.post{
-        if(gatt!==g)return@post
-        if(!AssetCaptureRuntime.accepts(assetVehicle,System.currentTimeMillis()))return@post
+        val current=gatt===g
         val id=key(c)
         val speedSelected=NiuSpeedCandidate.matches(c.service.uuid.toString(),c.uuid.toString())
-        val accepted=value!=null&&id in subscriptions&&id !in deferredUnsubscribe&&!(speedSelected&&paused)&&
-            !(pending?.let{key(it)==id}==true&&!enabling)
-        state.update{val stats=it.channels[id]?:VehicleRxStats();it.copy(channels=it.channels+(id to stats.step(modern,accepted,t-it.startedAt)))}
-        // On API 33+ the legacy callback may duplicate the modern callback: count but do not decode it.
-        if(!accepted||value==null)return@post
+        val pendingKey=pending?.let{key(it)}
+        val result=VehicleRxPolicy.classify(current,current&&AssetCaptureRuntime.accepts(assetVehicle,System.currentTimeMillis()),
+            value!=null,modern,id in subscriptions,pendingKey==id&&enabling,pendingKey==id&&!enabling,
+            id in deferredUnsubscribe,speedSelected&&paused)
+        // Count ingress before every admission gate; stale callbacks never
+        // enter a current channel or decode. API 33+ legacy-only callbacks are
+        // explicit evidence, not reused mutable characteristic values.
+        state.update{val stats=it.channels[id]?:VehicleRxStats()
+            it.copy(ingress=it.ingress+1,rxReasons=it.rxReasons+(result.name to ((it.rxReasons[result.name]?:0L)+1)),
+                channels=if(current)it.channels+(id to stats.step(modern,result==VehicleRxPolicy.Result.ACCEPT,t-it.startedAt)) else it.channels)}
+        if(current&&speedSelected&&value!=null&&(id in subscriptions||pendingKey==id&&enabling))silentProbe.observed()
+        if(result==VehicleRxPolicy.Result.EARLY&&value!=null){
+            if(value.size in 1..VehicleRxPolicy.EARLY_MAX_BYTES&&earlyFrames.size<VehicleRxPolicy.EARLY_LIMIT)earlyFrames.addLast(EarlyFrame(c,value,t))
+            else countReason("EARLY_BUFFER_LIMIT")
+            return@post
+        }
+        if(result!=VehicleRxPolicy.Result.ACCEPT||value==null)return@post
+        acceptFrame(g,c,value,t)
+    }}
+    private fun acceptFrame(g:BluetoothGatt,c:BluetoothGattCharacteristic,value:ByteArray,t:Long){
         val dash=MonitorService.data.value
         val ref=MonitorService.gpsReference.value?.takeIf{it.fresh(t)}
         val gps=ref?.kmh
         val gpsAge=ref?.let{t-it.at}
         val battery=dash.battery?.takeIf{LiveHistory.fresh(t,dash.batteryAt)&&t>=dash.batteryAt}
         val result=NiuSpeedCandidate.decode(c.service.uuid.toString(),c.uuid.toString(),value)
-        if(NiuSpeedCandidate.matches(c.service.uuid.toString(),c.uuid.toString()))smartInit.frame(g,value,result.kind==NiuSpeedCandidate.Kind.CANDIDATE,t)
+        // Pre-confirmation replay may feed speed display, never initialization/stop proof.
+        if(NiuSpeedCandidate.matches(c.service.uuid.toString(),c.uuid.toString())&&t>=speedSubscribedAt)smartInit.frame(g,value,result.kind==NiuSpeedCandidate.Kind.CANDIDATE,t)
         if(result.kind==NiuSpeedCandidate.Kind.CANDIDATE){lastSpeedAt=t;aaRecovery.validSpeed(t)}
         if(result.kind==NiuSpeedCandidate.Kind.CANDIDATE&&MonitorService.data.value.active){
             result.kmh?.let{kmh->
@@ -461,13 +546,14 @@ class VehicleProbeService:Service(){
             s.copy(frames=VehicleDiagnostics.append(s.frames,frame),received=s.received+1,candidate=s.candidate.step(result,t,gps,gpsAge),
                 status=if(result.kind==NiuSpeedCandidate.Kind.CANDIDATE)"原车车速数据接收中" else if(s.received==0L)"收到车辆通知 · 等待有效数据" else s.status)
         }
-    }}
+    }
     override fun onDestroy(){
         foreground=false;managed.value=false;smartInit.destroy();runCatching{unregisterReceiver(screenReceiver)};stopScan();closeLink();handler.removeCallbacksAndMessages(null)
         state.update{it.copy(active=false,status="小牛诊断已停止")}
         super.onDestroy()
     }
 }
+
 
 
 
