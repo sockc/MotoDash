@@ -85,7 +85,7 @@ final class RootOps {
         return " <<MD_ROOT_SNAPSHOT\n$"+variable+"\nMD_ROOT_SNAPSHOT\n";
     }
     // Identity of the exact main process created by this cold launch. No raw proc data exported.
-    // Re-check inside the same shell immediately before force-stop. Unavailable or changed => no stop.
+    // Read-only identity parsing retained for diagnostic compatibility.
     private static String identityCommand(){
         return "p=$(ps -A -o PID,NAME) || exit 51; "+
             "pid=$(awk '$2 == \""+PKG+"\" {n++; p=$1} END {if(n==1) print p; else exit 1}'"+snapshotInput("p")+") || exit 52; "+
@@ -103,16 +103,6 @@ final class RootOps {
         return m.find()?null:token;
     }
     String captureIdentity(){return parseIdentity(run(identityCommand()+"printf 'identity=%s\\n' \"$identity\"",10));}
-    static String stopOwnedCommand(String identity){
-        if(identity==null||!identity.matches("[0-9]{1,10}:[0-9]{1,20}"))return null;
-        return identityCommand()+"[ \"$identity\" = '"+identity+"' ] || exit 57; "+
-            "power=$(dumpsys power) || exit 58; (grep -Eq '^[[:space:]]*mWakefulness=(Asleep|Dozing)[[:space:]]*$'"+snapshotInput("power")+") || exit 59; "+
-            "am force-stop --user 0 "+PKG;
-    }
-    Result stopOwned(String identity){
-        String cmd=stopOwnedCommand(identity);
-        return cmd==null?new Result("none",-8,"","启动归属无法确认"):run(cmd,10);
-    }
     /** Only the uniquely resumed user-0 task on physical display 0 is eligible. */
     static final class Task {
         final String pkg, component; final int id;
@@ -145,7 +135,7 @@ final class RootOps {
             (lockedFocus?"else if(fn==1 && fv==fs) print fr; ":"")+
             "else exit 1}'"+snapshotInput("activities")+") || exit 61; ";
     }
-    /** Force-stop proof must distinguish a recognized empty physical display
+    /** Foreground proof must distinguish a recognized empty physical display
      * from absent, ambiguous, malformed or failed dumpsys. Neither an omitted
      * task line nor a second parse failure proves no user task. */
     static String guardedForegroundScript(boolean lockedFocus){return guardedForegroundScript(lockedFocus,true);}
@@ -250,8 +240,20 @@ final class RootOps {
     }
     Result startTimed(String component,String category,Task previous,boolean lockedFocus,int uid){
         String cmd=timedLauncherCommand(component,category,previous,lockedFocus);
-        String guard=verifiedStoppedCommand(uid);
-        return cmd==null||guard==null?new Result("none",-7,"","启动条件不可用"):run(timedLaunchWithClock(cmd,guard),20);
+        String guard=verifiedLaunchableCommand(uid);
+        return cmd==null||guard==null?new Result("none",-7,"","启动条件不可用"):run(launchWithGuard(cmd,guard),20);
+    }
+    // Guard only starting the public official activity. No process-birth
+    // clock or ownership phase is needed because Dash never terminates the app.
+    static String launchWithGuard(String cmd,String guard){
+        int at=cmd.indexOf("am start ");
+        if(at<0)throw new IllegalArgumentException();
+        String presentation=cmd.substring(0,at)+"true";
+        return launchGate(guard,"OFFICIAL_STATE")+
+            launchGate(presentation,"PRESENTATION")+
+            launchGate(guard,"FINAL_OFFICIAL_STATE")+
+            launchGate(presentation,"FINAL_PRESENTATION")+
+            "echo md_launch_request=1; "+cmd.substring(at);
     }
     /** Read only known zygote USAP candidates before cold launch. A subsequently
      * specialized PID must match BOTH this birth identity and the app's verified UID/argv. */
@@ -321,7 +323,7 @@ final class RootOps {
         return restoreCommandInternal(before,owned,identity,false);
     }
     // The just-confirmed cold launcher and exact physical task establish UI ownership;
-    // process ownership is independently required for force-stop, not for returning UI.
+    // process birth proof is unnecessary for returning UI.
     static String restoreTimedCommand(Task before,Task owned){
         return restoreCommandInternal(before,owned,null,false);
     }
@@ -407,7 +409,7 @@ final class RootOps {
     }
     /** Resolve a cold-launch cohort rather than insisting that Android exposes
      * exactly one main PID. Every main member is checked by argv, UID and
-     * start ticks, and the canonical cohort must match again at force-stop. */
+     * start ticks for read-only diagnostic comparison. */
     static String timedCohortCommand(int uid){
         if(uid<10000||uid>=100000)return null;
         return "hits=$(pidof "+PKG+" 2>/dev/null); rc=$?; [ $rc -eq 0 ] || { [ $rc -eq 1 ] && [ -z \"$hits\" ]; } || exit 79; "+
@@ -553,17 +555,6 @@ final class RootOps {
         }
         return birth;
     }
-    static String stopTimedCohortCommand(String cohort,int uid,boolean locked){
-        String proof=timedCohortCommand(uid);
-        if(proof==null||!validCohort(cohort))return null;
-        String frontGuard="("+foregroundScript()+"case \"$front\" in "+PKG+"/*) exit 63;; *) exit 0;; esac)";
-        return proof+"[ \"$cohort\" = '"+cohort+"' ] || exit 57; "+
-            frontGuard+(locked?" || "+darkPowerScript():"")+" || exit 63; am force-stop --user 0 "+PKG;
-    }
-    Result stopTimedCohort(String cohort,int uid,boolean locked){
-        String cmd=stopTimedCohortCommand(cohort,uid,locked);
-        return cmd==null?new Result("none",-8,"","ownership unavailable"):run(cmd,5);
-    }
     /** Permit only disappearance of a previously verified main. No new
      * member, PID reuse, empty cohort, or live-but-unclassified old PID. */
     static String survivingCohortGuard(String expected){
@@ -575,29 +566,6 @@ final class RootOps {
             "case \",$cohort,\" in *,\"$member\",*) ;; *) "+
             "pid=${member%%:*}; [ ! -e /proc/$pid ] || exit 57; removed=$((removed+1));; esac; done; "+
             "echo cohort_removed=$removed; ";
-    }
-    /** Dark cleanup may finish without a visible task. If a real NIU task
-     * is visible, dark fallback is allowed only for the exact never-restored
-     * cold-owned task; a user return after restoration is not cleanup. */
-    static String stopTimedCohortGuardedCommand(String cohort,int uid,boolean locked,Task owned){
-        String proof=timedCohortCommand(uid);
-        if(proof==null||!validCohort(cohort)||owned!=null&&(!owned.valid()||!owned.niu()))return null;
-        String normal="("+guardedForegroundScript(false)+"case \"$front\" in "+PKG+"/*) exit 63;; *) exit 0;; esac)";
-        String guard=normal+" || exit 63; ";
-        if(locked){
-            String exact=owned==null?"":"'"+owned.token()+"') exit 0;; ";
-            String focused="("+guardedForegroundScript(true)+"case \"$front\" in "+exact+PKG+"/*) exit 63;; *) exit 0;; esac)";
-            // No permissive double-parse-failure path. Even when a normal
-            // foreground is visible, verify the dark physical focus before
-            // stopping; a keyguard can obscure the user's official task.
-            guard=focused+"; second=$?; [ $second -eq 0 ] || [ $second -eq 65 ] || exit 63; "+
-                darkPowerScript()+" || exit 63; ";
-        }
-        return proof+survivingCohortGuard(cohort)+guard+"am force-stop --user 0 "+PKG;
-    }
-    Result stopTimedCohortGuarded(String cohort,int uid,boolean locked,Task owned){
-        String cmd=stopTimedCohortGuardedCommand(cohort,uid,locked,owned);
-        return cmd==null?new Result("none",-8,"","ownership unavailable"):run(cmd,5);
     }
     // Android elapsedRealtime and proc starttime are boot-relative; sysconf provides
     // USER_HZ rather than assuming a kernel tick frequency. Allow two quantization ticks.
@@ -616,54 +584,8 @@ final class RootOps {
             return Math.max(earliest,Math.min(latest,(ticks*1000+hz-1)/hz));
         }catch(NumberFormatException e){return -1;}
     }
-    /** A foreground fallback is one-way: once NIU leaves the front or becomes ambiguous,
-     * it cannot be reacquired by this automatic attempt. */
-    static final class TimedForeground {
-        private Task fallback;
-        TimedForeground(Task owned,Result restore,Task after){
-            // Explicit failure only. A timeout, changed task or uncertain success could
-            // mean the restore actually happened and the user returned to NIU.
-            if(owned!=null&&owned.niu()&&owned.valid()&&owned.exact(after)&&restore!=null&&
-                (restore.code==62||(restore.code>=0&&restore.code!=57&&restore.code!=61&&restore.code!=64&&
-                 !restore.launched()&&restore.output.contains("Error:"))))fallback=owned;
-        }
-        boolean observe(Task front,boolean lockedDark){
-            if(fallback!=null&&!fallback.exact(front))fallback=null;
-            return lockedDark||front!=null&&(!front.niu()||fallback!=null);
-        }
-        Task fallback(){return fallback;}
-    }
     private static boolean validIdentity(String identity){return identity!=null&&identity.matches("[0-9]{1,10}:[0-9]{1,20}");}
     private static String darkPowerScript(){return "(power=$(dumpsys power) || exit 58; grep -Eq '^[[:space:]]*mWakefulness=(Asleep|Dozing)[[:space:]]*$'"+snapshotInput("power")+")";}
-    static String stopTimedCommand(String identity,boolean locked){return stopTimedCommand(identity,locked,null);}
-    static String stopTimedCommand(String identity,boolean locked,Task fallback){
-        if(!validIdentity(identity)||fallback!=null&&(!fallback.valid()||!fallback.niu()))return null;
-        // Fallback can only target the exact owned foreground component and task after
-        // a failed restoration. Normal operation never stops a foreground NIU app.
-        String frontGuard="("+foregroundScript()+"case \"$front\" in "+
-            (fallback==null?"":"'"+fallback.token()+"') exit 0;; ")+PKG+"/*) exit 63;; *) exit 0;; esac)";
-        // Verify identity and lastly the foreground, in the same shell.
-        return identityCommand()+"[ \"$identity\" = '"+identity+"' ] || exit 57; "+
-            frontGuard+(locked?" || "+darkPowerScript():"")+" || exit 63; am force-stop --user 0 "+PKG;
-    }
-    Result stopTimed(String identity,boolean locked,Task fallback){
-        String cmd=stopTimedCommand(identity,locked,fallback);
-        return cmd==null?new Result("none",-8,"","ownership unavailable"):run(cmd,10);
-    }
-    // New timed stop uses the same strict PID/cmdline/UID/starttime proof as capture,
-    // with an independent, last-moment foreground guard.
-    static String stopTimedCommand(String identity,int uid,boolean locked,Task fallback){
-        String proof=timedIdentityCommand(uid);
-        if(proof==null||!validIdentity(identity)||fallback!=null&&(!fallback.valid()||!fallback.niu()))return null;
-        String frontGuard="("+foregroundScript()+"case \"$front\" in "+
-            (fallback==null?"":"'"+fallback.token()+"') exit 0;; ")+PKG+"/*) exit 63;; *) exit 0;; esac)";
-        return proof+"[ \"$identity\" = '"+identity+"' ] || exit 57; "+
-            frontGuard+(locked?" || "+darkPowerScript():"")+" || exit 63; am force-stop --user 0 "+PKG;
-    }
-    Result stopTimed(String identity,int uid,boolean locked,Task fallback){
-        String cmd=stopTimedCommand(identity,uid,locked,fallback);
-        return cmd==null?new Result("none",-8,"","ownership unavailable"):run(cmd,5);
-    }
     static final class State {
         final boolean verified;final String diagnostic;final boolean retryable;
         final String classification;final boolean processesGone;
@@ -710,10 +632,26 @@ final class RootOps {
             "printf 'processes=%s\\nexcluded=%s\\nmain=%s pushcore=%s child=%s\\n' \"$official\" \"$excluded\" \"$main\" \"$push\" \"$child\"; "+
             "[ \"$x\" = stopped=true ] && [ \"$official\" = 0 ] || exit 43";
     }
+    /** A user/OS background kill may leave Android's package stopped flag
+     * false. For launch admission, only an exact zero official process count
+     * is required, alongside the independent foreground guards. */
+    static String verifiedLaunchableCommand(int uid){
+        String cmd=verifiedStoppedCommand(uid);
+        if(cmd==null)return null;
+        String terminal="[ \"$x\" = stopped=true ] && [ \"$official\" = 0 ] || exit 43";
+        if(!cmd.endsWith(terminal))throw new IllegalStateException("official process guard changed");
+        return cmd.substring(0,cmd.length()-terminal.length())+
+            "{ [ \"$x\" = stopped=true ] || [ \"$x\" = stopped=false ]; } && [ \"$official\" = 0 ] || exit 43";
+    }
+    static boolean launchable(State state){
+        return state!=null&&(state.verified||
+            (state.processesGone&&"PACKAGE_NOT_STOPPED".equals(state.classification)));
+    }
     static State parseVerifiedStopped(Result r){
         if(r.code==43){
             boolean pushOnly=Pattern.compile("(?m)^main=0 pushcore=[1-9][0-9]* child=0$").matcher(r.output).find();
-            boolean gone=Pattern.compile("(?m)^processes=0$").matcher(r.output).find();
+            State readOnly=parseState(new Result(r.path,0,r.output,r.error));
+            boolean gone=readOnly.processesGone&&"PACKAGE_NOT_STOPPED".equals(readOnly.classification);
             String state=pushOnly?"仅剩 pushcore · 继续只读观察":gone?"进程已退出 · 停止标记未核实":"官方未停止或存在真实进程";
             return new State(false,state+" "+clean(r.output),false,pushOnly?"PUSHCORE_ONLY":gone?"PACKAGE_NOT_STOPPED":"RUNNING_OR_RESIDUAL",gone);
         }

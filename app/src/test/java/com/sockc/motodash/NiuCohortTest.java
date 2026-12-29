@@ -58,32 +58,12 @@ public class NiuCohortTest {
         assertEquals(77,fixture(capture(),"123 124",ROWS,"wronguid",FRONT,false).code);
         assertEquals(76,fixture(capture(),"123 124",ROWS,"wrongname",FRONT,false).code);
     }
-    @Test public void stopRequiresExactCohortAndNonOfficialForeground()throws Exception{
-        String cmd=RootOps.stopTimedCohortCommand("123:456,124:457",10628,false);
-        assertEquals(0,fixture(cmd,"123 124",ROWS,"ok",FRONT,true).code);
-        assertEquals(57,fixture(cmd,"123","123 com.niu.cloud","ok",FRONT,false).code);
-        assertEquals(57,fixture(cmd,"123 124",ROWS,"changed",FRONT,false).code);
-        assertEquals(63,fixture(cmd,"123 124",ROWS,"ok","com.niu.cloud/.MainActivity",false).code);
-        assertNull(RootOps.stopTimedCohortCommand("124:457,123:456",10628,false));
-        assertNull(RootOps.stopTimedCohortCommand("123:456,123:457",10628,false));
+    @Test public void readOnlyCohortHasNoCommandEffect()throws Exception{
+        for(String mode:new String[]{"ok","changed","wronguid","missing"})
+            fixture(capture(),"123 124",ROWS,mode,FRONT,false);
     }
-    @Test public void guardedDarkStopCannotReacquireUserForeground()throws Exception{
-        String cohort="123:456,124:457", official="com.niu.cloud/.MainActivity";
-        RootOps.Task owned=new RootOps.Task(official,123);
-        String away=RootOps.stopTimedCohortGuardedCommand(cohort,10628,true,null);
-        assertEquals(63,fixture(away,"123 124",ROWS,"ok",official,false,"Asleep").code);
-        assertEquals(0,fixture(away,"123 124",ROWS,"ok",FRONT,true,"Asleep").code);
-        String cold=RootOps.stopTimedCohortGuardedCommand(cohort,10628,true,owned);
-        assertEquals(0,fixture(cold,"123 124",ROWS,"ok",official,true,"Asleep").code);
-        assertEquals(63,fixture(cold,"123 124",ROWS,"ok",official,false,"Awake").code);
-        assertEquals(63,fixture(cold,"123 124",ROWS,"ok","com.niu.cloud/.Different",false,"Asleep").code);
-        assertEquals(57,fixture(cold,"123 124",ROWS,"changed",official,false,"Asleep").code);
-        for(String bad:new String[]{"MISSING","MALFORMED","MULTI","KEYGUARD_USER_NIU","FOCUS_CONFLICT","FAILED"}){
-            assertEquals(63,fixture(cold,"123 124",ROWS,"ok",bad,false,"Asleep").code);
-            assertEquals(63,fixture(away,"123 124",ROWS,"ok",bad,false,"Asleep").code);
-        }
-        assertEquals(0,fixture(away,"123 124",ROWS,"ok","EMPTY",true,"Asleep").code);
-        assertEquals(63,fixture(away,"123 124",ROWS,"ok","EMPTY",false,"Awake").code);
-        assertEquals(57,fixture(away,"123 124",ROWS,"changed","EMPTY",false,"Asleep").code);
+    @Test public void noStopExecutorsExposed(){
+        for(java.lang.reflect.Method method:RootOps.class.getDeclaredMethods())
+            assertFalse(method.getName(),method.getName().startsWith("stop"));
     }
 }

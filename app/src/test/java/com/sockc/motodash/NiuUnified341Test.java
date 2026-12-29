@@ -40,10 +40,13 @@ public class NiuUnified341Test {
         p.frame(100000,true,false);
         assertFalse(p.shouldLaunch(200000,false,false));
     }
-    @Test public void strictStopHasNoForegroundFallback() {
-        String command=RootOps.stopTimedCommand("123:456",10628,false,null);
-        assertTrue(command.contains("com.niu.cloud/*) exit 63"));
-        assertFalse(command.contains("mWakefulness"));
-        assertTrue(RootOps.stopTimedCommand("123:456",10628,true,null).contains("mWakefulness"));
+    @Test public void handoffLaunchUsesOnlyPublicActivityAndReadOnlyGuards() {
+        RootOps.Task original=new RootOps.Task("com.termux/.Main",123);
+        String cmd=RootOps.launchWithGuard(RootOps.timedLauncherCommand("com.niu.cloud/com.niu.cloud.Main","android.intent.category.LAUNCHER",original,false),"true");
+        assertTrue(cmd.contains("md_launch_request=1"));
+        assertTrue(cmd.contains("FINAL_OFFICIAL_STATE"));
+        assertFalse(cmd.contains("am force-stop"));
+        assertFalse(cmd.contains("am kill"));
+        assertFalse(cmd.contains("md_boot_start"));
     }
 }

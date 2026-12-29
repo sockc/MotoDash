@@ -46,11 +46,6 @@ public class VehicleRxRc812Test {
             assertEquals(57,shell("123:456,124:457","124:457",tmp));
             Files.delete(tmp.resolve("123"));
             assertNull(RootOps.survivingCohortGuard("123:456,123:457"));
-            String cmd=RootOps.stopTimedCohortGuardedCommand("123:456,124:457",10628,false,null);
-            assertNotNull(cmd);
-            assertTrue(cmd.contains("cohort_removed="));
-            assertTrue(cmd.indexOf("cohort_removed=")<cmd.indexOf("am force-stop"));
-            assertTrue(cmd.contains("exit 63"));
         }finally{Files.deleteIfExists(tmp.resolve("123"));Files.deleteIfExists(tmp);}
     }
 }

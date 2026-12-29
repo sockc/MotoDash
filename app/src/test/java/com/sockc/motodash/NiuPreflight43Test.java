@@ -9,6 +9,9 @@ import java.util.*;
 
 public class NiuPreflight43Test {
     private RootOps.Result check(String stopped,String ps,String hits,String name,String uid) throws Exception {
+        return check(stopped,ps,hits,name,uid,RootOps.verifiedStoppedCommand(10628));
+    }
+    private RootOps.Result check(String stopped,String ps,String hits,String name,String uid,String command) throws Exception {
         Path dir=Files.createTempDirectory("niu-preflight43");
         try {
             for (String[] tool:new String[][]{
@@ -20,7 +23,7 @@ public class NiuPreflight43Test {
                 File f=dir.resolve(tool[0]).toFile();
                 Files.write(f.toPath(),("#!/bin/sh\n"+tool[1]+"\n").getBytes(StandardCharsets.UTF_8)); assertTrue(f.setExecutable(true));
             }
-            ProcessBuilder pb=new ProcessBuilder("sh","-c",RootOps.verifiedStoppedCommand(10628)).redirectErrorStream(true);
+            ProcessBuilder pb=new ProcessBuilder("sh","-c",command).redirectErrorStream(true);
             Map<String,String> env=pb.environment();
             env.put("PATH",dir+":"+env.get("PATH")); env.put("FLAG",stopped); env.put("ROWS",ps);
             env.put("HITS",hits); env.put("PROC_NAME",name); env.put("PROC_UID",uid);
@@ -43,8 +46,20 @@ public class NiuPreflight43Test {
             assertEquals(43,check("true","42 "+name,"42",name,"10628").code);
         }
     }
-    @Test public void stoppedFlagFalseBlocksEvenWithoutPid() throws Exception {
-        assertEquals(43,check("false","","","","").code);
+    @Test public void externalKillMayLeavePackageNotStopped() throws Exception {
+        RootOps.Result noPid=check("false","","","","");
+        assertEquals(43,noPid.code);
+        assertTrue(RootOps.launchable(RootOps.parseVerifiedStopped(noPid)));
+        assertFalse(RootOps.parseVerifiedStopped(noPid).verified);
+        String guard=RootOps.verifiedLaunchableCommand(10628);
+        assertEquals(0,check("false","","","","",guard).code);
+        assertEquals(0,check("true","","","","",guard).code);
+        assertEquals(43,check("false","42 com.niu.cloud","42","com.niu.cloud","10628",guard).code);
+        assertEquals(43,check("true","42 com.niu.cloud:pushcore","42","com.niu.cloud:pushcore","10628",guard).code);
+        assertEquals(44,check("false","42 com.niu.cloud","42","","",guard).code);
+        assertEquals(41,check("unknown","","","","",guard).code);
+        assertFalse(RootOps.launchable(RootOps.parseVerifiedStopped(new RootOps.Result("fixture",43,"processes=0\n",""))));
+        assertFalse(RootOps.launchable(RootOps.parseVerifiedStopped(new RootOps.Result("fixture",43,"stopped=false\nprocesses=0\nprocesses=1\n",""))));
     }
     @Test public void conflictingNameOrUidFailsClosed() throws Exception {
         assertEquals(45,check("true","42 com.niu.cloud","42","sh","0").code);

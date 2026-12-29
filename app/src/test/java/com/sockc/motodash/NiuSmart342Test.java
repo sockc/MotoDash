@@ -7,9 +7,8 @@ import java.nio.file.Path;
 import java.util.Map;
 
 public class NiuSmart342Test {
-    @Test public void timerStartsAtVerifiedBirth() {
+    @Test public void historicalBirthParserRemainsReadOnly() {
         assertEquals(10050L,RootOps.birthElapsedMs("123:1005",100,10000,10800));
-        assertEquals(13050L,TimedInitPolicy.runDeadline(10050,3));
         assertEquals(10000L,RootOps.birthElapsedMs("123:999",100,10000,10800));
         assertEquals(10800L,RootOps.birthElapsedMs("123:1081",100,10000,10800));
         assertEquals(-1L,RootOps.birthElapsedMs("123:99999999999999999999",100,10000,10800));

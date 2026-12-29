@@ -37,17 +37,10 @@ internal object NiuAutoSettings {
     private const val LAUNCHES="launch_window"
     private const val WAKES="wake_window"
     private const val TIMED_LAUNCHES="timed_launch_window"
+    // Legacy local key retained only for backwards-compatible cutover; unused by initialization.
     private const val STOP_SECONDS="timed_stop_seconds"
     private const val AA_LINK="timed_aa_link"
     private fun key(scope:NiuVehicleScope.Scope,k:String)=if(scope.profile==NiuVehicleScope.LEGACY)k else "vehicle_"+scope.profile+"_"+k
-    fun stopSeconds(c:Context):Int{
-        val scope=NiuVehicleScope.selected(c)?:return 2
-        return TimedInitPolicy.seconds(prefs(c).getInt(key(scope,STOP_SECONDS),2))
-    }
-    fun setStopSeconds(c:Context,value:Int):Boolean{
-        val scope=NiuVehicleScope.selected(c)?:return false
-        return prefs(c).edit().putInt(key(scope,STOP_SECONDS),TimedInitPolicy.seconds(value)).commit()
-    }
     fun aaLinked(c:Context):Boolean{
         val scope=NiuVehicleScope.selected(c)?:return true
         return prefs(c).getBoolean(key(scope,AA_LINK),true)
@@ -162,7 +155,7 @@ internal object NiuAutoSettings {
         if(p.getString(key(scope,SCOPE),null)?.let{it!=scope.binding}==true)return false
         if(p.getString(key(scope,KEY),null)==address&&bindingMatches(c,scope))return true
         val edit=p.edit().putString(key(scope,KEY),address).putString(key(scope,SCOPE),scope.binding)
-        if(!p.contains(key(scope,STOP_SECONDS)))edit.putInt(key(scope,STOP_SECONDS),TimedInitPolicy.seconds(p.getInt(STOP_SECONDS,2)))
+        if(p.contains(STOP_SECONDS)&&!p.contains(key(scope,STOP_SECONDS)))edit.putInt(key(scope,STOP_SECONDS),p.getInt(STOP_SECONDS,2))
         if(!p.contains(key(scope,AA_LINK)))edit.putBoolean(key(scope,AA_LINK),p.getBoolean(AA_LINK,true))
         return edit.commit()
     }

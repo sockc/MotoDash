@@ -16,7 +16,6 @@ import androidx.compose.ui.unit.sp
     val c=LocalContext.current
     val info by NiuAutoSession.ui.collectAsState()
     var confirm by remember{mutableStateOf(false)}
-    var stopSeconds by remember{mutableStateOf(NiuAutoSettings.stopSeconds(c).toString())}
     var aaLinked by remember{mutableStateOf(NiuAutoSettings.aaLinked(c))}
     var settingMessage by remember{mutableStateOf("")}
     val ready=v.connected&&!v.discovering&&v.subscriptions.any{it.startsWith(NiuSpeedCandidate.SERVICE+"/")&&it.contains("/"+NiuSpeedCandidate.CHARACTERISTIC+"/")}
@@ -35,46 +34,34 @@ import androidx.compose.ui.unit.sp
                 }
             },enabled=info.longEnabled||ready)
         }
-        DeviceDisclosure("初始化设置",if(aaLinked)"车机关联 · ${NiuAutoSettings.stopSeconds(c)}s" else "定时 · ${NiuAutoSettings.stopSeconds(c)}s","device-init-settings"){
+        DeviceDisclosure("初始化设置",if(aaLinked)"车机关联" else "单连接初始化","device-init-settings"){
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             Column(Modifier.weight(1f)){
                 Text("关联 Android Auto")
-                Text("连接车机按需恢复；未连接时锁屏初始化，统一定时停止",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("连接车机按需恢复；未连接时锁屏初始化，启动后恢复原前台",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Switch(aaLinked,{enabled->
                 if(NiuAutoSettings.setAaLinked(c,enabled)){aaLinked=enabled;settingMessage="已保存"}else settingMessage="保存失败"
             })
         }
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            Text("官方运行时间",modifier=Modifier.weight(1f))
-            OutlinedTextField(stopSeconds,{n->if(n.length<=3&&n.all{it.isDigit()})stopSeconds=n},
-                singleLine=true,suffix={Text("秒")},textStyle=MaterialTheme.typography.bodyMedium,
-                keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Number),
-                modifier=Modifier.width(100.dp))
-            TextButton(onClick={
-                val n=stopSeconds.toIntOrNull()
-                settingMessage=if(n!=null&&n in 1..300&&NiuAutoSettings.setStopSeconds(c,n))"已保存 · 下次启动生效" else "请输入1～300秒"
-            },enabled=stopSeconds.toIntOrNull()!=NiuAutoSettings.stopSeconds(c)){Text("保存")}
-        }
+        Text("启动后仅恢复原前台，不结束小牛后台进程。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
         if(settingMessage.isNotEmpty())Text(settingMessage,fontSize=11.sp)
         if(info.longEnabled&&info.manualPause)TextButton(onClick={confirm=true},enabled=ready){Text("恢复自动初始化")}
         HorizontalDivider()
-        val summary=info.status.substringBefore(" · restore=").substringBefore(" · su=").substringBefore(" · proof=")
+        val summary=info.status.substringBefore(" · restore=").substringBefore(" · su=")
         Text(summary,fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
         val restored=info.restore=="ORIGINAL_TASK"||info.restore=="LOCKED_ORIGINAL_TASK"
-        if(restored||info.launches>0||info.verified){
+        if(restored||info.launches>0||info.postInitObserved){
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 Text("启动 ${info.launches} 次",fontSize=11.sp,modifier=Modifier.weight(1f))
                 if(restored)Text("前台已恢复",fontSize=11.sp,color=MaterialTheme.colorScheme.primary)
-                Text(if(info.verified)"已核验停止" else "停止未确认",fontSize=11.sp,color=if(info.verified)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                if(!restored)Text("未确认原前台恢复",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        if(info.runMs>=0)Text("启动至停止请求：${info.runMs}ms · 目标 ${info.targetSeconds}s",fontSize=11.sp)
-        if(info.verified)Text(when(info.postState){
+        if(info.postInitObserved)Text(when(info.postState){
             "SPEED_CONFIRMED"->"原车速度已核验"
             "TELEMETRY_CONFIRMED"->"停车遥测已核验，车速待验证"
             "WAITING_FOR_RIDE"->"暂无充分数据，继续监听"
-            "USER_RESUMED"->"已解锁，结束独立性核验"
             "LINK_ENDED"->"原链路已结束"
             else->"等待原车数据"
         }+" · 车速 ${info.postSpeed} / 遥测 ${info.postOther}",fontSize=11.sp)
@@ -86,7 +73,7 @@ import androidx.compose.ui.unit.sp
         }
     }
     if(confirm)AlertDialog(onDismissRequest={confirm=false},title={Text("开启自动初始化")},
-        text={Text("仅授权本机当前已配对车辆，重启后自动恢复。锁屏和解锁共用自定义停止时间。关联车机时按需恢复，无车机时锁屏初始化。关闭关联后每条连接最多尝试一次。行驶中不在亮屏手机上主动弹出官方 App。\n\nRoot 仅启动与停止小牛官方 App，已有官方进程或归属不明确时不停止。强制停止可能暂停官方通知；无需关联 Thanox，现有强制停止后冻结规则不变。首次请停车测试。切换车辆必须重新确认。")},
+        text={Text("仅授权本机当前已配对车辆，重启后自动恢复。锁屏和解锁共用受保护的初始化及前台恢复。关联车机时按需恢复，无车机时锁屏初始化。关闭关联后每条连接最多尝试一次。行驶中不在亮屏手机上主动弹出官方 App。\n\nRoot 仅按需启动小牛官方 App 并安全恢复原前台，已有官方进程或用户正在使用时不接管。不会终止小牛进程、服务或修改小牛配置，后台清理由系统或用户自己的工具负责。首次请停车测试。切换车辆必须重新确认。")},
         confirmButton={TextButton(onClick={confirm=false;action(VehicleProbeService.AUTHORIZE_STABLE,null)}){Text("确认授权")}},
         dismissButton={TextButton(onClick={confirm=false}){Text("取消")}})
 }

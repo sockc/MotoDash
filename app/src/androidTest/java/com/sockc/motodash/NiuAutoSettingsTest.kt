@@ -17,14 +17,10 @@ class NiuAutoSettingsTest {
         i.runOnMainSync{
             try {
                 local.edit().clear().commit()
-                assertEquals(2,NiuAutoSettings.stopSeconds(c))
+                assertFalse(local.contains("timed_stop_seconds"))
                 assertTrue(NiuAutoSettings.aaLinked(c))
-                assertTrue(NiuAutoSettings.setStopSeconds(c,0))
-                assertEquals(1,NiuAutoSettings.stopSeconds(c))
-                assertTrue(NiuAutoSettings.setStopSeconds(c,301))
-                assertEquals(300,NiuAutoSettings.stopSeconds(c))
-                assertTrue(NiuAutoSettings.setStopSeconds(c,3))
-                assertEquals(3,NiuAutoSettings.stopSeconds(c))
+                // Obsolete persisted stop time is inert but preserved for downgrade compatibility.
+                assertTrue(local.edit().putInt("timed_stop_seconds",3).commit())
                 assertTrue(NiuAutoSettings.setAaLinked(c,false))
                 assertFalse(NiuAutoSettings.aaLinked(c))
                 assertEquals(0L,NiuAutoSettings.timedRemaining(c,1000000))
@@ -53,7 +49,9 @@ class NiuAutoSettingsTest {
                 assertTrue(NiuAutoSession.valid(NiuAutoSession.grant,NiuAutoSession.grant!!.started+SmartPolicy.SESSION_MS+1))
                 assertEquals(Long.MAX_VALUE,NiuAutoSession.deadline(NiuAutoSession.grant!!))
                 assertTrue(NiuAutoSettings.authorizedSelection(c))
-                assertEquals(3,NiuAutoSettings.stopSeconds(c))
+                assertEquals(3,local.getInt("timed_stop_seconds",-1))
+                assertTrue(NiuAutoSession.ui.value.report().contains("cleanup=EXTERNAL_ONLY"))
+                assertFalse(NiuAutoSession.ui.value.report().contains("stopVerified="))
                 assertFalse(NiuAutoSettings.aaLinked(c))
                 NiuAutoSession.revokeRuntime("simulate process loss")
                 NiuAutoSession.prepare(c,first,true)

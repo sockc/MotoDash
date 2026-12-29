@@ -52,12 +52,6 @@ public class NiuAutoStop028Test {
         assertEquals("123:456",RootOps.parseIdentity(new RootOps.Result("su",0,"identity=123:456\n","")));
         assertNull(RootOps.parseIdentity(new RootOps.Result("su",1,"identity=123:456\n","")));
         assertNull(RootOps.parseIdentity(new RootOps.Result("su",0,"identity=123:456\nidentity=789:10\n","")));
-        assertNull(RootOps.stopOwnedCommand(null));
-        assertNull(RootOps.stopOwnedCommand("123:456;id"));
-        String guarded=RootOps.stopOwnedCommand("123:456");
-        assertTrue(guarded.contains("[ \"$identity\" = '123:456' ] || exit 57"));
-        assertTrue(guarded.contains("mWakefulness=(Asleep|Dozing)"));
-        assertTrue(guarded.endsWith("am force-stop --user 0 com.niu.cloud"));
         assertFalse(RootOps.parseState(new RootOps.Result("su",0,"stopped=true\nprocesses=0\nstopped=false\n","")).verified);
     }
 }

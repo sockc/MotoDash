@@ -19,7 +19,7 @@ public class NiuRc88GuardTest {
     private RootOps.Result fixture(Path d,RootOps.Task previous,boolean dark,Map<String,String> env)throws Exception{
         Path log=d.resolve("am.log"),count=d.resolve("power.count"),frontCount=d.resolve("front.count");
         Files.deleteIfExists(log);Files.deleteIfExists(count);Files.deleteIfExists(frontCount);
-        String cmd=RootOps.timedLaunchWithClock(RootOps.timedLauncherCommand(ENTRY,CATEGORY,previous,dark),"true");
+        String cmd=RootOps.launchWithGuard(RootOps.timedLauncherCommand(ENTRY,CATEGORY,previous,dark),"true");
         if("1".equals(env.get("LARGE_DUMPS")))cmd=cmd.replace("printf ", "/usr/bin/printf ");
         ProcessBuilder b=new ProcessBuilder("sh","-c",cmd).redirectErrorStream(true);
         b.environment().put("PATH",d+":"+System.getenv("PATH"));b.environment().put("LOG",log.toString());
@@ -27,7 +27,7 @@ public class NiuRc88GuardTest {
         Process p=b.start();assertTrue(p.waitFor(10,TimeUnit.SECONDS));
         RootOps.Result r=new RootOps.Result("fixture",p.exitValue(),new String(p.getInputStream().readAllBytes(),StandardCharsets.UTF_8),"");
         if(r.code!=0){assertFalse(r.output,Files.exists(log));assertTrue(r.output,r.preLaunchRejected());}
-        else {assertTrue(r.output,r.coldLaunched());assertTrue(r.launchRequested());assertTrue(Files.exists(log));}
+        else {assertTrue(r.output,r.coldLaunched());assertTrue(r.launchRequested());assertTrue(Files.exists(log));assertEquals("launched",new String(Files.readAllBytes(log),StandardCharsets.UTF_8).trim());}
         return r;
     }
     @Test public void screenTransitionsAndTaskChangesRejectWithoutLaunch()throws Exception{

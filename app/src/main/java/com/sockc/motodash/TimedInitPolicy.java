@@ -11,7 +11,6 @@ final class TimedInitPolicy {
     private long episode=-1,lastAttempt=-1,lastSpeed=-1,lastOther=-1,connectedAt=-1;
     private boolean aa, verified, abandoned;
     private int attempts;
-    static int seconds(int n){return Math.max(1,Math.min(300,n));}
     void attach(long now){connectedAt=now;lastSpeed=lastOther=-1;aa=false;episode=lastAttempt=-1;attempts=0;verified=abandoned=false;}
     void demand(boolean wanted,long now){
         if(wanted==aa)return;
@@ -24,7 +23,7 @@ final class TimedInitPolicy {
     }
     void verifiedOther(){verified=true;episode=-1;attempts=0;}
     void abandon(){abandoned=true;}
-    // A verified user stop or genuinely renewed demand may reopen an episode;
+    // An observed external stop or genuinely renewed demand may reopen an episode;
     // leave the last-attempt cooldown intact and never discard valid telemetry.
     void resume(long now){abandoned=false;episode=-1;attempts=0;connectedAt=now;}
     // 1, 2, 4, 8, then 15-minute read-only checks; only a live AA session
@@ -61,7 +60,6 @@ final class TimedInitPolicy {
         int checks(){return checks;}
         boolean sleeping(){return checks>=LIMIT&&pendingRearm<0;}
     }
-    static long runDeadline(long bornMs,int seconds){return bornMs+seconds(seconds)*1000L;}
     boolean exhausted(long now){return episode>=0&&(now-episode>=WINDOW_MS||attempts>=MAX_ATTEMPTS);}
     /** Continue a live AA session after a quiet budget window, even when no initial frame ever arrived. */
     boolean canRenewAa(long now,boolean moving){return (moving||!verified)&&exhausted(now)&&lastAttempt>=0&&now-lastAttempt>=WINDOW_MS;}

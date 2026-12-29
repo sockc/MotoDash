@@ -56,17 +56,6 @@ public class NiuTask031ShellTest {
             assertEquals(62,run(dir,restore,Map.of("OLD","NO"),""));
             assertEquals(57,run(dir,restore,Map.of("TICKS","999"),""));
             assertEquals(61,run(dir,restore,Map.of("FRONT","NONE"),""));
-            String stop=RootOps.stopTimedCommand(ID,false);
-            String stopAm="force-stop --user 0 com.niu.cloud";
-            assertEquals(0,run(dir,stop,Map.of("FRONT","TERMUX"),stopAm));
-            assertEquals(63,run(dir,stop,Map.of(),""));
-            assertEquals(63,run(dir,stop,Map.of("FRONT","NONE"),""));
-            assertEquals(57,run(dir,stop,Map.of("FRONT","TERMUX","TICKS","999"),""));
-            String fallback=RootOps.stopTimedCommand(ID,false,NIU);
-            assertEquals(0,run(dir,fallback,Map.of(),stopAm));
-            assertEquals(63,run(dir,fallback,Map.of("FRONT","NEW_NIU"),""));
-            assertEquals(0,run(dir,RootOps.stopTimedCommand(ID,true),Map.of("FRONT","NONE","WAKE","Asleep"),stopAm));
-            assertEquals(63,run(dir,RootOps.stopTimedCommand(ID,true),Map.of("FRONT","NONE","WAKE","Awake"),""));
             String start=RootOps.timedLauncherCommand("com.niu.cloud/com.niu.cloud.launch.WelComeActivity","android.intent.category.LAUNCHER",ORIGINAL);
             assertEquals(64,run(dir,start,Map.of("FRONT","OTHER"),""));
             assertEquals(0,run(dir,start,Map.of("FRONT","TERMUX"),
@@ -91,16 +80,6 @@ public class NiuTask031ShellTest {
             assertEquals(0,run(dir,capture+"[ \"$unrelated\" = 1 ]",Map.of("PIDOF","SHELL"),""));
             assertEquals(77,run(dir,capture,Map.of("PROC_UID","10124"),""));
             assertEquals(78,run(dir,capture,Map.of("TICKS","not_numeric"),""));
-            String stop32=RootOps.stopTimedCommand(ID,10123,false,null);
-            assertEquals(0,run(dir,stop32,Map.of("FRONT","TERMUX"),stopAm));
-            assertEquals(0,run(dir,stop32,Map.of("FRONT","TERMUX","PIDOF","CHILD","PS_KIND","CHILD"),stopAm));
-            assertEquals(73,run(dir,stop32,Map.of("FRONT","TERMUX","PIDOF","MULTI"),""));
-            assertEquals(0,run(dir,stop32,Map.of("FRONT","TERMUX","PIDOF","NO","PS_KIND","NAME"),stopAm));
-            assertEquals(57,run(dir,stop32,Map.of("FRONT","TERMUX","TICKS","999"),""));
-            assertEquals(77,run(dir,stop32,Map.of("FRONT","TERMUX","PROC_UID","10124"),""));
-            assertEquals(63,run(dir,stop32,Map.of(),""));
-            assertEquals(0,run(dir,RootOps.stopTimedCommand(ID,10123,true,null),Map.of("FRONT","NONE","WAKE","Asleep"),stopAm));
-            assertEquals(63,run(dir,RootOps.stopTimedCommand(ID,10123,false,NIU),Map.of("FRONT","NEW_NIU"),""));
         }finally{
             try(var files=Files.list(dir)){for(Path p:files.collect(java.util.stream.Collectors.toList()))Files.deleteIfExists(p);}
             Files.deleteIfExists(dir);
@@ -124,7 +103,6 @@ public class NiuTask031ShellTest {
         RootOps.IdentityCheck ok=RootOps.parseTimedIdentity(new RootOps.Result("su",0,"identity=123:456\nsource=pidof\n",""));
         assertEquals("123:456",ok.token);assertEquals("pidof",ok.reason);
         assertNull(RootOps.timedIdentityCommand(1012345));
-        assertNull(RootOps.stopTimedCommand("123:456",0,false,null));
     }
 
 }
