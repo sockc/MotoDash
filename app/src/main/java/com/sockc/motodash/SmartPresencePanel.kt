@@ -7,6 +7,8 @@ import android.companion.BluetoothLeDeviceFilter
 import android.companion.CompanionDeviceManager
 import android.content.IntentSender
 import android.content.Context
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -92,7 +94,7 @@ import kotlin.math.roundToInt
                 },enabled=SmartPresence.supported()&&(current.enabled||target!=null))
             }
             if(!SmartPresence.supported())Text("需要 Android 12 或更高版本",fontSize=11.sp)
-            else if(target==null)Text(if(SmartPresence.savedVehicle(c))"等待当前车辆配对 / 蓝牙权限" else "请先保存并配对原车蓝牙",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            else if(target==null)Text(if(SmartPresence.savedVehicle(c))"等待原车配对、BMS 或蓝牙权限" else "请先保存并配对原车蓝牙",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
                 Text("靠近信号阈值",fontSize=13.sp);Text("${threshold.roundToInt()} dBm",fontSize=13.sp)
             }
@@ -107,6 +109,7 @@ import kotlin.math.roundToInt
             if(current.enabled){
                 savedVehicleName?.let{Text("当前原车 · "+it,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)}
                 Text(SmartPresence.latestStatus(c),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(SmartPresence.registrationSummary(c),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
                     if(!linked)OutlinedButton(onClick={associate()},enabled=target!=null,modifier=Modifier.weight(1f)){Text("关联当前原车",fontSize=11.sp)}
                     else TextButton(onClick={SmartPresence.observe(c);revision++},modifier=Modifier.weight(1f)){Text("伴侣观察",fontSize=11.sp)}
@@ -114,6 +117,7 @@ import kotlin.math.roundToInt
                 }
                 UiHelp("不按信号强度自动换车。系统拒绝后台启动时，可停车后手动连接。","靠近唤醒说明")
             }
+            TextButton(onClick={c.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Smart Presence",SmartPresence.report(c)));message="已复制诊断"}){Text("复制靠近唤醒诊断")}
             if(message.isNotEmpty())Text(message,fontSize=11.sp)
         }
     }
