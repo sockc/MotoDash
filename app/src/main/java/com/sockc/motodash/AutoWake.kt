@@ -59,15 +59,20 @@ object AutoWake {
     fun request(context:Context,source:WakeSource,explicit:Boolean=false){
         requestInternal(context,source,explicit,null)
     }
-    internal fun requestPresence(c:Context,generation:String,id:String,address:String):PresenceWakeResult =
-        requestInternal(c,WakeSource.PRESENCE,false,arrayOf(generation,id,address))
+    internal fun requestPresence(c:Context,generation:String,id:String,address:String,bms:String):PresenceWakeResult =
+        requestInternal(c,WakeSource.PRESENCE,false,arrayOf(generation,id,address,bms))
     private fun requestInternal(context:Context,source:WakeSource,explicit:Boolean,presence:Array<String>?):PresenceWakeResult{
         if(source==WakeSource.PHONE&&!explicit&&ReconnectPolicy.phoneCooling(SystemClock.elapsedRealtime(),phoneSleepAt)){stage("离车休眠 · 可手动连接");return PresenceWakeResult.DENIED}
         val c=context.applicationContext
         val p=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
         val enabled=if(source==WakeSource.PRESENCE)presence!=null&&SmartPresence.settings(c).enabled else explicit||p.getBoolean(if(source==WakeSource.CAR)"aa_auto_wake" else "auto_connect",true)
         val allowed=bluetoothPermission(c)
-        val active=MonitorService.data.value.active&&(source==WakeSource.PRESENCE||MonitorService.hasConnectionTarget.value)
+        val d=MonitorService.data.value
+        // An active same-target collector can accept a presence window without restarting;
+        // an active manual scan or different target is never overridden.
+        val active=d.active&&(if(source==WakeSource.PRESENCE)
+            !MonitorService.hasConnectionTarget.value||!PresenceVisitGate.sameBms(presence?.getOrNull(3),d.chosen)
+            else MonitorService.hasConnectionTarget.value)
         val decision=AutoWakePolicy.decide(enabled,saved(c)!=null,allowed,
             if(allowed)runCatching{c.getSystemService(BluetoothManager::class.java).adapter?.isEnabled==true}.getOrDefault(false) else false,
             LocalBackup.state.value.busy||(source==WakeSource.PRESENCE&&(ConfigBackup.state.value.busy||!AssetSwitchCoordinator.connectionAllowed(c))),active)
@@ -86,12 +91,13 @@ object AutoWake {
                 diagnostics.update{it.copy(stage="正在唤醒采集服务",attempts=it.attempts+1)}
                 try{
                     val intent=Intent(c,MonitorService::class.java).setAction(MonitorService.AUTO_CONNECT).putExtra("wake_source",source.name).putExtra("wake_explicit",explicit)
-                    if(presence!=null)intent.putExtra(SmartPresence.GENERATION,presence[0]).putExtra(SmartPresence.REQUEST,presence[1]).putExtra(SmartPresence.TARGET,presence[2])
+                    if(presence!=null)intent.putExtra(SmartPresence.GENERATION,presence[0]).putExtra(SmartPresence.REQUEST,presence[1]).putExtra(SmartPresence.TARGET,presence[2]).putExtra("presence_bms",presence[3])
                     ContextCompat.startForegroundService(c,intent)
                     return PresenceWakeResult.REQUESTED
                 }catch(ex:Exception){
                     lastRequestAt=-10000L;failure("后台启动被系统拒绝 · "+ex.javaClass.simpleName)
                     if(source==WakeSource.CAR)notifyFallback(c)
+                    if(source==WakeSource.PRESENCE&&ex !is SecurityException&&ex !is IllegalStateException)return PresenceWakeResult.UNCERTAIN
                 }
             }
         }
