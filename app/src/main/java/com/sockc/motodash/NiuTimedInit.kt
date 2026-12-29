@@ -289,7 +289,7 @@ internal class NiuTimedInit(
                     val previousFromLockFocus=previous!=null&&lockedDark
                     if(previous?.niu()==true){manual=true;preflightReason="OFFICIAL_FOREGROUND";message="官方已在前台 · 不接管";return@run}
                     if(previous==null&&(!lockedDark||foregroundCheck.reason!="KNOWN_NO_PHYSICAL_TASK")){
-                        preflightReason=foregroundCheck.reason;message="前台任务/屏幕无法核验 · 不启动 · "+foregroundCheck.reason;return@run
+                        preflightReason=foregroundCheck.reason;message="前台任务/屏幕无法核验 · 不启动 · "+foregroundCheck.reason+(if(foregroundCheck.powerDetail.isNotEmpty())" · power="+foregroundCheck.powerDetail else "");return@run
                     }
                     if(!launchStillEligible()){
                         preflightReason="PRESENTATION_CHANGED_BEFORE_RESERVE";message="启动前屏幕/任务或行驶条件变化 · 已取消";return@run
@@ -310,7 +310,7 @@ internal class NiuTimedInit(
                     if(result.preLaunchRejected()){
                         val refunded=NiuAutoSettings.refundRejectedTimed(c,reservation)
                         preflightReason="GUARD_"+result.code+"_"+result.guardPhase()
-                        message="启动前复核失败 · 未启动 · phase="+result.guardPhase()+" · exit="+result.code+" · expected="+(if(lockedDark)"LOCKED_DARK" else "AWAKE")+" · quotaRefund="+refunded
+                        message="启动前复核失败 · 未启动 · phase="+result.guardPhase()+" · exit="+result.code+" · expected="+(if(lockedDark)"LOCKED_DARK" else "AWAKE")+" · quotaRefund="+refunded+(RootOps.powerDiagnostic(result).let{if(it.isNotEmpty())" · power="+it else ""})
                         manual=result.code==43||result.code==45
                         return@run
                     }
@@ -506,6 +506,7 @@ internal class NiuTimedInit(
         },"niu-timed-init").start()
     }
 }
+
 
 
 
