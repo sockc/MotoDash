@@ -42,6 +42,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -521,11 +522,12 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         }
     }
 }
-@Composable private fun Trends(d:Dashboard,now:Long,wide:Boolean){
+@Composable private fun Trends(d:Dashboard,now:Long,wide:Boolean,retainedPause:MutableState<List<LiveDetailPoint>?>?=null){
     var windowMinutes by rememberSaveable{mutableIntStateOf(2)}
     var first by rememberSaveable{mutableStateOf(LiveMetric.SPEED.name)}
     var second by rememberSaveable{mutableStateOf(LiveMetric.POWER.name)}
-    var paused by remember{mutableStateOf<List<LiveDetailPoint>?>(null)}
+    val localPause=remember{mutableStateOf<List<LiveDetailPoint>?>(null)}
+    var paused by (retainedPause?:localPause)
     var full by rememberSaveable{mutableStateOf(false)}
     var selected by rememberSaveable{mutableStateOf<Long?>(null)}
     val data=paused?:d.extendedHistory
@@ -901,14 +903,16 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     val conf=LocalConfiguration.current
     val wide=conf.screenWidthDp>conf.screenHeightDp&&conf.screenWidthDp>=480
     val labels=listOf("首页","电池","统计","设备","设置")
-    var instrument by rememberSaveable{mutableStateOf(false)}
-    BackHandler(tab==0&&instrument){instrument=false}
+    var homeMonitor by key("home-monitor-page-v2"){rememberSaveable{mutableStateOf(HomeMonitorPage.OVERVIEW)}}
+    val liveCurveState=rememberSaveableStateHolder()
+    // Pause snapshots are actual samples, held only in memory and cleared when the pack changes.
+    val liveCurvePause=remember(pack){mutableStateOf<List<LiveDetailPoint>?>(null)}
+    BackHandler(tab==0&&homeMonitor!=HomeMonitorPage.OVERVIEW){homeMonitor=HomeMonitorPage.OVERVIEW}
     val vehicleName=assetCatalog?.let{a->a.selection.vehicle?.let{a.name(AssetRef(AssetKind.VEHICLE,it))}?:"未选择车辆"}
         ?:vehicle.selectedName?:context.getSharedPreferences("motodash",Context.MODE_PRIVATE).getString(VehicleProbeService.SAVED_NAME,null)?:"我的车辆"
     val multiVehicle=(assetCatalog?.vehicles?.count{it.archivedAt==null}?:0)>1
     var deviceFocus by remember{mutableStateOf<String?>(null)}
     fun openDevice(kind:String){deviceFocus=kind;tab=3}
-    var historyTab by rememberSaveable{mutableStateOf(false)}
     var batteryTab by rememberSaveable{mutableIntStateOf(0)}
     var logTab by rememberSaveable(pack){mutableIntStateOf(0)}
     val mainScrolls=key(pack){List(4){rememberScrollState()}}
@@ -934,7 +938,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     LaunchedEffect(noticeRequest){
         val id=noticeRequest
         if(id!=null){
-            NoticeCenter.load(context);full=false;instrument=false;tab=0;noticeOpen=true;noticeDetail=null
+            NoticeCenter.load(context);full=false;homeMonitor=HomeMonitorPage.OVERVIEW;tab=0;noticeOpen=true;noticeDetail=null
             NoticeCenter.resolveNotice(id)?.let{openNotice(it)}
             NoticeRouter.requested.value=null
         }
@@ -946,7 +950,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     }
     BackHandler(tab==4&&settingsPage.isNotEmpty()){closeSettings()}
     val scroll=rememberScrollState()
-    LaunchedEffect(tab,settingsPage,instrument){scroll.scrollTo(0)}
+    LaunchedEffect(tab,settingsPage,homeMonitor){scroll.scrollTo(0)}
     if(noticeOpen){
         LaunchedEffect(Unit){withContext(Dispatchers.IO){NoticeCenter.reconcileHistorical(context)}}
         NoticeInbox(noticeState,pack.takeIf{b!=null},{noticeOpen=false;noticeDetail=null},{openNotice(it)},
@@ -966,10 +970,10 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     }
     if(full){RideFullscreen(m){full=false};return}
     Scaffold(containerColor=bg,bottomBar={if(!wide)NavigationBar(containerColor=panel){
-        labels.forEachIndexed{i,label->NavigationBarItem(selected=tab==i,onClick={if(i==0){instrument=false};if(i!=tab){settingsFromDevice=false;settingsFromNotice=false;tab=i}},icon={NavGlyph(i,tab==i)},label={Text(label,fontSize=11.sp)})}
+        labels.forEachIndexed{i,label->NavigationBarItem(selected=tab==i,onClick={if(i==0){homeMonitor=HomeMonitorPage.OVERVIEW};if(i!=tab){settingsFromDevice=false;settingsFromNotice=false;tab=i}},icon={NavGlyph(i,tab==i)},label={Text(label,fontSize=11.sp)})}
     }}){inset->
         Row(Modifier.fillMaxSize().padding(inset)){
-            if(wide)NavigationRail(containerColor=panel){labels.forEachIndexed{i,label->NavigationRailItem(selected=tab==i,onClick={if(i==0){instrument=false};if(i!=tab){settingsFromDevice=false;settingsFromNotice=false;tab=i}},icon={NavGlyph(i,tab==i)},label={Text(label,fontSize=10.sp)})}}
+            if(wide)NavigationRail(containerColor=panel){labels.forEachIndexed{i,label->NavigationRailItem(selected=tab==i,onClick={if(i==0){homeMonitor=HomeMonitorPage.OVERVIEW};if(i!=tab){settingsFromDevice=false;settingsFromNotice=false;tab=i}},icon={NavGlyph(i,tab==i)},label={Text(label,fontSize=10.sp)})}}
             if(tab==1){
                 val activePack=pack
                 val activeB=b
@@ -1042,18 +1046,16 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                     }
                 }
             }else Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal=10.dp,vertical=6.dp).verticalScroll(scroll),verticalArrangement=Arrangement.spacedBy(6.dp)){
-                if(tab==0&&instrument)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                    TextButton(onClick={instrument=false},contentPadding=PaddingValues(horizontal=4.dp)){Text("‹ 首页")}
-                    Text("实时仪表",Modifier.weight(1f),fontSize=18.sp,fontWeight=FontWeight.Bold)
-                    DeviceStatus(DevicePresentation.bms(d.status,d.active,b!=null))
-                }
+                if(tab==0&&homeMonitor!=HomeMonitorPage.OVERVIEW)
+                    HomeMonitorHeader(homeMonitor,DevicePresentation.bms(d,b!=null),{homeMonitor=HomeMonitorPage.OVERVIEW},{homeMonitor=it})
                 else if(tab!=0&&(tab!=4||settingsPage.isEmpty()))Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
                     Text(if(tab==4)"设置" else labels[tab],fontSize=20.sp,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
                     if(tab==3)DeviceStatusIcons(d,vehicle,b!=null,::openDevice,"device-connection")
                     else if(tab!=4)StatusLabel(if(b!=null)"BMS 在线 · "+batteryMode(b) else d.status,b!=null)
                 }
                 when(tab){
-                    0->if(instrument){
+                    0->when(homeMonitor){
+                        HomeMonitorPage.INSTRUMENT->{
                         DashboardPanel(m,settings,wide,{tab=3})
                         
                         TripSummary(m.trip,m.d.tripLive?.id==m.trip?.id&&m.trip!=null)
@@ -1063,23 +1065,24 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                         }
                         if(d.overlayStatus.isNotEmpty())Text(d.overlayStatus,fontSize=11.sp,color=muted)
                         ChargingPanel(b,speed,session=liveCharge,onOpen={batteryTab=1;tab=1},selected=selectedBattery)
-                    }else{
+                        }
+                        HomeMonitorPage.CURVES->liveCurveState.SaveableStateProvider("home-curves"){
+                            Column(Modifier.fillMaxWidth().testTag("home-live-curves-content"),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                                Trends(d,displayNow,wide,liveCurvePause)
+                            }
+                        }
+                        HomeMonitorPage.OVERVIEW->{
                         val all=remember(combined,trip){(listOfNotNull(trip)+combined).distinctBy{it.id}}
                         HomeOverview(HomeData(d,vehicle,vehicleName,pack,b,cachedBattery,selectedBattery,m.range,speed,speedEstimated,prefs,trip,liveCharge,sessions,all,bills,links,noticeState.unread,noticeState.rows,multiVehicle),
                             onDevices={tab=3},onBattery={batteryTab=0;tab=1},onEnergy={batteryTab=2;tab=1},
-                            onCharge={batteryTab=1;tab=1},onRide={historyTab=true;tab=2},
-                            onAlarms={batteryTab=4;logTab=1;tab=1},onInstrument={instrument=true},onOverlay=onOverlay,onNotices={noticeOpen=true},onDeviceFocus=::openDevice)
-                    }
-                    2->{
-                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                            FilterChip(selected=!historyTab,onClick={historyTab=false},label={Text("实时曲线")})
-                            FilterChip(selected=historyTab,onClick={historyTab=true},label={Text("骑行统计")})
+                            onCharge={batteryTab=1;tab=1},onRide={tab=2},
+                            onAlarms={batteryTab=4;logTab=1;tab=1},onInstrument={homeMonitor=HomeMonitorPage.INSTRUMENT},onOverlay=onOverlay,onNotices={noticeOpen=true},onDeviceFocus=::openDevice,onCurves={homeMonitor=HomeMonitorPage.CURVES})
                         }
-                        if(historyTab){
-                            if(assetCatalog==null)SessionPanel(sessions,combined,d.session,pack)
-                            else if(assetHistory!=null){var filter by remember{mutableStateOf(AssetHistoryFilter())};AssetHistoryFilters(assetCatalog){filter=it};SessionPanel(sessions,assetHistory.records,d.session,null,false,assetHistory,filter)}
-                            else Text("正在读取资产历史…")
-                        }else Trends(d,displayNow,wide)
+                    }
+                    2->Column(Modifier.fillMaxWidth().testTag("statistics-history-content"),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                        if(assetCatalog==null)SessionPanel(sessions,combined,d.session,pack)
+                        else if(assetHistory!=null){var filter by remember{mutableStateOf(AssetHistoryFilter())};AssetHistoryFilters(assetCatalog){filter=it};SessionPanel(sessions,assetHistory.records,d.session,null,false,assetHistory,filter)}
+                        else Text("正在读取资产历史…")
                     }
                     3->DeviceOverview(d,vehicle,b!=null,settings,update,onScan,onConnect,onStop,onVehicle,displayNow,openAa={
                         settingsFromDevice=true;settingsPage="Android Auto";tab=4
