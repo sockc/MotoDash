@@ -24,7 +24,7 @@ import androidx.compose.ui.unit.sp
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             Column(Modifier.weight(1f)){
                 Text("自动初始化",fontSize=13.sp,fontWeight=FontWeight.Medium)
-                Text(if(info.manualPause)"已暂停" else if(info.longEnabled)"已授权此车辆 · 重启后自动恢复" else "仅当前已配对车辆",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(if(info.manualPause)"已暂停" else if(info.longEnabled)"本车已授权 · 重启恢复" else "仅当前已配对车辆",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Switch(info.longEnabled,{enabled->
                 if(enabled)confirm=true
@@ -38,13 +38,13 @@ import androidx.compose.ui.unit.sp
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             Column(Modifier.weight(1f)){
                 Text("关联 Android Auto")
-                Text("连接车机按需恢复；未连接时锁屏初始化，启动后恢复原前台",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("车机按需恢复 · 无车机锁屏初始化",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Switch(aaLinked,{enabled->
                 if(NiuAutoSettings.setAaLinked(c,enabled)){aaLinked=enabled;settingMessage="已保存"}else settingMessage="保存失败"
             })
         }
-        Text("启动后仅恢复原前台，不结束小牛后台进程。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("仅恢复原前台 · 不结束小牛进程",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
         if(settingMessage.isNotEmpty())Text(settingMessage,fontSize=11.sp)
         if(info.longEnabled&&info.manualPause)TextButton(onClick={confirm=true},enabled=ready){Text("恢复自动初始化")}
         HorizontalDivider()
@@ -69,7 +69,7 @@ import androidx.compose.ui.unit.sp
             TextButton(onClick={action(VehicleProbeService.INIT_NOW,null)},enabled=ready&&info.authorized&&!info.manualPause){Text("立即初始化")}
             Text("停车后操作",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.align(Alignment.CenterVertically))
         }
-        Text("停车后可手动使用官方 App；断开小牛不会停止 BMS。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        UiHelp("停车后可手动使用官方 App；断开小牛不会停止 BMS。","初始化说明")
         }
     }
     if(confirm)AlertDialog(onDismissRequest={confirm=false},title={Text("开启自动初始化")},

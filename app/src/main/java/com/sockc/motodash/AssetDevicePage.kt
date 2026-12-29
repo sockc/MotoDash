@@ -84,7 +84,7 @@ internal data class AssetDiscoveredDevice(val kind:HardwareKind,val name:String,
         Text("资产管理",fontWeight=FontWeight.SemiBold,fontSize=16.sp,modifier=Modifier.weight(1f))
         TextButton(onClick={adding=true},enabled=editable,modifier=Modifier.testTag("asset-add")){Text("＋ 添加")}
     }
-    if(!editable)Text("监控中仅可查看历史，停车并停止监控后管理资产。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    if(!editable)Text("监控中仅查看 · 停车并停止监控后可管理",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
     section("vehicle","车辆管理",v.filter{it.archivedAt==null}.map{AssetRef(AssetKind.VEHICLE,it.id)},v.filter{it.archivedAt!=null}.map{AssetRef(AssetKind.VEHICLE,it.id)})
     section("bms","电池管理",b.filter{it.archivedAt==null}.map{AssetRef(AssetKind.BATTERY,it.id)},b.filter{it.archivedAt!=null}.map{AssetRef(AssetKind.BATTERY,it.id)})
     section("aa","外接设备",devices.filter{it.archivedAt==null}.map{AssetRef(AssetKind.DEVICE,it.id)},devices.filter{it.archivedAt!=null}.map{AssetRef(AssetKind.DEVICE,it.id)})
@@ -218,7 +218,7 @@ internal data class AssetDiscoveredDevice(val kind:HardwareKind,val name:String,
                 else Text(device.kind.label())
                 OutlinedTextField(protocol,{protocol=it},label={Text("协议说明（可选）")},singleLine=true)
                 OutlinedTextField(address,{address=it},label={Text("已验证蓝牙标识（可选）")},singleLine=true,enabled=device==null)
-                Text("添加设备只保存档案，不自动发送通信指令。",fontSize=11.sp)
+                Text("仅保存档案，不发送指令",fontSize=11.sp)
             }
             error?.let{Text(it,color=MaterialTheme.colorScheme.error,fontSize=12.sp)}
         }

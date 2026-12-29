@@ -37,11 +37,11 @@ import java.time.LocalDate
             Text("温度 "+(old?.temp?.toString()?:"—")+" → "+z.temp+" °C · 压差 "+
                 (old?.delta?.toString()?:"—")+" → "+z.delta+" mV · 计数净变化 "+signed(j.evidence.counterNet),fontSize=11.sp)
         }
-        Text(if(a.kind==BatteryAnomalyKind.CALIBRATION)"电流积分与累计计数相互印证，BMS 剩余容量变化不一致，疑似估算修正；首末容量差可能另含正常充放电。"
+        Text(if(a.kind==BatteryAnomalyKind.CALIBRATION)"积分和计数相符，BMS 容量跳变 · 疑似修正；首末差含正常充放电。"
         else when(a.classification){
-            CorrectionClass.SOC_ONLY->"百分比变化，剩余 Ah 基本不变；不计容量修正量。"
-            CorrectionClass.CONSISTENT->"相邻有效积分与容量变化基本相符；不计修正。"
-            CorrectionClass.COUNTER_RESET->"累计计数回退或重置，不能用作真实充放电。"
+            CorrectionClass.SOC_ONLY->"SOC变化、Ah基本不变 · 不计修正"
+            CorrectionClass.CONSISTENT->"积分与容量变化相符 · 不计修正"
+            CorrectionClass.COUNTER_RESET->"计数回退或重置 · 非真实充放电"
             else->"相邻积分或累计计数证据不足，原因未确认。"
         },fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -85,7 +85,7 @@ private fun signed(n:Double?):String=if(n==null||!n.isFinite())"—" else (if(n>
                     CorrectionMetric("向上修正",signed(totals.up),Modifier.weight(1f))
                     CorrectionMetric("向下修正",signed(-totals.down),Modifier.weight(1f))
                 }
-                Text("SOC 单独变化 ${totals.socOnly} 次 · 证据不足 ${totals.unknown} 次 · 计数异常 ${totals.counterEvents} 次（不计修正量）",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("SOC单变 ${totals.socOnly} · 证据不足 ${totals.unknown} · 计数异常 ${totals.counterEvents}（不计修正）",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 if(totals.byState.isNotEmpty()){
                     Text("按发生状态",fontWeight=FontWeight.Medium,fontSize=13.sp)
                     totals.byState.entries.sortedBy{it.key.ordinal}.forEach{(state,v)->
@@ -99,7 +99,7 @@ private fun signed(n:Double?):String=if(n==null||!n.isFinite())"—" else (if(n>
                             Text("$day · ${v.count} 次",fontSize=12.sp,fontWeight=FontWeight.Medium)
                             Text("向上 "+signed(v.up)+" · 向下 "+signed(-v.down)+" · 净 "+signed(v.net),fontSize=11.sp)
                         }
-                        Text("仅显示有有效修正证据的日期；不把无采样日填成零。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("仅显示有效证据日 · 无采样不补零",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 val corrections=rows.filter{it.kind==BatteryAnomalyKind.CALIBRATION}
@@ -114,7 +114,7 @@ private fun signed(n:Double?):String=if(n==null||!n.isFinite())"—" else (if(n>
                     }
                     if(corrections.size>3)TextButton(onClick={expanded=!expanded}){Text(if(expanded)"收起" else "查看更多")}
                 }
-                Text("修正量为各有效跳变点的「剩余变化 − 电流积分」之和。统计按所选日期的原始事件归组；不计入实际充入、放出、里程或续航电耗。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                UiHelp("修正量为各有效跳变点的「剩余变化 − 电流积分」之和。统计按所选日期的原始事件归组；不计入实际充入、放出、里程或续航电耗。","修正统计说明")
             }
         }
     }

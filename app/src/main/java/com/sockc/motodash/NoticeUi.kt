@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,7 +52,7 @@ import androidx.compose.ui.unit.sp
                 TextButton(onClick=settings){Text("设置")}
             }
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                Text("严重未恢复 ${state.severe} · 待处理警告 ${state.warnings}",fontSize=11.sp,modifier=Modifier.weight(1f),color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("严重 ${state.severe} · 警告 ${state.warnings}",fontSize=11.sp,modifier=Modifier.weight(1f),color=MaterialTheme.colorScheme.onSurfaceVariant)
                 FilterChip(unreadOnly,{unreadOnly=!unreadOnly},label={Text("未读 ${state.unread}")})
                 TextButton(onClick=markAll,enabled=state.unread>0,contentPadding=PaddingValues(horizontal=4.dp)){Text("全部已读",fontSize=12.sp)}
             }
@@ -71,7 +72,7 @@ import androidx.compose.ui.unit.sp
                 Spacer(Modifier.weight(1f))
                 if(filtered&&markRows!=null)TextButton(onClick={markRows(selectedUnread)},enabled=selectedUnread.isNotEmpty()){Text("分类已读",fontSize=12.sp)}
             }
-            Text("已读不等于恢复；数据记录不计未读。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("已读≠恢复 · 数据不计未读",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             state.error?.let{Text(it,color=MaterialTheme.colorScheme.error,fontSize=12.sp)}
             if(!state.loaded)Text("正在读取…",fontSize=12.sp)
             else if(rows.isEmpty())Text(if(unreadOnly)"暂无未读通知" else "暂无此类通知",fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -91,7 +92,7 @@ import androidx.compose.ui.unit.sp
                                 Text(n.title,Modifier.weight(1f),fontSize=14.sp,fontWeight=FontWeight.SemiBold,color=metricToneColor(tone))
                                 Text(n.level.label,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            Text(n.detail,fontSize=12.sp)
+                            Text(n.detail,fontSize=12.sp,maxLines=if(n.level==NoticeLevel.SEVERE||n.level==NoticeLevel.WARNING)Int.MAX_VALUE else 2,overflow=TextOverflow.Ellipsis)
                             CapacityNoticeActions(n,livePack,livePack!=null)
                             val owner=owners[n.id]
                             val label=if(assetCatalog!=null&&owner!=null){if(owner.confirmed)listOfNotNull(owner.vehicle?.let{assetCatalog.name(AssetRef(AssetKind.VEHICLE,it))},owner.battery?.let{assetCatalog.name(AssetRef(AssetKind.BATTERY,it))}).joinToString(" · ").ifBlank{"已归属"}else "历史归属待确认"}else if(n.pack==livePack)"当前监控电池" else "历史电池 "+n.pack.takeLast(8)
@@ -102,7 +103,7 @@ import androidx.compose.ui.unit.sp
                                 n.recovery->Text("恢复观察",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             n.systemStatus?.let{Text("系统通知：$it",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)}
-                            if(n.count>1)Text("最近 "+homeTime(n.lastAt)+" · 原始事件仍保留",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            if(n.count>1)Text("最近 "+homeTime(n.lastAt)+" · 保留原始",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -135,7 +136,7 @@ import androidx.compose.ui.unit.sp
     OutlinedButton(onClick={
         runCatching{c.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE,c.packageName))}
     },modifier=Modifier.fillMaxWidth()){Text("Android 通知频道设置")}
-    Text("系统横幅与声音由 Android 控制。数据记录不弹窗、不计未读；自定义容量修正超阈值仍按设置提醒。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    UiHelp("系统横幅与声音由 Android 控制。数据记录不弹窗、不计未读；自定义容量修正超阈值仍按设置提醒。","通知规则")
     NoticeCategory.entries.forEach{category->
         Card(Modifier.fillMaxWidth()){
             Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
@@ -166,10 +167,11 @@ import androidx.compose.ui.unit.sp
         TextButton(onClick={ah?.let{pref.edit().putInt(RidePreferences.profileKey(pack,NoticePrefs.CORRECTION_MAH),(it*1000).toInt()).apply();revision++}},enabled=ah!=null&&ah!=correctionAh){Text("保存",fontSize=12.sp)}
     }
     NoticeNumber("SOC 变化幅度",remember(revision,pack){NoticePrefs.correctionSoc(c,pack)},1,100,"百分点"){pref.edit().putInt(RidePreferences.profileKey(pack,NoticePrefs.CORRECTION_SOC),it).apply();revision++}
-    Text((if(pack==null)"默认电池配置 · " else "当前电池 "+pack.takeLast(8)+" · ")+"合并后的疑似容量修正，绝对修正 Ah 或 SOC 变化任一达到阈值才弹通知；小修正仍保存，原始事件不合并删除。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    Text(if(pack==null)"默认电池配置" else "当前电池 "+pack.takeLast(8),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    UiHelp("合并后的疑似容量修正，绝对修正 Ah 或 SOC 变化任一达到阈值才弹通知；小修正仍保存，原始事件不合并删除。","容量修正规则")
     DeviceSwitch("充入达到目标电量",remember(revision){NoticePrefs.targetEnabled(c)},{bool(NoticePrefs.TARGET_ENABLED,it)},"按 BMS 报告电量和已有充入会话判断")
     NoticeNumber("目标电量",remember(revision){NoticePrefs.target(c)},1,100,"%"){number(NoticePrefs.TARGET,it)}
     DeviceSwitch("低续航估算提醒",remember(revision){NoticePrefs.rangeEnabled(c)},{bool(NoticePrefs.RANGE_ENABLED,it)},"沿用首页续航估算，缺少数据不提醒")
     NoticeNumber("剩余续航低于",remember(revision){NoticePrefs.range(c)},1,300,"km"){number(NoticePrefs.RANGE,it)}
-    Text("压差、温度、低电量数值使用下方当前电池的已有自定义阈值。连续异常不反复弹窗；断连不推断恢复。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    UiHelp("压差、温度、低电量数值使用下方当前电池的已有自定义阈值。连续异常不反复弹窗；断连不推断恢复。","其他提醒规则")
 }

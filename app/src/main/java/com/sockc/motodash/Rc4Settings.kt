@@ -53,7 +53,8 @@ import java.util.Locale
         GpsMode.CONTINUOUS->"监控期间持续请求定位，耗电较高。"
         GpsMode.BATTERY_ONLY->"停止定位；原车速度可用时仍可计算骑行里程，BMS 和充电记录保留。"
     },"定位模式说明")
-    Text("当前："+d.gpsStatus+"。保留后台蓝牙唤醒；系统强制停止后须重新打开。",fontSize=12.sp)
+    Text("当前："+d.gpsStatus,fontSize=12.sp)
+    UiHelp("保留后台蓝牙唤醒；系统强制停止后须重新打开。","后台说明")
     Text("车速来源",fontWeight=FontWeight.Bold)
     Column{
         listOf(SpeedMode.AUTO to "智能省电",SpeedMode.VEHICLE to "仅原车",SpeedMode.GPS to "仅 GPS",SpeedMode.DUAL to "双源校验").chunked(2).forEach{items->
@@ -68,7 +69,7 @@ import java.util.Locale
     Text("骑行记录",fontWeight=FontWeight.Bold)
     var route by remember{mutableStateOf(p.getBoolean("record_gps_route",false))}
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-        Column(Modifier.weight(1f)){Text("保存 GPS 轨迹");Text("默认关闭，仅本机保存；启用后骑行期间按需定位。",fontSize=11.sp)}
+        Column(Modifier.weight(1f)){Text("保存 GPS 轨迹");Text("仅本机保存 · 按需定位",fontSize=11.sp)}
         Switch(checked=route,onCheckedChange={route=it;p.edit().putBoolean("record_gps_route",it).apply()})
     }
     UiHelp("轨迹只用于本地行程分析，无在线地图或上传。备份包含已保存轨迹；关闭后停止采集，不清除历史。仅电池模式或仅车机未连接时不额外启动定位。","轨迹隐私")
@@ -198,7 +199,7 @@ import java.util.Locale
             }
         }
         Row(verticalAlignment=Alignment.CenterVertically){
-            Text("全屏 / 分屏共享主题 · 模拟数据",fontSize=12.sp,modifier=Modifier.weight(1f))
+            Text("共享主题 · 模拟数据",fontSize=12.sp,modifier=Modifier.weight(1f))
             TextButton(onClick={zoom=true},contentPadding=PaddingValues(horizontal=6.dp)){Text("放大",fontSize=12.sp)}
         }
         var scene by remember{mutableIntStateOf(0)}
@@ -295,7 +296,7 @@ import java.util.Locale
         SurfaceChoice("详情预览 · 模拟数据",previewView,SurfaceView.choices(page),{it.label},Modifier.fillMaxWidth()){previewView=it}
         SurfacePreviewImage(detail,Modifier.fillMaxWidth(),180.dp){}
     }
-    Text("勾选参与循环的视图，↑↓调整顺序；至少保留一个。",fontSize=11.sp)
+    Text("勾选循环视图 · ↑↓排序 · 至少1项",fontSize=11.sp)
     (chosen+SurfaceView.choices(page).filter{it !in chosen}).forEach{v->
         val i=chosen.indexOf(v)
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){

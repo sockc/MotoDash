@@ -1,5 +1,9 @@
 package com.sockc.motodash
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -40,5 +44,17 @@ class NoticeInboxTest{
         compose.onNodeWithTag("notice-"+data.id).assertExists()
         compose.onNodeWithTag("notice-"+warning.id).assertDoesNotExist()
         compose.onNodeWithText("未读 1").assertExists()
+    }
+    @Test fun notificationExplanationIsCollapsedButAccessible(){
+        val rules="系统横幅与声音由 Android 控制。数据记录不弹窗、不计未读；自定义容量修正超阈值仍按设置提醒。"
+        compose.setContent{
+            MaterialTheme{Column(Modifier.verticalScroll(rememberScrollState())){NoticeSettingsPanel()}}
+        }
+        compose.onNodeWithText("通知规则").assertExists()
+        compose.onNodeWithText(rules).assertDoesNotExist()
+        compose.onNodeWithText("通知规则").performScrollTo().performClick()
+        compose.onNodeWithText(rules).assertExists()
+        compose.onNodeWithText("通知规则").performScrollTo().performClick()
+        compose.onNodeWithText(rules).assertDoesNotExist()
     }
 }

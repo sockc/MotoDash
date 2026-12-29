@@ -19,7 +19,8 @@ import androidx.compose.ui.unit.sp
     val web by DashboardWeb.state.collectAsState()
     val d by MonitorService.data.collectAsState()
     Text("动态网页仪表 · 实验",fontWeight=FontWeight.Bold)
-    Text("停车后启用并复制地址到手机浏览器或 CarWebWide。仅手机回环连接，分屏由车机决定；停止监控自动关闭。勿分享链接。",fontSize=12.sp)
+    Text("停车开启 · 仅本机访问，勿分享链接。",fontSize=12.sp)
+    UiHelp("复制地址到手机浏览器或 CarWebWide。仅手机回环连接，分屏由车机决定；停止监控自动关闭。","网页仪表说明")
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
         Button(onClick={context.startService(Intent(context,MonitorService::class.java).setAction(MonitorService.WEB_ON))},
             enabled=d.active&&!web.starting&&web.url==null){Text("开启")}

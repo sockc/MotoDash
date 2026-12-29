@@ -67,7 +67,7 @@ import kotlin.math.roundToInt
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
                 Column(Modifier.weight(1f)){
                     Text("Smart Presence 智能靠近唤醒",fontWeight=FontWeight.SemiBold)
-                    Text("靠近已配对车辆自动唤醒采集",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("靠近已配对原车时唤醒",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Switch(current.enabled,{value->
                     if(value){save();SmartPresence.manualRearm(c)}else SmartPresence.disable(c)
@@ -95,7 +95,7 @@ import kotlin.math.roundToInt
                     else TextButton(onClick={SmartPresence.observe(c);revision++},modifier=Modifier.weight(1f)){Text("伴侣观察",fontSize=11.sp)}
                     OutlinedButton(onClick={SmartPresence.manualRearm(c);revision++},enabled=target!=null,modifier=Modifier.weight(1f)){Text("重新布防",fontSize=11.sp)}
                 }
-                Text("不按信号强度自动换车。系统拒绝后台启动时，可停车后手动连接。",fontSize=10.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                UiHelp("不按信号强度自动换车。系统拒绝后台启动时，可停车后手动连接。","靠近唤醒说明")
             }
             if(message.isNotEmpty())Text(message,fontSize=11.sp)
         }

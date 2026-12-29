@@ -148,7 +148,7 @@ internal data class HomeData(
 @Composable private fun HomeCard(title:String,tag:String,action:(()->Unit)?=null,content:@Composable ColumnScope.()->Unit){
     Card(Modifier.fillMaxWidth().testTag(tag).then(if(action!=null)Modifier.clickable{action()} else Modifier),shape=RoundedCornerShape(14.dp),
         colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surface)){
-        Column(Modifier.fillMaxWidth().padding(horizontal=11.dp,vertical=9.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+        Column(Modifier.fillMaxWidth().padding(horizontal=11.dp,vertical=7.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 Text(title,fontSize=15.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f))
                 if(action!=null)Text("›",fontSize=19.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -215,8 +215,7 @@ internal data class HomeData(
             }
         }
         HomeCard("电池提醒","home-alerts"){
-            DeviceLink(if(live)"当前异常 · ${current.size} 项" else "离线 · 当前异常未知",tag="home-live-alerts",onClick=onAlarms)
-            if(live&&current.isEmpty())HomeSmall("当前未检测到已配置提醒或 BMS 告警",MetricTone.GREEN)
+            DeviceLink(if(live&&current.isEmpty())"电池未见告警" else if(live)"当前异常 · ${current.size} 项" else "离线 · 当前异常未知",tag="home-live-alerts",onClick=onAlarms)
             current.take(2).forEach{HomeNoticeRow(it,onAlarms)}
             if(current.size>2)TextButton(onClick=onAlarms){Text("查看其余 ${current.size-2} 项")}
             // Keep genuine BMS link failures visible after removing the duplicate status block.
@@ -225,9 +224,9 @@ internal data class HomeData(
             extraNotices.forEach{n->HomeNoticeRow(HomeNotice(n.title,n.detail,MetricTone.ORANGE),onNotices)}
             if(historyError)HomeSmall("历史事件读取或保存异常，请检查日志",MetricTone.ORANGE)
             if(historical.isNotEmpty()){
-                HomeSmall("最近历史记录 · 近7天")
+                HomeSmall("近7天提醒")
                 historical.forEach{n->HomeNoticeRow(n){n.focus?.let(onEvent)?:onAlarms()}}
-            }else if(data.pack!=null)HomeSmall(if(historyReady)"近7天无匹配历史提醒" else if(historyError)"历史提醒暂不可用" else "正在读取历史提醒…")
+            }else if(data.pack!=null)HomeSmall(if(historyReady)"近7天无历史提醒" else if(historyError)"历史提醒暂不可用" else "正在读取历史提醒…")
         }
         CapacityHomePrompt(data.pack,live,p.ratedAh)
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
@@ -253,7 +252,7 @@ internal data class HomeData(
             }
             HomeSmall(listOfNotNull(display?.source,display?.confidence?.label,(display?.at?:snapshot?.capturedAt)?.let{"更新 "+homeTime(it)}).joinToString(" · ").ifEmpty{"等待有效电池数据"})
             if(!live)HomeSmall("非实时数据，续航仅供参考。")
-            if(display?.estimated==true&&b!=null&&(b.soc<=20||b.protection!=0L))HomeSmall("BMS 原始 ${b.soc}% · 请以保护板安全状态为准",MetricTone.ORANGE)
+            if(display?.estimated==true&&b!=null&&(b.soc<=20||b.protection!=0L))HomeSmall("BMS ${b.soc}% · 安全优先",MetricTone.ORANGE)
         }
         HomeCard(if(live)"电池实时概况" else if(snapshot!=null)"电池历史快照" else "电池实时概况","home-live-metrics",onBattery){
             if(!live)HomeSmall(snapshot?.let{"离线 · "+homeTime(it.capturedAt)}?:"未连接 · 暂无实测")
@@ -271,13 +270,13 @@ internal data class HomeData(
         }
         if(charging!=null){
             HomeCard(if(charging.evidence?.chargeProof?.phase==ChargePhase.PAUSED)"充入暂停 · 待确认" else "本次充入记录","home-charge-active",onCharge){
-                HomeSmall("电池侧实测 · 不等同于电网账单")
+                HomeSmall("电池侧实测 · 非电网账单")
                 Row(Modifier.fillMaxWidth()){
                     HomeMetric("已充入",homeNum(charging.chargeAh,2)+" Ah",Modifier.weight(1f))
                     HomeMetric("实测电量",homeNum(charging.chargeWh/1000,3)+" kWh",Modifier.weight(1f))
                     HomeMetric("有效时长",homeDuration(charging.seconds),Modifier.weight(1f))
                 }
-                HomeSmall("SOC ${charging.startSoc}% → ${charging.endSoc}% · 来源以充电详情为准")
+                HomeSmall("SOC ${charging.startSoc}% → ${charging.endSoc}% · 来源见详情")
             }
         }else if(currentRide!=null){
             HomeCard("本次骑行","home-ride-active",onRide){
@@ -307,7 +306,7 @@ internal data class HomeData(
                         HomeMetric("净耗电量",homeNum((totals.discharged-totals.returned)/1000,3)+" kWh",Modifier.weight(1f))
                         HomeMetric("有效平均电耗",homeNum(totals.whPerKm,1)+" Wh/km",Modifier.weight(1f))
                     }
-                    HomeSmall("${today.first.size} 次 · 按已记录行程统计"+if(today.first.any{it.estimatedMetrics})" · 含部分采样" else "")
+                    HomeSmall("${today.first.size} 次 · 已记录"+if(today.first.any{it.estimatedMetrics})" · 含部分采样" else "")
                 }
                 val last=SessionStats.displayRide(data.pack,null,data.rows)
                 last?.let{HomeSmall("最近骑行 "+homeTime(it.end)+" · "+homeNum(it.km,2)+" km")}
@@ -327,7 +326,7 @@ internal data class HomeData(
                         HomeMetric("实付费用",bill?.actualPaid?.let{"¥"+homeNum(it,2)}?:"—",Modifier.weight(1f))
                     }
                     HomeSmall("有效时长 "+homeDuration(recent.seconds)+" · SOC ${recent.startSoc}% → ${recent.endSoc}%")
-                    if(recent.gapEnd||recent.evidence?.chargeProof?.let{it.gaps>0||it.inferred}==true)HomeSmall("含未知区间或推定续接 · 详见记录",MetricTone.ORANGE)
+                    if(recent.gapEnd||recent.evidence?.chargeProof?.let{it.gaps>0||it.inferred}==true)HomeSmall("含未知 / 推定续接 · 详见记录",MetricTone.ORANGE)
                 }
             }
         }

@@ -42,13 +42,12 @@ import androidx.compose.ui.unit.sp
     if(kind!=null&&p!=null){
         val start=kind==NoticeKind.CAPACITY_START
         Card(Modifier.fillMaxWidth().testTag("home-capacity-prompt"),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.primaryContainer)){
-            Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
+            Column(Modifier.fillMaxWidth().padding(8.dp),verticalArrangement=Arrangement.spacedBy(2.dp)){
                 Text(if(start)"检测到充电，是否开启容量检测？" else "检测到停止充入，请确认是否充电结束",fontWeight=FontWeight.Bold,fontSize=15.sp,color=MaterialTheme.colorScheme.onPrimaryContainer)
-                Text(if(start)"开启独立充电容量检测，从有效实时样本起记录。"
-                    else "确认并开启放电检测将使用本次已观测端点；无需立即骑行。",fontSize=12.sp)
+                Text(if(start)"从当前有效样本起测" else "沿用充电结束端点 · 无需立即骑行",fontSize=11.sp)
                 p.anchor?.dischargeStart?.let{a->Text("端点 ${a.startSoc}% · ${homeNum(a.startAh,2)} Ah · ${homeNum(a.startVoltage,2)} V · ${homeTime(a.start)}",fontSize=11.sp)}
-                if(!live)Text("电池离线 · 等待有效数据后处理；不会推断充满。",fontSize=11.sp)
-                if(p.gap)Text("存在采样间断；缺失区间按证据标记。",fontSize=11.sp)
+                if(!live)Text("电池离线 · 等待恢复，不推断充满",fontSize=11.sp)
+                if(p.gap)Text("部分采样缺失 · 见证据",fontSize=11.sp)
                 CapacityPromptActions(p,kind,pack,live,rated)
             }
         }
@@ -84,10 +83,10 @@ import androidx.compose.ui.unit.sp
                 p.anchor?.dischargeStart?.let{a->Text("最近核验端点 ${a.startSoc}% · ${homeNum(a.startAh,3)} Ah · ${homeNum(a.startVoltage,2)} V · ${homeTime(a.start)}\n累计充入 ${homeNum(a.startIn,3)} Ah · 放出 ${homeNum(a.startOut,3)} Ah",fontSize=12.sp)}
                 val pending=if(n.kind==NoticeKind.CAPACITY_START)p.pendingStart else p.pendingEnd
                 if(pending&&currentPack==n.pack){
-                    if(!live)Text("电池离线 · 请等重新收到有效数据后处理",fontSize=11.sp)
+                    if(!live)Text("电池离线 · 等待有效数据",fontSize=11.sp)
                     CapacityPromptActions(p,n.kind,currentPack,live,AssetBatteryPreferences.read(c,n.pack).ratedAh)
                 }
-                else Text(if(pending)"仅在对应当前监控电池处理" else "此提醒已处理或充电状态已变化",fontSize=11.sp)
+                else Text(if(pending)"请切换至对应监控电池" else "此提醒已处理或充电状态已变化",fontSize=11.sp)
             }else Text("历史充入会话 · 不执行旧提醒动作",fontSize=11.sp)
             if(run!=null&&p?.anchor?.dischargeStart?.start==run.start&&!run.charge)
                 Text("已开启本次放电检测 · 实测 ${homeNum(run.netAh,3)} Ah",fontSize=12.sp)

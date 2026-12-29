@@ -73,8 +73,7 @@ private fun associated(c:Context,address:String?):Boolean{
     DeviceSwitch("车机启动自动连接",enabled,{enabled=it;prefs.edit().putBoolean("aa_auto_wake",it).apply()})
     SmartPresencePanel()
     DeviceDisclosure("后台权限与定位",if(linked)"蓝牙已授权" else "蓝牙未授权","device-wake-permissions"){
-        Text(if(address==null)"未保存保护板，请先手动连接一次" else "已保存保护板 · "+d.antChannel.title,fontSize=12.sp)
-        Text("后台蓝牙权限 · "+if(linked)"已授权" else "未授权",fontSize=12.sp)
+        Text(if(address==null)"未保存保护板 · 先手动连接" else "已保存保护板 · "+d.antChannel.title,fontSize=12.sp)
         if(!linked)OutlinedButton(onClick={associate()},enabled=address!=null,modifier=Modifier.fillMaxWidth()){Text("授权后台蓝牙")}
         if(linked)OutlinedButton(onClick={
             runCatching{
@@ -86,11 +85,11 @@ private fun associated(c:Context,address:String?):Boolean{
         },modifier=Modifier.fillMaxWidth()){Text("撤销后台蓝牙关联")}
         if(Build.VERSION.SDK_INT>=29){
             val bg=c.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION)==PackageManager.PERMISSION_GRANTED
-            Text(if(bg)"后台定位：已授权" else "后台定位：未授权 · 不影响 BMS 数据；车机冷启动 GPS 可能受限",fontSize=12.sp)
-            OutlinedButton(onClick={runCatching{c.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+c.packageName))) }},modifier=Modifier.fillMaxWidth()){Text("系统权限设置 · 可选始终允许定位")}
+            Text(if(bg)"后台定位：已授权" else "后台定位：未授权 · GPS可能受限，BMS不受影响",fontSize=12.sp)
+            OutlinedButton(onClick={runCatching{c.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+c.packageName))) }},modifier=Modifier.fillMaxWidth()){Text("系统权限设置")}
         }
         Text("定位 · "+d.gpsStatus+" / "+(d.speedSource?.label?:"等待有效速度"),fontSize=12.sp)
-        Text("车机自动唤醒仅连接已保存 BMS，沿用上次通道和协议。不会绕过系统强行停止；若后台启动被拦截，停车后点击恢复通知。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        UiHelp("车机自动唤醒仅连接已保存 BMS，沿用上次通道和协议。不会绕过系统强行停止；若后台启动被拦截，停车后点击恢复通知。后台定位可在系统权限中选择始终允许。","自动唤醒说明")
         if(message.isNotEmpty())Text(message,fontSize=12.sp)
         OutlinedButton(onClick={AutoWake.request(c,WakeSource.PHONE,true)},modifier=Modifier.fillMaxWidth()){Text("重试连接")}
     }
