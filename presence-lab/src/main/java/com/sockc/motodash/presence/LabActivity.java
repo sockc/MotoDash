@@ -14,7 +14,7 @@ import java.util.*;
 
 public final class LabActivity extends Activity {
     private LinearLayout root;private TextView status,logs,chosen;private EditText threshold,seconds;
-    private String selected="";
+    private String selected=""; private CheckBox balanced;
     private final Handler handler=new Handler(Looper.getMainLooper());
     private final Runnable refresh=new Runnable(){public void run(){update();handler.postDelayed(this,1000);}};
     private void label(String t){TextView x=new TextView(this);x.setText(t);x.setTextSize(16);x.setPadding(0,12,0,4);root.addView(x);}
@@ -24,7 +24,7 @@ public final class LabActivity extends Activity {
         super.onCreate(b);
         ScrollView scroll=new ScrollView(this);root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
         int pad=(int)(16*getResources().getDisplayMetrics().density);root.setPadding(pad,pad,pad,pad);scroll.addView(root);setContentView(scroll);scroll.setOnApplyWindowInsetsListener((v,insets)->{android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars());v.setPadding(bars.left,bars.top,bars.right,bars.bottom);return insets;});
-        TextView title=new TextView(this);title.setText("Smart Presence · 0.1");title.setTextSize(25);root.addView(title);
+        TextView title=new TextView(this);title.setText("Smart Presence · 0.2");title.setTextSize(25);root.addView(title);
         label("独立测试 APK。仅监听指定蓝牙广播，不连接车辆、不启动小牛或正式 Dash。");
         status=new TextView(this);root.addView(status);
         button("授予蓝牙及通知权限",()->{
@@ -35,11 +35,12 @@ public final class LabActivity extends Activity {
         selected=Lab.p(this).getString("address","");
         chosen=new TextView(this);root.addView(chosen);showTarget();
         button("选择已配对的原车蓝牙",this::pick);
-        label("靠近阈值 · dBm（建议初测 -60）");
-        threshold=number(Lab.p(this).getInt("threshold",-60),true);
+        label("靠近阈值 · dBm（建议初测 -70）");
+        threshold=number(Lab.p(this).getInt("threshold",-70),true);
         label("连续确认秒数（1–10；至少3个有效样本）");
         seconds=number(Lab.p(this).getInt("seconds",3),false);
         label("远离阈值＝靠近阈值减15 dB，连续弱信号30秒重新布防。无广播不直接认定远离。");
+        balanced=new CheckBox(this);balanced.setText("平衡扫描（实验：比较响应速度与耗电）");balanced.setChecked(Lab.p(this).getBoolean("balanced",false));root.addView(balanced);
         button("开启 / 重新布防（保存参数）",this::arm);
         button("关闭监听",()->{Lab.disable(this);update();});
         label("可选 Companion 关联：用于对比原生设备出现/消失回调，不代替 RSSI。");
@@ -71,7 +72,7 @@ public final class LabActivity extends Activity {
         try{
             int r=Integer.parseInt(threshold.getText().toString()),s=Integer.parseInt(seconds.getText().toString());
             if(r< -85||r> -40||s<1||s>10){toast("阈值 -85～-40，秒数1～10");return;}
-            Lab.arm(this,selected,r,s);update();
+            Lab.arm(this,selected,r,s,balanced.isChecked());update();
         }catch(NumberFormatException e){toast("请输入有效数字");}
     }
     private CompanionDeviceManager cdm(){return getSystemService(CompanionDeviceManager.class);}
@@ -96,17 +97,16 @@ public final class LabActivity extends Activity {
         if(!cdmReady()||!Lab.target(this,selected)){toast("请先开启当前车辆监听");return;}
         try{
             if(cdm().getAssociations().stream().noneMatch(a->a.equalsIgnoreCase(selected))){toast("未关联，请先完成系统确认");return;}
-            cdm().startObservingDevicePresence(selected);
-            Lab.log(this,"CDM_OBSERVE_REQUESTED");update();
+            Lab.observe(this,"USER");update();
         }catch(Exception e){Lab.log(this,"CDM_OBSERVE_ERROR "+e.getClass().getSimpleName());toast("开启失败，查看日志");}
     }
     private void disassociate(){
         if(!cdmReady())return;
-        try{if(cdm().getAssociations().stream().anyMatch(a->a.equalsIgnoreCase(selected))){try{cdm().stopObservingDevicePresence(selected);}catch(Exception ignored){}cdm().disassociate(selected);Lab.log(this,"CDM_DISASSOCIATED");}}catch(Exception e){Lab.log(this,"CDM_REMOVE_ERROR "+e.getClass().getSimpleName());}
+        try{if(cdm().getAssociations().stream().anyMatch(a->a.equalsIgnoreCase(selected))){try{cdm().stopObservingDevicePresence(selected);}catch(Exception ignored){}cdm().disassociate(selected);Lab.p(this).edit().putBoolean("observe",false).commit();Lab.log(this,"CDM_DISASSOCIATED");}}catch(Exception e){Lab.log(this,"CDM_REMOVE_ERROR "+e.getClass().getSimpleName());}
     }
     private void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
-    private String report(){return "Smart Presence Lab 0.1\nAndroid="+Build.VERSION.SDK_INT+"\nenabled="+Lab.p(this).getBoolean("enabled",false)+" latch="+Lab.p(this).getBoolean("latched",false)+" threshold="+Lab.p(this).getInt("threshold",-60)+" duration="+Lab.p(this).getInt("seconds",3)+"s\n"+Lab.p(this).getString("log","");}
-    private void update(){if(status==null)return;status.setText((Lab.p(this).getBoolean("enabled",false)?"已请求监听":"已关闭")+" · "+(Lab.p(this).getBoolean("latched",false)?"本次靠近已触发":"等待靠近")+" · "+(Lab.permitted(this)?"权限已授予":"需要授权"));logs.setText(report());}
+    private String report(){return "Smart Presence Lab 0.2\nAndroid="+Build.VERSION.SDK_INT+"\nenabled="+Lab.p(this).getBoolean("enabled",false)+" visit="+Lab.gate(this).state+" requests="+Lab.gate(this).requests+" CDM="+Lab.associated(this,Lab.p(this).getString("address",""))+" observe="+Lab.p(this).getBoolean("observe",false)+" balanced="+Lab.p(this).getBoolean("balanced",false)+" latch="+Lab.p(this).getBoolean("latched",false)+" threshold="+Lab.p(this).getInt("threshold",-70)+" duration="+Lab.p(this).getInt("seconds",3)+"s\n"+Lab.p(this).getString("log","");}
+    private void update(){if(status==null)return;status.setText((Lab.p(this).getBoolean("enabled",false)?"已请求监听":"已关闭")+" · "+("本次状态 "+Lab.gate(this).state)+" · "+(Lab.permitted(this)?"权限已授予":"需要授权"));logs.setText(report());}
     @Override protected void onResume(){super.onResume();handler.removeCallbacks(refresh);Lab.log(this,"UI_RESUMED");handler.post(refresh);}
     @Override protected void onPause(){handler.removeCallbacks(refresh);super.onPause();}
 }
