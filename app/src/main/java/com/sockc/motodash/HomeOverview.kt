@@ -217,6 +217,7 @@ internal data class HomeData(
                 historical.forEach{n->HomeNoticeRow(n){n.focus?.let(onEvent)?:onAlarms()}}
             }else if(data.pack!=null)HomeSmall(if(historyReady)"近7天无匹配历史提醒" else if(historyError)"历史提醒暂不可用" else "正在读取历史提醒…")
         }
+        CapacityHomePrompt(data.pack,live,p.ratedAh)
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
             Button(onClick=onInstrument,modifier=Modifier.weight(1f).testTag("home-instrument")){Text("实时仪表",fontSize=13.sp)}
             OutlinedButton(onClick=onDevices,modifier=Modifier.weight(1f)){Text("连接设备",fontSize=13.sp)}
