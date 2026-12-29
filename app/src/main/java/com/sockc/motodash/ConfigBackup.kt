@@ -44,13 +44,16 @@ internal object ConfigBackup{
     val state=MutableStateFlow(Status())
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private var pending:Payload?=null
-    private fun stopped()=!MonitorService.data.value.active&&!VehicleProbeService.state.value.active&&!LocalBackup.state.value.busy&&!AssetPreflightRunner.state.value.running
+    private fun stopped()=AssetOperationFence.quiescent()&&!LocalBackup.state.value.busy&&!AssetPreflightRunner.state.value.running
     private fun prefs(c:Context)=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
     private fun sha(s:String)=java.security.MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it.toInt() and 255)}
     @Synchronized fun start(c:Context,uri:Uri,read:Boolean){
-        if(state.value.busy||!stopped())return
+        if(state.value.busy||pending!=null||!stopped()||AssetRestoreGuard.pending(c)!=null)return
+        if(!AssetOperationFence.tryEnter(AssetOperationFence.Owner.CONFIG_BACKUP))return
+        if(!stopped()){AssetOperationFence.leave(AssetOperationFence.Owner.CONFIG_BACKUP);return}
         pending=null;state.value=Status(true)
         scope.launch{
+            var awaiting=false
             runCatching{
                 if(read){
                     val bytes=c.contentResolver.openInputStream(uri)!!.use{input->
@@ -67,7 +70,7 @@ internal object ConfigBackup{
                         val opts=BitmapFactory.Options().apply{inJustDecodeBounds=true};BitmapFactory.decodeByteArray(data,0,data.size,opts)
                         require(opts.outWidth in 1..2560&&opts.outHeight in 1..2560&&opts.outMimeType=="image/jpeg");data
                     }
-                    val payload=Payload(values,pics);pending=payload
+                    val payload=Payload(values,pics);pending=payload;awaiting=true
                     val old=prefs(c).all
                     state.value=Status(preview=Preview(values.count{it.key !in old},values.count{it.key in old&&old[it.key]!=it.value},values.count{old[it.key]==it.value},pics.size,pics.count{(k,v)->val f=File(c.filesDir,k);f.exists()&&(f.length()!=v.size.toLong()||!f.readBytes().contentEquals(v))}))
                 }else{
@@ -77,12 +80,13 @@ internal object ConfigBackup{
                     c.contentResolver.openOutputStream(uri,"wt")!!.bufferedWriter(Charsets.UTF_8).use{it.write(JSONObject().put("format","MotoDashConfig").put("version",1).put("payload",body).put("sha256",sha(body)).toString())}
                     state.value=Status(message="配置备份完成 · "+settings.length()+" 项 · "+images.length()+" 张壁纸")
                 }
-            }.onFailure{pending=null;state.value=Status(message="配置文件校验/导出失败，未恢复设置")}
+            }.onFailure{awaiting=false;pending=null;state.value=Status(message="配置文件校验/导出失败，未恢复设置")}
+            if(!awaiting)AssetOperationFence.leave(AssetOperationFence.Owner.CONFIG_BACKUP)
         }
     }
     @Synchronized fun finish(c:Context,replace:Boolean?){
         val payload=pending?:return;pending=null
-        if(replace==null||!stopped()){state.value=Status(message="已取消配置恢复");return}
+        if(replace==null||!stopped()||AssetRestoreGuard.pending(c)!=null){state.value=Status(message="已取消配置恢复");AssetOperationFence.leave(AssetOperationFence.Owner.CONFIG_BACKUP);return}
         state.value=Status(true)
         scope.launch{
             runCatching{
@@ -98,7 +102,9 @@ internal object ConfigBackup{
                 }
                 check(editor.commit());state.value=Status(message="恢复 "+count+" 项配置、"+images+" 张壁纸；请重新打开 App 与车机使设置生效")
             }.onFailure{state.value=Status(message="配置恢复未完整完成，请重新导入；历史记录未修改")}
+            AssetOperationFence.leave(AssetOperationFence.Owner.CONFIG_BACKUP)
         }
     }
 }
+
 

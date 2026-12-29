@@ -126,7 +126,7 @@ internal class NiuTimedInit(
             val gen=generation
             manualChecks=(manualChecks+1).coerceAtMost(20);nextManualCheck=t+TimedInitPolicy.manualDelay(manualChecks)
             Thread({
-                val state=runCatching{RootOps(c.cacheDir).verifyTimed()}.getOrNull()
+                val state=runCatching{OfficialLaunch.resolve(c).takeIf{it.valid()}?.let{RootOps(c.cacheDir).verifyTimed(it.uid)}}.getOrNull()
                 h.post{
                     NiuAutoSession.rootBusy.set(false)
                     if(attached&&gen==generation&&currentGrant()===g&&state?.verified==true){
@@ -201,7 +201,14 @@ internal class NiuTimedInit(
                     if(!entry.valid()){message="官方入口不可用";return@run}
                     val hz=try{android.system.Os.sysconf(android.system.OsConstants._SC_CLK_TCK)}catch(_:Exception){-1L}
                     if(entry.uid !in 10000..99999||hz<=0){message="官方 UID 或系统时钟不可核验 · 不启动";return@run}
-                    val before=root.verifyTimed()
+                    var before=root.verifyTimed(entry.uid)
+                    // Transient proc disappearance is rechecked within this attempt;
+                    // never override a real running official process.
+                    for(i in 0..1){
+                        if(!before.retryable||!authorized(g)||generation!=gen)break
+                        Thread.sleep(200)
+                        before=root.verifyTimed(entry.uid)
+                    }
                     if(!before.verified){manual=true;message="官方已在运行或无法核验 · 不接管 · "+before.diagnostic;return@run}
                     val lockedDark=locked()&&dark()
                     fun taskSnapshot():RootOps.Task?=root.foregroundTimed()?:if(locked()&&dark())root.lockedFocusTimed()else null
@@ -216,7 +223,7 @@ internal class NiuTimedInit(
                         message="启动前条件变化 · 已取消";return@run
                     }
                     val launchStarted=now()
-                    val result=root.startTimed(entry.component,entry.category,previous,previousFromLockFocus)
+                    val result=root.startTimed(entry.component,entry.category,previous,previousFromLockFocus,entry.uid)
                     val launchAt=now()
                     launchMs=launchAt-launchStarted
                     if(!result.coldLaunched()){manual=true;message="官方冷启动未确认 · 不停止 · "+result.diagnostic(false);return@run}
@@ -322,7 +329,7 @@ internal class NiuTimedInit(
                     // Force-stop is sent once. A slow Thanox/process teardown may need
                     // bounded read-only verification, never another force-stop.
                     for(i in 0..2){
-                        val state=root.verifyTimed()
+                        val state=root.verifyTimed(entry.uid)
                         verified=state.verified
                         stopDetail="exit=0 verify="+state.diagnostic
                         if(verified||!authorized(g))break
@@ -358,5 +365,6 @@ internal class NiuTimedInit(
         },"niu-timed-init").start()
     }
 }
+
 
 

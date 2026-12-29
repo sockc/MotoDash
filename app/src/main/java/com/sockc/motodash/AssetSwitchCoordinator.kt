@@ -40,7 +40,7 @@ internal object AssetSwitchCoordinator{
     private val busy=AtomicBoolean(false)
     private fun prefs(c:Context)=c.getSharedPreferences(FILE,Context.MODE_PRIVATE)
     fun connectionAllowed(c:Context):Boolean{
-        if(AssetPreflightRunner.state.value.running)return false
+        if(AssetOperationFence.blocksConnections()||AssetPreflightRunner.state.value.running||AssetRestoreGuard.pending(c)!=null)return false
         if(!AssetCaptureRuntime.ENABLED)return true
         if(!AssetActivationPolicy.READY||!AssetMigration.RUNTIME_ENABLED)return false
         return !busy.get()&&!prefs(c).getBoolean(PENDING,false)&&AssetRestoreGuard.pending(c)==null
@@ -71,17 +71,18 @@ internal object AssetSwitchCoordinator{
         if(!AssetCatalogService.available()||AssetRestoreGuard.pending(c)!=null)return@withContext Result.failure(IllegalStateException("资产功能未启用或备份恢复待完成"))
         // History-only selection never raises the connection fence.
         if(command is AssetCommand.ViewBattery){
-            if(busy.get()||AssetPreflightRunner.state.value.running)return@withContext Result.failure(IllegalStateException("资产校验中"))
-            return@withContext runCatching{withContext(Dispatchers.IO){
+            if(busy.get()||AssetPreflightRunner.state.value.running||!AssetOperationFence.tryEnter(AssetOperationFence.Owner.VIEW))return@withContext Result.failure(IllegalStateException("资产校验中"))
+            return@withContext try{runCatching{withContext(Dispatchers.IO){
                 require(!prefs(c).getBoolean(PENDING,false))
                 SessionStore.backupAccess(c){db->
                     val next=AssetCatalogTransaction.apply(db,expected,command,System.currentTimeMillis(),false)
                     AssetProjectionCache.install(db)
                     next
                 }
-            }}
+            }}}finally{AssetOperationFence.leave(AssetOperationFence.Owner.VIEW)}
         }
-        if(!busy.compareAndSet(false,true))return@withContext Result.failure(IllegalStateException("已有资产操作"))
+        if(!AssetOperationFence.tryEnter(AssetOperationFence.Owner.SWITCH))return@withContext Result.failure(IllegalStateException("已有资产操作"))
+        if(!busy.compareAndSet(false,true)){AssetOperationFence.leave(AssetOperationFence.Owner.SWITCH);return@withContext Result.failure(IllegalStateException("已有资产操作"))}
         try{
             require(stationary()){"请停车、结束充电并停止监控后操作"}
             val oldScope=NiuVehicleScope.selected(c)
@@ -118,9 +119,10 @@ internal object AssetSwitchCoordinator{
             MonitorService.data.value=Dashboard(chosen=p.getString("address",null),status="资产已选择 · 等待连接")
             VehicleProbeService.state.value=VehicleState(selectedAddress=p.getString(VehicleProbeService.SAVED_ADDRESS,null),selectedName=p.getString(VehicleProbeService.SAVED_NAME,null))
             Result.success(next)
-        }catch(e:Throwable){Result.failure(e)}finally{busy.set(false)}
+        }catch(e:Throwable){Result.failure(e)}finally{busy.set(false);AssetOperationFence.leave(AssetOperationFence.Owner.SWITCH)}
     }
-    private fun replay(c:Context){
+    internal fun replay(c:Context,forceProfile:Boolean=false){
+        NiuVehicleScope.invalidate()
         val (intent,profile)=SessionStore.backupAccess(c){db->
             val catalog=AssetCatalog.read(AssetRepository(db))
             val targets=AssetConnectionTargets.from(CaptureTopology.resolve(AssetRepository(db),System.currentTimeMillis()),catalog)
@@ -131,18 +133,31 @@ internal object AssetSwitchCoordinator{
             val raw=id?.let{AssetVehicleProfiles.read(db,it)}
             intent to (id to raw)
         }
-        if(AssetVehicleProfiles.cacheId(c)!=profile.first)AssetVehicleProfiles.applyCache(c,profile.first,profile.second?:AssetVehicleProfiles.empty())
+        if(forceProfile||AssetVehicleProfiles.cacheId(c)!=profile.first)AssetVehicleProfiles.applyCache(c,profile.first,profile.second?:AssetVehicleProfiles.empty())
         check(syncTargets(c,intent.targets)){"连接缓存保存失败，保持采集关闭"}
         SessionStore.backupAccess(c){db->if(intent.pending)AssetSwitchJournal.acknowledge(db,intent.revision);AssetProjectionCache.install(db)}
         check(prefs(c).edit().remove(PENDING).commit())
     }
+    /** Only a verified local catalog can be reconciled after restore. A fresh
+     * foreign backup must not invent a local migration receipt or grant. */
+    internal fun reconcileRestore(c:Context){
+        check(AssetOperationFence.held()&&AssetOperationFence.quiescent())
+        SessionStore.backupAccess(c){db->
+            check(db.rawQuery("SELECT state FROM asset_migration_run WHERE id=1",null).use{it.moveToFirst()&&it.getString(0)=="VERIFIED"})
+        }
+        replay(c,true)
+        NiuAutoSession.revokeRuntime("备份恢复 · 等待本机重新核验")
+        AssetCatalogService.revision.value++
+    }
     suspend fun recover(c:Context):Result<Unit> = withContext(Dispatchers.Main.immediate){
-        if(!AssetCatalogService.available()||AssetRestoreGuard.pending(c)!=null||!stationary()||!busy.compareAndSet(false,true))
+        if(!AssetCatalogService.available()||AssetRestoreGuard.pending(c)!=null||!stationary()||!AssetOperationFence.tryEnter(AssetOperationFence.Owner.SWITCH))
             return@withContext Result.failure(IllegalStateException("请停止监控后恢复"))
+        if(!busy.compareAndSet(false,true)){AssetOperationFence.leave(AssetOperationFence.Owner.SWITCH);return@withContext Result.failure(IllegalStateException("已有资产操作"))}
         try{
             withContext(Dispatchers.IO){replay(c)}
             NiuAutoSession.revokeRuntime("已恢复资产连接目标 · 等待重新核验")
             Result.success(Unit)
-        }catch(e:Throwable){Result.failure(e)}finally{busy.set(false)}
+        }catch(e:Throwable){Result.failure(e)}finally{busy.set(false);AssetOperationFence.leave(AssetOperationFence.Owner.SWITCH)}
     }
 }
+

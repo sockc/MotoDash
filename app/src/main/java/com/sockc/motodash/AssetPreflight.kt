@@ -25,6 +25,8 @@ internal object AssetPreflightRunner{
     @Synchronized fun start(c:Context){
         if(state.value.running)return
         if(!stopped()||AssetRestoreGuard.pending(c)!=null){state.value=AssetPreflightState(error="请先停车，结束充电、停止原车及 BMS 监控并完成待恢复备份");return}
+        if(!AssetOperationFence.tryEnter(AssetOperationFence.Owner.PREFLIGHT))return
+        if(!AssetOperationFence.quiescent()){AssetOperationFence.leave(AssetOperationFence.Owner.PREFLIGHT);return}
         state.value=AssetPreflightState(true,"准备隔离副本")
         val app=c.applicationContext
         worker.launch{
@@ -35,6 +37,7 @@ internal object AssetPreflightRunner{
                 verify(app,directory){phase->state.value=AssetPreflightState(true,phase)}
             }
             val cleaned=directory.deleteRecursively()
+            AssetOperationFence.leave(AssetOperationFence.Owner.PREFLIGHT)
             state.value=result.fold({report->if(cleaned)AssetPreflightState(report=report)else AssetPreflightState(error="临时副本未清理，请勿继续启用资产功能")},{error->
                 AssetPreflightState(error="验收未通过："+(error.message?.take(160)?:"未知错误")+"；原始数据未修改")
             })
@@ -80,7 +83,7 @@ internal object AssetPreflightRunner{
             }
         }
     }
-    private fun clone(source:SQLiteDatabase,target:SQLiteDatabase,tables:List<String>){
+    internal fun clone(source:SQLiteDatabase,target:SQLiteDatabase,tables:List<String>){
         schema(source,target,tables);copyRows(source,target,tables)
     }
     private fun replayLegacy(file:File,session:SQLiteDatabase,archive:SQLiteDatabase){
@@ -228,3 +231,4 @@ internal object AssetPreflightRunner{
         }finally{opened.asReversed().forEach{runCatching{it.close()}}}
     }
 }
+

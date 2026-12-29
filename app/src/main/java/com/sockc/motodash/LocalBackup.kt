@@ -32,17 +32,19 @@ object LocalBackup{
     private val tables=listOf(sessions,points,logs,cells,telemetry)
     private fun keyColumns(t:Table)=when(t){sessions->listOf("id");points->listOf("id","second");logs->listOf("pack","fingerprint");cells->listOf("pack","at");else->listOf("pack","at","event")}
     private fun exactRow(db:SQLiteDatabase,t:Table,v:ContentValues)=AssetRestoreRows.exactExisting(db,t.name,t.cols,t.types,keyColumns(t),v)
-    private fun stopped()=!MonitorService.data.value.active&&!VehicleProbeService.state.value.active
+    private fun stopped()=AssetOperationFence.quiescent()
     @Synchronized fun start(context:Context,uri:Uri,importing:Boolean){
         if(state.value.busy||ConfigBackup.state.value.busy||AssetPreflightRunner.state.value.running)return
         if(!importing&&AssetRestoreGuard.pending(context)!=null){state.value=BackupStatus(message="资产恢复未完成，请重试同一备份后再导出");return}
         if(!stopped()){state.value=BackupStatus(message="请先停止 BMS 与小牛监控");return}
+        if(!AssetOperationFence.tryEnter(AssetOperationFence.Owner.HISTORY_BACKUP))return
+        if(!stopped()){AssetOperationFence.leave(AssetOperationFence.Owner.HISTORY_BACKUP);return}
         state.value=BackupStatus(true,if(importing)"正在校验并恢复…" else "正在备份…")
         val app=context.applicationContext
         scope.launch{
             val result=runCatching{if(importing)restore(app,uri) else export(app,uri)}
             state.value=BackupStatus(message=result.getOrElse{"操作未完整完成，请检查文件并重试；未删除现有记录"})
-            if(importing){SessionStore.load(app);BmsArchiveStore.refreshAfterRestore()}
+            try{if(importing){SessionStore.load(app);BmsArchiveStore.refreshAfterRestore()}}finally{AssetOperationFence.leave(AssetOperationFence.Owner.HISTORY_BACKUP)}
         }
     }
     private val models=listOf("motodash_advanced_v1","range_learning","motodash_alarm_history",ChargeBills.FILE,ChargeGrouping.FILE,BatteryEngineStore.FILE,NoticeCenter.FILE)
@@ -152,6 +154,7 @@ object LocalBackup{
                 val index=AssetBackupMetadata.validate(::eachAsset)
                 require(modelConflicts==0){"资产模型已存在不同版本，请先保留当前备份"}
                 require(AssetCatalogService.available()){"资产备份已校验；正式恢复入口尚未开放"}
+                require(SessionStore.backupAccess(context){db->AssetHistoryIndex.exists(db,"asset_migration_run")&&db.rawQuery("SELECT state FROM asset_migration_run WHERE id=1",null).use{it.moveToFirst()&&it.getString(0)=="VERIFIED"}}){"本机尚未完成资产迁移；暂不支持直接导入异机资产档案"}
                 require(AssetRestoreGuard.pending(context)?.let{it==streamSha}!=false)
                 fun checkRows(db:SQLiteDatabase,allowed:List<Table>,archive:Boolean){
                     require(AssetBackupMetadata.compatible(db,archive,::eachAsset)){"本机资产档案与备份不一致"}
@@ -233,7 +236,10 @@ object LocalBackup{
                 }else skipped++ // Range aggregates may overlap; retain existing model. 
             }}
             AdvancedStore.invalidate();RangeLearningStore.invalidate();BatteryEngineStore.invalidate();AlarmHistory.invalidate();NoticeCenter.invalidate();NoticeCenter.load(context);ChargeBills.load(context);ChargeGrouping.load(context)
-            if(isAsset)AssetRestoreGuard.complete(context,streamSha)
+            if(isAsset){
+                AssetSwitchCoordinator.reconcileRestore(context)
+                AssetRestoreGuard.complete(context,streamSha)
+            }
             return "恢复完成 · 新增 $added · 跳过 $skipped（已有模型不覆盖）"
         }finally{seen?.close();seenFile?.let{SQLiteDatabase.deleteDatabase(it)};temp.delete()}
     }
@@ -320,4 +326,5 @@ object LocalBackup{
         return "恢复完成 · 新增 $imported 行 · 跳过 $skipped 行（保留已有记录）"
     }
 }
+
 

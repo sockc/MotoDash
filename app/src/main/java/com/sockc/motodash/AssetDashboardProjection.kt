@@ -55,6 +55,7 @@ internal object AssetProjectionCache{
     fun install(db:SQLiteDatabase){
         if(!AssetCaptureRuntime.ENABLED)return
         cached=AssetDashboardProjection(AssetCatalog.read(AssetRepository(db)),AssetHistoryIndex.read(db))
+        NiuVehicleScope.install(db,CaptureTopology.resolve(AssetRepository(db),System.currentTimeMillis()))
     }
     fun remember(owner:RecordOwnership){
         if(AssetCaptureRuntime.ENABLED)cached=cached?.withOwner(owner)

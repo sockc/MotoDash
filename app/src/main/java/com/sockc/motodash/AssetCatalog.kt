@@ -140,8 +140,8 @@ internal object AssetCatalogService{
     fun read(c:Context):AssetCatalog?{
         if(!available())return null
         return SessionStore.backupAccess(c){d->
-            require(AssetHistoryIndex.exists(d,"asset_migration_run"))
-            require(d.rawQuery("SELECT state FROM asset_migration_run WHERE id=1",null).use{it.moveToFirst()&&it.getString(0)=="VERIFIED"})
+            if(!AssetHistoryIndex.exists(d,"asset_migration_run"))return@backupAccess null
+            if(!d.rawQuery("SELECT state FROM asset_migration_run WHERE id=1",null).use{it.moveToFirst()&&it.getString(0)=="VERIFIED"})return@backupAccess null
             AssetProjectionCache.install(d)
             AssetCatalog.read(AssetRepository(d))
         }
@@ -153,3 +153,4 @@ internal object AssetCatalogService{
         return AssetSwitchCoordinator.apply(c,expected,command).onSuccess{revision.value++}
     }
 }
+

@@ -139,14 +139,10 @@ final class RootOps {
             foregroundScript(lockedFocus)+"[ \"$front\" = '"+previous.token()+"' ] || exit 64; ";
         return guard+base.replace("am start -W ","am start -W --display 0 --activity-no-animation ");
     }
-    Result startTimed(String component,String category,Task previous){return startTimed(component,category,previous,false);}
-    Result startTimed(String component,String category,Task previous,boolean lockedFocus){
+    Result startTimed(String component,String category,Task previous,boolean lockedFocus,int uid){
         String cmd=timedLauncherCommand(component,category,previous,lockedFocus);
-        return cmd==null?new Result("none",-7,"","启动条件不可用"):run(
-            "x=$(dumpsys package "+PKG+" | grep -E '^ *User 0:' | grep -oE 'stopped=(true|false)' | head -n 1); "+
-            "[ \"$x\" = stopped=true ] || exit 65; "+
-            "p=$(ps -A -o NAME) || exit 42; printf '%s\\n' \"$p\" | awk '$1==\""+PKG+"\" || index($1,\""+PKG+":\")==1 {found=1} END{exit found}' || exit 65; "+
-            "p=$(pidof "+PKG+" 2>/dev/null) || p=''; [ -z \"$p\" ] || exit 65; "+cmd,20);
+        String guard=verifiedStoppedCommand(uid);
+        return cmd==null||guard==null?new Result("none",-7,"","启动条件不可用"):run(guard+"; "+cmd,20);
     }
     static String restoreCommand(Task before,Task owned,String identity){
         if(!validIdentity(identity))return null;
@@ -300,8 +296,9 @@ final class RootOps {
         return cmd==null?new Result("none",-8,"","ownership unavailable"):run(cmd,5);
     }
     static final class State {
-        final boolean verified;final String diagnostic;
-        State(boolean v,String d){verified=v;diagnostic=d;}
+        final boolean verified;final String diagnostic;final boolean retryable;
+        State(boolean v,String d){this(v,d,false);}
+        State(boolean v,String d,boolean retry){verified=v;diagnostic=d;retryable=retry;}
     }
     static State parseState(Result r){
         Matcher stopped=Pattern.compile("(?m)^stopped=(true|false)$").matcher(r.output);
@@ -319,13 +316,39 @@ final class RootOps {
         return cmd;
     }
     State verify(){return parseState(run(verifyCommand(),10));}
-    State verifyTimed(){
-        return parseState(run(verifyCommand()+"; p=$(pidof "+PKG+" 2>/dev/null) || p=''; [ \"$p\" = '' ] || exit 43",3));
+    /** A pidof hit is a lead, never proof of a running official process.
+     * An actual official main/child, same UID, missing proc data, or conflict
+     * with exact ps entries all fail closed. No process is killed here. */
+    static String verifiedStoppedCommand(int uid){
+        if(uid<10000||uid>=100000)return null;
+        return "x=$(dumpsys package "+PKG+" | grep -E '^ *User 0:' | grep -oE 'stopped=(true|false)' | head -n 1); "+
+            "[ -n \"$x\" ] || exit 41; echo \"$x\"; "+
+            "p=$(ps -A -o PID,NAME) || exit 42; "+
+            "exact=$(printf '%s\\n' \"$p\" | awk '$2==\""+PKG+"\" || index($2,\""+PKG+":\")==1 {print $1}'); "+
+            "hits=$(pidof "+PKG+" 2>/dev/null); status=$?; [ $status -eq 0 ] || { [ $status -eq 1 ] && [ -z \"$hits\" ]; } || exit 42; "+
+            "candidates=$(printf '%s\\n' \"$exact\" \"$hits\" | awk '{for(i=1;i<=NF;i++) if(!seen[$i]++) print $i}'); "+
+            "set -- $candidates; [ $# -le 64 ] || exit 44; official=0; excluded=0; "+
+            "for candidate in \"$@\"; do case \"$candidate\" in ''|*[!0-9]*) exit 44;; esac; "+
+            "name=$(cat /proc/$candidate/cmdline | tr '\\000' '\\n' | head -n 1); "+
+            "u=$(cat /proc/$candidate/status | awk '$1==\"Uid:\" {print $2 \":\" $3; exit}'); "+
+            "[ -n \"$name\" ] && [ -n \"$u\" ] || exit 44; "+
+            "case \"$name\" in '"+PKG+"'|'"+PKG+":'*) [ \"$u\" = '"+uid+":"+uid+"' ] || exit 45; official=$((official+1));; "+
+            "*) case \"$u\" in '"+uid+":'*|*':"+uid+"') exit 45;; esac; "+
+            "printf '%s\\n' \"$exact\" | grep -Fxq \"$candidate\" && exit 45; excluded=$((excluded+1));; esac; done; "+
+            "printf 'processes=%s\\nexcluded=%s\\n' \"$official\" \"$excluded\"; "+
+            "[ \"$x\" = stopped=true ] && [ \"$official\" = 0 ] || exit 43";
     }
-
+    static State parseVerifiedStopped(Result r){
+        if(r.code==43)return new State(false,"官方未停止或存在真实进程 "+clean(r.output),false);
+        if(r.code==44)return new State(false,"进程暂未稳定",true);
+        if(r.code==45)return new State(false,"进程身份/UID冲突",false);
+        if(!r.ok())return new State(false,"核验不可用 "+r.diagnostic(false),r.code==-3);
+        State state=parseState(r);
+        Matcher excluded=Pattern.compile("(?m)^excluded=([0-9]+)$").matcher(r.output);
+        return new State(state.verified,state.diagnostic+(excluded.find()?" excluded="+excluded.group(1):""));
+    }
+    State verifyTimed(int uid){
+        String cmd=verifiedStoppedCommand(uid);
+        return cmd==null?new State(false,"官方UID不可核验",false):parseVerifiedStopped(run(cmd,3));
+    }
 }
-
-
-
-
-

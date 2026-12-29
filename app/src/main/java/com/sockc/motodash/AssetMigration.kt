@@ -174,12 +174,22 @@ internal object AssetMigration{
      */
     fun runIfEnabled(c:Context):AssetMigrationReceipt{
         check(RUNTIME_ENABLED&&AssetActivationPolicy.READY){"Asset migration closed pending real cutover acceptance"}
-        check(!MonitorService.data.value.active&&!VehicleProbeService.state.value.active&&!ConfigBackup.state.value.busy&&!LocalBackup.state.value.busy)
-        return SessionStore.backupAccess(c){session->
-            BmsArchiveStore.backupAccess(c){archive->
-                check(!MonitorService.data.value.active&&!VehicleProbeService.state.value.active)
-                stage(session,LegacySqliteSource.forContext(c,session,archive),File(c.filesDir,"asset-migration-backup"),System.currentTimeMillis())
-            }
-        }
+        check(AssetOperationFence.tryEnter(AssetOperationFence.Owner.CUTOVER)){"Another maintenance operation is active"}
+        try{
+            check(AssetOperationFence.quiescent()&&AssetRestoreGuard.pending(c)==null)
+            val bytes=BmsArchiveStore.backupAccess(c){db->File(db.path).length()+File(db.path+"-wal").length()}
+            require(android.os.StatFs(c.cacheDir.absolutePath).availableBytes>=maxOf(64L*1024*1024,bytes*4))
+            val file=File.createTempFile("asset-cutover-archive-",".db",c.cacheDir)
+            try{
+                SQLiteDatabase.openOrCreateDatabase(file,null).use{archive->
+                    // Drain archive independently before entering the session worker.
+                    BmsArchiveStore.backupAccess(c){db->AssetPreflightRunner.clone(db,archive,listOf("logs","cells","telemetry"))}
+                    check(AssetOperationFence.quiescent())
+                    return SessionStore.backupAccess(c){session->
+                        stage(session,LegacySqliteSource.forContext(c,session,archive),File(c.filesDir,"asset-migration-backup"),System.currentTimeMillis())
+                    }
+                }
+            }finally{SQLiteDatabase.deleteDatabase(file)}
+        }finally{AssetOperationFence.leave(AssetOperationFence.Owner.CUTOVER)}
     }
 }
