@@ -71,6 +71,7 @@ private fun associated(c:Context,address:String?):Boolean{
         }catch(ex:Exception){message="关联启动失败 · "+ex.javaClass.simpleName}
     }
     DeviceSwitch("车机启动自动连接",enabled,{enabled=it;prefs.edit().putBoolean("aa_auto_wake",it).apply()})
+    SmartPresencePanel()
     DeviceDisclosure("后台权限与定位",if(linked)"蓝牙已授权" else "蓝牙未授权","device-wake-permissions"){
         Text(if(address==null)"未保存保护板，请先手动连接一次" else "已保存保护板 · "+d.antChannel.title,fontSize=12.sp)
         Text("后台蓝牙权限 · "+if(linked)"已授权" else "未授权",fontSize=12.sp)
@@ -96,14 +97,15 @@ private fun associated(c:Context,address:String?):Boolean{
 }
 internal fun deviceWakeReport(c:Context):String{
     val d=MonitorService.data.value
-    return AutoWake.diagnostics.value.report()+"\nmonitor="+d.status+"\ngps="+d.gpsStatus+"\ncompanion="+associated(c,AutoWake.saved(c))
+    return AutoWake.diagnostics.value.report()+"\nmonitor="+d.status+"\ngps="+d.gpsStatus+"\ncompanion="+associated(c,AutoWake.saved(c))+"\n"+SmartPresence.report(c)
 }
 @Composable internal fun DeviceWakeDiagnostics(){
     val c=LocalContext.current
     val d by MonitorService.data.collectAsState()
     val diag by AutoWake.diagnostics.collectAsState()
     val linked=associated(c,AutoWake.saved(c))
-    val report=diag.report()+"\nmonitor="+d.status+"\ngps="+d.gpsStatus+"\ncompanion="+linked
+    val presenceStatus by SmartPresence.status.collectAsState()
+    val report=diag.report()+"\nmonitor="+d.status+"\ngps="+d.gpsStatus+"\ncompanion="+linked+"\n"+SmartPresence.report(c)+"\n"+presenceStatus
     Text(report,fontSize=11.sp)
     OutlinedButton(onClick={copyDeviceReport(c,"MotoDash 唤醒诊断",deviceWakeReport(c))},modifier=Modifier.fillMaxWidth()){Text("复制唤醒诊断")}
 }

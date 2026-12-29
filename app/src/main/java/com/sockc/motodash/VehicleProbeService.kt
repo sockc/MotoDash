@@ -205,6 +205,7 @@ class VehicleProbeService:Service(){
         freshSession.manualReset()
         paused=false
         prefs.edit().putString(SAVED_ADDRESS,device.address).putString(SAVED_NAME,device.name).apply()
+        SmartPresence.vehicleBindingChanged(this)
         NiuAutoSettings.resume(this,device.address,runCatching{adapter.getRemoteDevice(device.address).bondState==BluetoothDevice.BOND_BONDED}.getOrDefault(false))
         managed.value=MonitorService.data.value.active
         autoSubscribe=true
