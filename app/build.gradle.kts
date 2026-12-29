@@ -2,7 +2,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id(
 android {
     namespace = "com.sockc.motodash"
     compileSdk = 35
-    defaultConfig { applicationId = "com.sockc.motodash"; minSdk = 26; targetSdk = 35; versionCode = 115; versionName = "0.35-asset-smart-rc8.16"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+    defaultConfig { applicationId = "com.sockc.motodash"; minSdk = 26; targetSdk = 35; versionCode = 116; versionName = "0.35-asset-smart-rc8.17"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
     buildFeatures { compose = true; buildConfig = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
