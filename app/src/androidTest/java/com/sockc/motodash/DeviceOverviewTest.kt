@@ -99,4 +99,30 @@ class DeviceOverviewTest{
         compose.onNodeWithText("后台权限与定位").assertExists()
         compose.onNodeWithTag("device-detail-back").assertExists()
     }
+    @Test fun sharedHeaderGlyphsAreCompactAlignedAndIndividuallyClickable(){
+        val opened=mutableListOf<String>()
+        compose.setContent{
+            MaterialTheme{
+                DeviceStatusIcons(Dashboard(),VehicleState(),false,{opened.add(it)},"compact-test")
+            }
+        }
+        val kinds=listOf("vehicle","bms","aa")
+        val glyphs=kinds.map{kind->
+            compose.onNodeWithTag("compact-test-$kind-glyph",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
+        }
+        val targets=kinds.map{kind->
+            compose.onNodeWithTag("compact-test-$kind",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
+        }
+        glyphs.forEachIndexed{i,g->
+            assertEquals(glyphs.first().center.y,g.center.y,1f)
+            assertEquals(glyphs.first().width,g.width,1f)
+            assertEquals(targets[i].center.y,g.center.y,1f)
+            assertTrue(targets[i].height>=g.height*2f-1f)
+        }
+        val step=glyphs[1].center.x-glyphs[0].center.x
+        assertEquals(step,glyphs[2].center.x-glyphs[1].center.x,1f)
+        assertTrue(step<=glyphs[0].width*1.5f+1f)
+        kinds.forEach{kind->compose.onNodeWithTag("compact-test-$kind",useUnmergedTree=true).performClick()}
+        compose.runOnIdle{assertEquals(kinds,opened)}
+    }
 }

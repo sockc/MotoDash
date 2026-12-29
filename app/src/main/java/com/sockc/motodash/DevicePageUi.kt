@@ -83,12 +83,16 @@ internal object DevicePresentation {
     }
 }
 
-@Composable internal fun DeviceGlyph(kind:String,tone:DeviceTone=DeviceTone.ONLINE){
+@Composable internal fun DeviceGlyph(kind:String,tone:DeviceTone=DeviceTone.ONLINE,modifier:Modifier=Modifier,sizeDp:androidx.compose.ui.unit.Dp=21.dp){
     // Connection glyphs have precisely three colors; warnings remain visible as text/alerts.
     val c=metricToneColor(when(tone){DeviceTone.ONLINE->MetricTone.GREEN;DeviceTone.CONNECTING->MetricTone.YELLOW;else->MetricTone.MUTED})
-    Canvas(Modifier.size(21.dp)){
+    Canvas(modifier.size(sizeDp)){
         val u=size.width/24f
-        fun p(x:Float,y:Float)=Offset(x*u,y*u)
+        // The drawings occupy different vertical bounds (vehicle 6..21,
+        // battery 6..18, car display 4..21). Center their visible strokes,
+        // not merely the canvas, so the three glyphs share one visual baseline.
+        val dy=when(kind){"vehicle"->-1.5f;"aa"->-.5f;else->0f}
+        fun p(x:Float,y:Float)=Offset(x*u,(y+dy)*u)
         fun line(x:Float,y:Float,a:Float,b:Float)=drawLine(c,p(x,y),p(a,b),1.7f*u,StrokeCap.Round)
         fun rect(x:Float,y:Float,w:Float,h:Float)=drawRoundRect(c,p(x,y),Size(w*u,h*u),CornerRadius(2*u),style=Stroke(1.7f*u))
         when(kind){
@@ -98,6 +102,9 @@ internal object DevicePresentation {
         }
     }
 }
+
+private val DeviceStatusItemWidth=36.dp
+internal val DeviceStatusGroupWidth=DeviceStatusItemWidth*3
 
 /** Small shared three-device header indicators. AA has no public connecting signal;
  * it remains gray until the actual projection connection is reported. */
@@ -109,14 +116,14 @@ internal object DevicePresentation {
     )
     Row(verticalAlignment=Alignment.CenterVertically){
         items.forEach{(kind,title,badge)->
-            Box(Modifier.size(40.dp).testTag("$tagPrefix-$kind")
+            Box(Modifier.width(DeviceStatusItemWidth).height(48.dp).testTag("$tagPrefix-$kind")
                 .clickable{onDevice(kind)}
                 .semantics{contentDescription="$title · "+when(badge.iconTone){
                     DeviceTone.ONLINE->"已连接"
                     DeviceTone.CONNECTING->"连接中"
                     else->"未连接"
                 }+(if(badge.tone==DeviceTone.WARNING)" · ${badge.label}" else "")},contentAlignment=Alignment.Center){
-                DeviceGlyph(kind,badge.iconTone)
+                DeviceGlyph(kind,badge.iconTone,Modifier.testTag("$tagPrefix-$kind-glyph"),24.dp)
             }
         }
     }

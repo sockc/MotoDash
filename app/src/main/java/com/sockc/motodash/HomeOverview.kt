@@ -215,7 +215,7 @@ internal enum class HomeMonitorPage(val title:String){OVERVIEW("首页"),INSTRUM
         // clamp it between the left title and the fixed-size device/bell actions.
         BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min=48.dp)){
             val leftWidth=48.dp*LocalDensity.current.fontScale.coerceAtLeast(1f)
-            val rightWidth=168.dp
+            val rightWidth=DeviceStatusGroupWidth+48.dp
             val nameWidth=minOf(160.dp,(maxWidth-leftWidth-rightWidth).coerceAtLeast(0.dp))
             val x=((maxWidth-nameWidth)/2).coerceIn(leftWidth,(maxWidth-rightWidth-nameWidth).coerceAtLeast(leftWidth))
             Text("首页",fontSize=20.sp,fontWeight=FontWeight.Bold,modifier=Modifier.align(Alignment.CenterStart))
