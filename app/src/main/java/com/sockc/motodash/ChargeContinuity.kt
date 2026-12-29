@@ -45,7 +45,7 @@ object ChargeContinuity {
         return gap>0.001
     }
     fun rawIds(r:SessionRecord)=r.segments.ifEmpty{listOf(r.id)}
-    fun group(rows:List<SessionRecord>,links:Map<String,ChargeLink> = emptyMap(),billed:Set<String> = emptySet()):List<SessionRecord>{
+    fun group(rows:List<SessionRecord>,links:Map<String,ChargeLink> = emptyMap(),billed:Set<String> = emptySet(),joinAllowed:(SessionRecord,SessionRecord)->Boolean={_,_->true}):List<SessionRecord>{
         val out=mutableListOf<SessionRecord>()
         // A different pack must not interrupt this pack's continuity. A ride in the same pack must.
         rows.distinctBy{it.id}.groupBy{it.pack}.values.forEach{rs->
@@ -54,7 +54,7 @@ object ChargeContinuity {
             rs.sortedWith(compareBy<SessionRecord>{it.start}.thenBy{it.end}.thenBy{it.id}).forEach{b->
                 val a=previous
                 val decision=links[b.id]?.takeIf{it.previousId==a?.id}
-                val join=a!=null&&b.id !in billed&&adjacent(a,b)&&rs.none{it.kind==SessionKind.RIDE&&it.start<b.start&&it.end>a.end}&&when(decision?.join){true->true;false->false;null->canJoin(a,b)}
+                val join=a!=null&&b.id !in billed&&adjacent(a,b)&&joinAllowed(a,b)&&rs.none{it.kind==SessionKind.RIDE&&it.start<b.start&&it.end>a.end}&&when(decision?.join){true->true;false->false;null->canJoin(a,b)}
                 if(join){
                     val p=per.last()
                     per[per.lastIndex]=p.copy(end=b.end,seconds=p.seconds+b.seconds,dischargeWh=p.dischargeWh+b.dischargeWh,

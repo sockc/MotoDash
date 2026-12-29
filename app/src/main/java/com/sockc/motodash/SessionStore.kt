@@ -63,6 +63,7 @@ object SessionStore{
         return out
     }
     fun all(context:Context):List<SessionRecord> = backupAccess(context){rows(it,true)}
+    internal fun assetHistory(context:Context):AssetHistorySnapshot=backupAccess(context){db->AssetHistorySnapshot(AssetHistoryIndex.read(db),rows(db,true))}
     fun load(context:Context){
         val app=context.applicationContext
         worker.execute{

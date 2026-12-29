@@ -13,19 +13,26 @@ object BatteryEngineStore {
     private val loaded=mutableSetOf<String>()
     private val lastPersist=mutableMapOf<String,Long>()
     private var activePack:String?=null
+    private val origins=mutableMapOf<String,String>()
     private fun valid(pack:String?)=pack!=null&&pack.matches(Regex("[0-9a-f]{64}"))
     @Synchronized fun load(c:Context,pack:String?):EngineState?{
         if(!valid(pack))return null
         val k=pack!!
         if(loaded.add(k)){
-            val v=runCatching{c.getSharedPreferences(FILE,Context.MODE_PRIVATE).getString(k,null)?.let(BatteryEngineCodec::decode)}.getOrNull()
+            val v=runCatching{c.getSharedPreferences(FILE,Context.MODE_PRIVATE).getString(k,null)?.let{raw->
+                val decoded=BatteryEngineCodec.decode(raw)
+                JSONObject(raw).optString("assetSource").takeIf{AssetRules.validPack(it)}?.let{origins[k]=it}
+                decoded
+            }}.getOrNull()
             if(v!=null)state.value=state.value+(k to v)
         }
         return state.value[k]
     }
-    @Synchronized fun invalidate(){loaded.clear();lastPersist.clear();activePack=null;state.value=emptyMap();modeRevision.value++}
+    @Synchronized fun invalidate(){loaded.clear();lastPersist.clear();origins.clear();activePack=null;state.value=emptyMap();modeRevision.value++}
     private fun persist(c:Context,pack:String,s:EngineState){
-        c.getSharedPreferences(FILE,Context.MODE_PRIVATE).edit().putString(pack,BatteryEngineCodec.encode(s)).apply()
+        val encoded=BatteryEngineCodec.encode(s)
+        val body=origins[pack]?.let{JSONObject(encoded).put("assetSource",it).toString()}?:encoded
+        c.getSharedPreferences(FILE,Context.MODE_PRIVATE).edit().putString(pack,body).apply()
         lastPersist[pack]=s.last.at
     }
     @Synchronized fun pause(c:Context){
@@ -42,6 +49,20 @@ object BatteryEngineStore {
         activePack=k
         state.value=state.value+(k to next)
         if(old==null||old.events!=next.events||lastPersist[k]?.let{sample.at-it in 0..4999}!=true)persist(c,k,next)
+    }
+    @Synchronized internal fun sampleAsset(c:Context,scope:CaptureScope,sample:EngineSample,rated:Double){
+        if(scope.source!=CaptureSource.BMS||!sample.valid)return
+        val k=AssetModelKeys.engine(scope)?:return
+        if(activePack!=null&&activePack!=k)pause(c)
+        val old=load(c,k)
+        val origin=scope.storageKey
+        val changed=origins[k]!=origin
+        // A stale callback cannot overwrite a later battery model state.
+        if(old!=null&&sample.wall<old.last.wall)return
+        val next=if(changed)AssetBatteryEngine.rebase(old,sample,rated)else BatteryEngine.step(old,sample,rated,activePack==k)?:return
+        origins[k]=origin;activePack=k
+        state.value=state.value+(k to next)
+        if(changed||old==null||old.events!=next.events||lastPersist[k]?.let{sample.at-it in 0..4999}!=true)persist(c,k,next)
     }
     fun mode(c:Context,pack:String?):BatterySource{
         if(!valid(pack))return BatterySource.FUSION

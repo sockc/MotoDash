@@ -49,6 +49,17 @@ internal object AssetCaptureRegistry{
         require(owner.id==record.id&&owner.kind==record.kind&&owner.start==record.start&&
             record.pack==owner.scope.storageKey&&read(db,record.pack)==owner.scope&&owner.scope.source==CaptureSource.BMS)
         if(owner.kind==SessionKind.RIDE)require(owner.scope.vehicle!=null&&owner.scope.installation!=null)
+        // A queued checkpoint keeps its original relation, but must never span a later binding boundary.
+        db.rawQuery("""SELECT c.created_ms,b.from_ms,b.until_ms,i.from_ms,i.until_ms FROM asset_capture_scopes c
+            JOIN asset_bindings b ON b.id=c.binding_id LEFT JOIN asset_installations i ON i.id=c.installation_id WHERE c.storage_key=?""",arrayOf(record.pack)).use{q->
+            require(q.moveToFirst())
+            val from=maxOf(q.getLong(0),q.getLong(1),if(q.isNull(3))0L else q.getLong(3))
+            val until=listOfNotNull(if(q.isNull(2))null else q.getLong(2),if(q.isNull(4))null else q.getLong(4)).minOrNull()
+            require(record.start>=from&&record.end>=record.start&&(until==null||record.end<until))
+        }
+        if(owner.scope.installation==null){
+            require(!db.rawQuery("SELECT 1 FROM asset_installations WHERE battery_id=? AND from_ms<=? AND (until_ms IS NULL OR until_ms>?)",arrayOf(requireNotNull(owner.scope.battery).value,record.end.toString(),record.start.toString())).use{it.moveToFirst()})
+        }
         val repo=AssetRepository(db,true)
         val ownership=owner.ownership()
         val existing=repo.ownership(ownership.type,record.id)
@@ -71,7 +82,7 @@ internal object AssetCaptureRuntime{
     // Main-thread service coordination; the worker receives immutable session ownership.
     fun open(c:Context,source:CaptureSource,address:String?,at:Long):CaptureToken?{
         if(!ENABLED)return null
-        check(AssetMigration.RUNTIME_ENABLED){"Asset capture requires completed migration"}
+        check(AssetMigration.RUNTIME_ENABLED&&AssetActivationPolicy.READY){"Asset capture requires verified cutover and backup acceptance"}
         val topology=SessionStore.backupAccess(c){db->
             val verified=db.rawQuery("SELECT state FROM asset_migration_run WHERE id=1",null).use{it.moveToFirst()&&it.getString(0)=="VERIFIED"}
             check(verified)

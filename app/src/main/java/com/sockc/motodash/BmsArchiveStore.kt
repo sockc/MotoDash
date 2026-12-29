@@ -61,6 +61,7 @@ object BmsArchiveStore{
                         put("pack",pack);put("at",p.at);put("voltage",p.voltage);put("current",p.current);put("power",p.power);put("soc",p.soc)
                         put("remaining",p.remaining);put("delta",p.delta);put("temp",p.temp);put("mos",p.mos);put("cells",p.cells);put("event",p.event);put("speed",p.speed);put("source",p.source);put("cum_in",p.cumIn);put("cum_out",p.cumOut);put("ah_change",p.ahChange);put("integrated_ah",p.integratedAh)
                     },SQLiteDatabase.CONFLICT_IGNORE)}
+                    if(AssetCaptureRuntime.ENABLED)AssetCounterIndex.ingest(d,pack,points+listOfNotNull(gap))
                     // Keep event evidence indefinitely; regular detail rolls for 30 days.
                     if(points.last().at-lastPrune>=3600000L){
                         d.delete("telemetry","at<? AND event=''",arrayOf((points.last().at-30*86400000L).toString()));lastPrune=points.last().at
@@ -102,10 +103,10 @@ object BmsArchiveStore{
         visitTelemetry(context,pack,HistoryWindow(window.start,window.end)){builder.accept(it)}
         return builder.result()
     }
-    internal fun anomalies(context:Context,pack:String,window:HistoryWindow,sessionRows:List<SessionRecord>?=null,finalizedSessionId:String?=null):List<BatteryAnomaly>{
+    internal fun anomalies(context:Context,pack:String,window:HistoryWindow,sessionRows:List<SessionRecord>?=null,finalizedSessionId:String?=null,includeLive:Boolean=true):List<BatteryAnomaly>{
         val sessions=sessionRows?:runCatching{SessionStore.all(context)}.getOrDefault(SessionStore.state.value.rows)
         val current=MonitorService.data.value
-        val relations=(listOfNotNull(current.tripLive,current.session).filter{it.id!=finalizedSessionId}+sessions).filter{it.pack==pack}
+        val relations=((if(includeLive)listOfNotNull(current.tripLive,current.session).filter{it.id!=finalizedSessionId}else emptyList())+sessions).filter{it.pack==pack}
         val index=CorrectionContextIndex(relations)
         val expanded=correctionWindow(context,pack,window)
         val builder=BatteryAnomalyBuilder(expanded,index::context)

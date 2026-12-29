@@ -164,7 +164,8 @@ class MonitorService:Service(){
                 val latest=SessionStore.state.value.rows.filter{it.pack==k}.maxByOrNull{it.start}
                 PersistentChargeTracker().apply{restore(latest?.takeIf{it.id !in ChargeBills.state.value})}
             }else null
-            val verified=k?.let{BatteryEngineStore.load(this@MonitorService,it)}?.let{it.verifiedIn&&it.verifiedOut}==true
+            val modelPack=if(AssetCaptureRuntime.ENABLED)AssetModelKeys.engine(assetBms?.scope)else k
+            val verified=modelPack?.let{BatteryEngineStore.load(this@MonitorService,it)}?.let{it.verifiedIn&&it.verifiedOut}==true
             val priorCharge=if(AssetCaptureRuntime.ENABLED)charges?.captureRecord else null
             charges?.step(sample?.copy(elapsed=d.batteryAt,wall=wall-(t-d.batteryAt)),allow&&tracker.liveRide!=null,verified,ChargeBills.state.value.keys)?.forEach(::saveCharge)
             if(AssetCaptureRuntime.ENABLED){
@@ -175,10 +176,11 @@ class MonitorService:Service(){
             val updatedTrip=tracker.liveRide
             if(priorTrip?.qualified==true&&priorTrip.id!=updatedTrip?.id){NoticeCenter.record(this@MonitorService,NoticeRules.session(priorTrip,NoticeKind.RIDE_END));CorrectionNoticeQueue.sessionFinished(this@MonitorService,priorTrip)}
             val rideDistance=if(updatedTrip!=null&&priorTrip!=null&&updatedTrip.id==priorTrip.id)(updatedTrip.km-priorTrip.km).coerceAtLeast(0.0) else 0.0
-            RangeLearningStore.select(this@MonitorService,k,speed?.source?:RangeLearningStore.state.value.source)
+            val rangePack=if(AssetCaptureRuntime.ENABLED)AssetModelKeys.range(assetBms?.scope)else k
+            RangeLearningStore.select(this@MonitorService,rangePack,speed?.source?:RangeLearningStore.state.value.source)
             val pairedEnergy=energy?.takeIf{historySpeed!=null&&kotlin.math.abs(historySpeed.at-d.batteryAt)<=1500}
                 ?.copy(at=d.batteryAt)
-            RangeLearningStore.step(this@MonitorService,pairedEnergy,wall)
+            RangeLearningStore.step(this@MonitorService,if(AssetCaptureRuntime.ENABLED)rangePack?.let{key->pairedEnergy?.copy(pack=key)}else pairedEnergy,wall)
             val segment=RangeSegments.between(lastEnergy,energy)?.first
             val previous=lastEnergy
             val usedWh=if(previous!=null&&energy!=null&&previous.source==energy.source&&previous.pack==energy.pack&&energy.at-previous.at in 1..2500)
@@ -219,9 +221,9 @@ class MonitorService:Service(){
             }
             noticeObserver.observe(this@MonitorService,t,wall,b,d.batteryAt,k,address?.let(SessionStore::pack),allow||aa,charges?.present,alertPrefs,physicalPoint){
                 if(b==null||k==null)null else {
-                    val profile=RangeLearningStore.prediction(this@MonitorService,k,wall)
+                    val profile=RangeLearningStore.prediction(this@MonitorService,rangePack,wall)
                     val history=UnifiedEnergy.historical(SessionStore.state.value.rows,charges?.present?:tracker.active,k)
-                    val display=BatteryEngineStore.display(this@MonitorService,k,b,wall-(t-d.batteryAt),true)
+                    val display=BatteryEngineStore.display(this@MonitorService,modelPack,b,wall-(t-d.batteryAt),true)
                     display.range(DynamicRange.overall(profile,history).consumption,alertPrefs)
                 }
             }
@@ -509,7 +511,10 @@ class MonitorService:Service(){
             val t=now()
             lastBattery=b;lastBatteryAt=t;retry=0;transportFailures=0;protocolFailures=0
             snapshotFrame=frame.copyOf();snapshotWall=System.currentTimeMillis()
-            BatteryEngineStore.sample(this,packKey,EngineSample.from(snapshotWall,t,b),RidePreferences.read(this,packKey).ratedAh)
+            val engineSample=EngineSample.from(snapshotWall,t,b)
+            val rated=RidePreferences.read(this,packKey).ratedAh
+            if(AssetCaptureRuntime.ENABLED)assetBms?.scope?.let{BatteryEngineStore.sampleAsset(this,it,engineSample,rated)}
+            else BatteryEngineStore.sample(this,packKey,engineSample,rated)
             if(snapshotAt==0L||t-snapshotAt>=10000L){flushSnapshot();snapshotAt=t}
             data.update{it.copy(battery=b,batteryAt=t,status="BMS 已连接")}
         }

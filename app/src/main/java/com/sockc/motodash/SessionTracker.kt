@@ -185,7 +185,10 @@ object SessionStats{
     }
     fun recentConsumption(rows:List<SessionRecord>,pack:String?):Double?{
         if(pack==null)return null
-        val chosen=rows.filter{it.pack==pack&&it.kind==SessionKind.RIDE&&it.qualified&&it.km>=0.1&&it.learningConsumption?.let{v->v in 5.0..300.0}==true}.sortedByDescending{it.start}.take(10)
+        return recentConsumptionRows(rows.filter{it.pack==pack})
+    }
+    internal fun recentConsumptionRows(rows:List<SessionRecord>):Double?{
+        val chosen=rows.filter{it.kind==SessionKind.RIDE&&it.qualified&&it.km>=0.1&&it.learningConsumption?.let{v->v in 5.0..300.0}==true}.sortedByDescending{it.start}.take(10)
         val km=chosen.sumOf{it.km};val wh=chosen.sumOf{it.pairedWh?:it.netWh}
         return if(km>=3.0&&wh>0)(wh/km).takeIf{it.isFinite()&&it in 5.0..300.0} else null
     }
