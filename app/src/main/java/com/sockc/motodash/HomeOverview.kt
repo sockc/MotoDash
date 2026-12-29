@@ -21,6 +21,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -87,10 +89,10 @@ internal data class HomeData(
     val battery:Battery?=null,val snapshot:OfflineBattery?=null,val display:BatteryDisplay?=null,val range:Double?=null,
     val speed:Double?=null,val speedEstimated:Boolean=false,val prefs:RidePreferences=RidePreferences(),
     val trip:SessionRecord?=null,val liveCharge:SessionRecord?=null,val history:SessionHistory=SessionHistory(),
-    val rows:List<SessionRecord> = emptyList(),val bills:Map<String,ChargeBill> = emptyMap(),val links:Map<String,ChargeLink> = emptyMap(),val unread:Int=0,val notices:List<NoticeEntry> = emptyList()
+    val rows:List<SessionRecord> = emptyList(),val bills:Map<String,ChargeBill> = emptyMap(),val links:Map<String,ChargeLink> = emptyMap(),val unread:Int=0,val notices:List<NoticeEntry> = emptyList(), val multiVehicle:Boolean=false
 )
 @Composable internal fun HomeOverview(data:HomeData,onDevices:()->Unit,onBattery:()->Unit,onEnergy:()->Unit,onCharge:()->Unit,onRide:()->Unit,
-    onAlarms:()->Unit,onInstrument:()->Unit,onOverlay:()->Unit,onNotices:()->Unit=onAlarms){
+    onAlarms:()->Unit,onInstrument:()->Unit,onOverlay:()->Unit,onNotices:()->Unit=onAlarms,onDeviceFocus:(String)->Unit={onDevices()}){
     val c=LocalContext.current
     val custom by AlarmHistory.state.collectAsState()
     val archive by BmsArchiveStore.state.collectAsState()
@@ -128,7 +130,7 @@ internal data class HomeData(
     val pack=data.pack
     if(pack!=null)selected?.let{EventInspectorDialog(pack,it){selected=null}}
     HomeOverviewContent(data,historical,raw!=null&&custom.loaded,
-        error||custom.error!=null||archive.error!=null,onDevices,onBattery,onEnergy,onCharge,onRide,onAlarms,onInstrument,onOverlay,{selected=it},onNotices)
+        error||custom.error!=null||archive.error!=null,onDevices,onBattery,onEnergy,onCharge,onRide,onAlarms,onInstrument,onOverlay,{selected=it},onNotices,onDeviceFocus)
 }
 @Composable private fun HomeBell(onClick:()->Unit,unread:Int){
     val color=MaterialTheme.colorScheme.onSurface
@@ -176,14 +178,14 @@ internal data class HomeData(
     }
 }
 @Composable internal fun HomeOverviewContent(data:HomeData,historical:List<HomeNotice>,historyReady:Boolean,historyError:Boolean,
-    onDevices:()->Unit,onBattery:()->Unit,onEnergy:()->Unit,onCharge:()->Unit,onRide:()->Unit,onAlarms:()->Unit,onInstrument:()->Unit,onOverlay:()->Unit,onEvent:(EventFocus)->Unit,onNotices:()->Unit=onAlarms){
+    onDevices:()->Unit,onBattery:()->Unit,onEnergy:()->Unit,onCharge:()->Unit,onRide:()->Unit,onAlarms:()->Unit,onInstrument:()->Unit,onOverlay:()->Unit,onEvent:(EventFocus)->Unit,onNotices:()->Unit=onAlarms,onDeviceFocus:(String)->Unit={onDevices()}){
     val b=data.battery
     val live=b!=null
     val snapshot=data.snapshot?.takeIf{!live}
     val shown=b?:snapshot?.battery
     val display=data.display
     val p=data.prefs
-    val liveBadge=DevicePresentation.bms(data.d.status,data.d.active,live)
+    val liveBadge=DevicePresentation.bms(data.d,live)
     val current=remember(b,data.d.reminders){HomePresentation.active(b,data.d.reminders)}
     val extraNotices=remember(data.notices,data.pack){data.notices.filter{it.pack==data.pack&&it.open&&it.kind in setOf(NoticeKind.RANGE_LOW,NoticeKind.DEVICE_LINK)}.take(2)}
     val soc=if(display!=null)display.soc else shown?.soc?.toDouble()
@@ -192,24 +194,34 @@ internal data class HomeData(
     val currentRide=data.trip?.takeIf{live&&it.pack==data.pack}
     val charging=data.liveCharge?.takeIf{live&&it.pack==data.pack}
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)){
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-            Text("首页",fontSize=20.sp,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
-            HomeBell(onNotices,data.unread)
-        }
-        Row(Modifier.fillMaxWidth().clickable{onDevices()}.testTag("home-device-status").heightIn(min=38.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)){
-            Column(Modifier.weight(1f)){
-                Text(data.vehicleTitle,fontSize=14.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis)
-                HomeSmall("原车 "+DevicePresentation.vehicle(data.vehicle.status,data.vehicle.connected,data.vehicle.discovering,data.vehicle.pending).label+" · 车机 "+DevicePresentation.aa(data.d.aaConnected).label)
+        // Center the vehicle title on the screen when space permits, otherwise
+        // clamp it between the left title and the fixed-size device/bell actions.
+        BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min=48.dp)){
+            val leftWidth=48.dp*LocalDensity.current.fontScale.coerceAtLeast(1f)
+            val rightWidth=168.dp
+            val nameWidth=minOf(160.dp,(maxWidth-leftWidth-rightWidth).coerceAtLeast(0.dp))
+            val x=((maxWidth-nameWidth)/2).coerceIn(leftWidth,(maxWidth-rightWidth-nameWidth).coerceAtLeast(leftWidth))
+            Text("首页",fontSize=20.sp,fontWeight=FontWeight.Bold,modifier=Modifier.align(Alignment.CenterStart))
+            Row(Modifier.align(Alignment.CenterStart).offset(x=x).width(nameWidth).heightIn(min=40.dp)
+                    .testTag("home-device-status").clickable(onClick=onDevices),
+                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center){
+                Text(data.vehicleTitle,fontSize=13.sp,fontWeight=FontWeight.Medium,maxLines=1,
+                    overflow=TextOverflow.Ellipsis,textAlign=TextAlign.Center,modifier=Modifier.weight(1f))
+                if(data.multiVehicle)Text("⌄",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Text("BMS",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-            DeviceStatus(liveBadge)
-            Text("›",fontSize=18.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(Modifier.align(Alignment.CenterEnd),verticalAlignment=Alignment.CenterVertically){
+                DeviceStatusIcons(data.d,data.vehicle,live,onDeviceFocus,"home-connection")
+                HomeBell(onNotices,data.unread)
+            }
         }
         HomeCard("电池提醒","home-alerts"){
             DeviceLink(if(live)"当前异常 · ${current.size} 项" else "离线 · 当前异常未知",tag="home-live-alerts",onClick=onAlarms)
             if(live&&current.isEmpty())HomeSmall("当前未检测到已配置提醒或 BMS 告警",MetricTone.GREEN)
             current.take(2).forEach{HomeNoticeRow(it,onAlarms)}
             if(current.size>2)TextButton(onClick=onAlarms){Text("查看其余 ${current.size-2} 项")}
+            // Keep genuine BMS link failures visible after removing the duplicate status block.
+            if(liveBadge.tone==DeviceTone.WARNING&&extraNotices.none{it.kind==NoticeKind.DEVICE_LINK&&it.title.contains("BMS",ignoreCase=true)})
+                HomeNoticeRow(HomeNotice("BMS 连接异常",data.d.status,MetricTone.ORANGE)){onDeviceFocus("bms")}
             extraNotices.forEach{n->HomeNoticeRow(HomeNotice(n.title,n.detail,MetricTone.ORANGE),onNotices)}
             if(historyError)HomeSmall("历史事件读取或保存异常，请检查日志",MetricTone.ORANGE)
             if(historical.isNotEmpty()){

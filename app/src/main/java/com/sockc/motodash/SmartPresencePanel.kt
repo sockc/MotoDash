@@ -6,6 +6,7 @@ import android.companion.AssociationRequest
 import android.companion.BluetoothLeDeviceFilter
 import android.companion.CompanionDeviceManager
 import android.content.IntentSender
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -31,6 +32,8 @@ import kotlin.math.roundToInt
     var revision by remember{mutableStateOf(0)}
     val current=remember(revision,statusSignal,vehicle.selectedAddress){SmartPresence.settings(c)}
     val target=SmartPresence.target(c)
+    val savedVehicleName=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
+        .getString(VehicleProbeService.SAVED_NAME,null)?.takeIf{it.isNotBlank()}
     val linked=remember(revision,statusSignal,target){SmartPresence.associated(c)}
     var threshold by remember(current.threshold){mutableStateOf(current.threshold.toFloat())}
     var seconds by remember(current.seconds){mutableStateOf(current.seconds.toFloat())}
@@ -85,9 +88,10 @@ import kotlin.math.roundToInt
             DeviceSwitch("重启自动恢复",current.reboot,{save(reboot=it)})
             DeviceSwitch("Android Auto 协同",current.aa,{save(aa=it)})
             if(current.enabled){
+                savedVehicleName?.let{Text("当前原车 · "+it,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)}
                 Text(SmartPresence.latestStatus(c),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                    if(!linked)OutlinedButton(onClick={associate()},enabled=target!=null,modifier=Modifier.weight(1f)){Text("后台车辆关联",fontSize=11.sp)}
+                    if(!linked)OutlinedButton(onClick={associate()},enabled=target!=null,modifier=Modifier.weight(1f)){Text("关联当前原车",fontSize=11.sp)}
                     else TextButton(onClick={SmartPresence.observe(c);revision++},modifier=Modifier.weight(1f)){Text("伴侣观察",fontSize=11.sp)}
                     OutlinedButton(onClick={SmartPresence.manualRearm(c);revision++},enabled=target!=null,modifier=Modifier.weight(1f)){Text("重新布防",fontSize=11.sp)}
                 }

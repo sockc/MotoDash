@@ -10,6 +10,8 @@ import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -23,6 +25,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -30,7 +34,7 @@ import androidx.compose.ui.unit.sp
 
 // Presentation only. Connection and permission policy stay in their original services.
 internal enum class DeviceTone { ONLINE, CONNECTING, IDLE, WARNING, FAULT }
-internal data class DeviceBadge(val label:String,val tone:DeviceTone)
+internal data class DeviceBadge(val label:String,val tone:DeviceTone,val iconTone:DeviceTone=tone)
 internal object DevicePresentation {
     private fun abnormal(s:String)=listOf("失败","超时","缺少","权限","无法","不受支持","无 BLE","无有效","拒绝","请开启","未建立","未发现支持","蓝牙断开").any{s.contains(it)}
     fun bms(status:String,active:Boolean,live:Boolean):DeviceBadge=when{
@@ -51,6 +55,16 @@ internal object DevicePresentation {
         status.contains("未发现")->DeviceBadge("未发现设备",DeviceTone.IDLE)
         else->DeviceBadge("未连接",DeviceTone.IDLE)
     }
+    fun bms(d:Dashboard,live:Boolean):DeviceBadge {
+        val badge=bms(d.status,d.active,live)
+        // A transport failure in a still-active, targeted monitor is retried by MonitorService.
+        // Keep the warning label while using yellow for the header/card connection glyph.
+        return if(badge.tone==DeviceTone.WARNING&&d.active&&d.chosen!=null&&d.diagnostics.stage=="FAILED")
+            badge.copy(iconTone=DeviceTone.CONNECTING) else badge
+    }
+    fun vehicle(v:VehicleState):DeviceBadge =
+        if(v.connected&&!v.discovering&&v.subscriptions.isNotEmpty())DeviceBadge("已连接",DeviceTone.ONLINE)
+        else vehicle(v.status,v.connected,v.discovering,v.pending)
     fun aa(connected:Boolean)=DeviceBadge(if(connected)"已连接" else "未连接",if(connected)DeviceTone.ONLINE else DeviceTone.IDLE)
     fun bmsScanResults(status:String)=status.contains("扫描中")||status.contains("请选择保护板")
     fun vehicleScanResults(status:String)=status.contains("扫描小牛蓝牙")||status.contains("请选择自己的小牛车辆")
@@ -69,8 +83,9 @@ internal object DevicePresentation {
     }
 }
 
-@Composable private fun DeviceGlyph(kind:String){
-    val c=MaterialTheme.colorScheme.primary
+@Composable internal fun DeviceGlyph(kind:String,tone:DeviceTone=DeviceTone.ONLINE){
+    // Connection glyphs have precisely three colors; warnings remain visible as text/alerts.
+    val c=metricToneColor(when(tone){DeviceTone.ONLINE->MetricTone.GREEN;DeviceTone.CONNECTING->MetricTone.YELLOW;else->MetricTone.MUTED})
     Canvas(Modifier.size(21.dp)){
         val u=size.width/24f
         fun p(x:Float,y:Float)=Offset(x*u,y*u)
@@ -84,11 +99,50 @@ internal object DevicePresentation {
     }
 }
 
+/** Small shared three-device header indicators. AA has no public connecting signal;
+ * it remains gray until the actual projection connection is reported. */
+@Composable internal fun DeviceStatusIcons(d:Dashboard,v:VehicleState,live:Boolean,onDevice:(String)->Unit,tagPrefix:String){
+    val items=listOf(
+        Triple("vehicle","原车车辆",DevicePresentation.vehicle(v)),
+        Triple("bms","蚂蚁 BMS",DevicePresentation.bms(d,live)),
+        Triple("aa","Android Auto",DevicePresentation.aa(d.aaConnected))
+    )
+    Row(verticalAlignment=Alignment.CenterVertically){
+        items.forEach{(kind,title,badge)->
+            Box(Modifier.size(40.dp).testTag("$tagPrefix-$kind")
+                .clickable{onDevice(kind)}
+                .semantics{contentDescription="$title · "+when(badge.iconTone){
+                    DeviceTone.ONLINE->"已连接"
+                    DeviceTone.CONNECTING->"连接中"
+                    else->"未连接"
+                }+(if(badge.tone==DeviceTone.WARNING)" · ${badge.label}" else "")},contentAlignment=Alignment.Center){
+                DeviceGlyph(kind,badge.iconTone)
+            }
+        }
+    }
+}
+
+/** A header shortcut requests that the existing device card be scrolled into view.
+ * It does not open a new screen or start a BLE connection. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable internal fun DeviceTarget(kind:String,focus:String?,onFocused:()->Unit,content:@Composable ()->Unit){
+    val requester=remember{BringIntoViewRequester()}
+    LaunchedEffect(focus){
+        if(focus==kind){
+            // Wait for the scroll parent/tab and any expanded section to lay out.
+            withFrameNanos{}
+            withFrameNanos{}
+            requester.bringIntoView()
+            onFocused()
+        }
+    }
+    Box(Modifier.fillMaxWidth().bringIntoViewRequester(requester)){content()}
+}
 @Composable internal fun DeviceCard(kind:String,title:String,badge:DeviceBadge,subtitle:String="",content:@Composable ColumnScope.()->Unit){
     Card(Modifier.fillMaxWidth().testTag("device-card-"+kind),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surface),shape=RoundedCornerShape(14.dp)){
         Column(Modifier.fillMaxWidth().padding(horizontal=11.dp,vertical=9.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                DeviceGlyph(kind)
+                DeviceGlyph(kind,badge.iconTone)
                 Text(title,Modifier.weight(1f),fontSize=16.sp,fontWeight=FontWeight.SemiBold)
                 DeviceStatus(badge)
             }
@@ -106,8 +160,9 @@ internal object DevicePresentation {
     }
 }
 
-@Composable internal fun DeviceDisclosure(title:String,summary:String="",tag:String="",content:@Composable ()->Unit){
+@Composable internal fun DeviceDisclosure(title:String,summary:String="",tag:String="",autoOpen:Boolean=false,content:@Composable ()->Unit){
     var open by rememberSaveable{mutableStateOf(false)}
+    LaunchedEffect(autoOpen){if(autoOpen)open=true}
     Column(Modifier.fillMaxWidth()){
         Row(Modifier.fillMaxWidth().then(if(tag.isNotEmpty())Modifier.testTag(tag) else Modifier).clickable{open=!open}.heightIn(min=44.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
             Text(title,Modifier.weight(1f),fontSize=13.sp,fontWeight=FontWeight.Medium)

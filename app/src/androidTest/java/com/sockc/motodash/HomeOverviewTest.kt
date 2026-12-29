@@ -29,6 +29,10 @@ class HomeOverviewTest{
                 }
             }
         }
+        compose.onNodeWithTag("home-connection-vehicle").assertExists()
+        compose.onNodeWithTag("home-connection-bms").assertExists()
+        compose.onNodeWithTag("home-connection-aa").assertExists()
+        compose.onNodeWithText("BMS 连接异常").assertDoesNotExist()
         compose.onNodeWithText("离线 · 当前异常未知").assertExists()
         compose.onNodeWithText("电池历史快照").assertExists()
         compose.onNodeWithText("电芯压差提醒").assertDoesNotExist()
@@ -38,6 +42,8 @@ class HomeOverviewTest{
         compose.runOnIdle{assertEquals(1,bell)}
         compose.onNodeWithTag("home-device-status").performScrollTo().performClick()
         compose.runOnIdle{assertEquals(1,device)}
+        compose.onNodeWithTag("home-connection-aa").performClick()
+        compose.runOnIdle{assertEquals(2,device)}
         compose.onNodeWithTag("home-instrument").performScrollTo().performClick()
         compose.runOnIdle{assertEquals(1,instrument)}
     }

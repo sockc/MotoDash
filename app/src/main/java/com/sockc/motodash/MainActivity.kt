@@ -675,7 +675,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     var selected by rememberSaveable{mutableStateOf(d.antChannel.name)}
     LaunchedEffect(d.chosen,d.antChannel){selected=d.antChannel.name}
     val channel=AntChannel.parse(selected)
-    val badge=DevicePresentation.bms(d.status,d.active,live)
+    val badge=DevicePresentation.bms(d,live)
     val scanning=d.status.contains("扫描中")
     val savedName=d.devices.firstOrNull{it.address==d.chosen}?.name
     DeviceCard("bms","蚂蚁 BMS",badge,
@@ -755,7 +755,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
 @Composable private fun VehiclePanel(v:VehicleState,action:(String,String?)->Unit){
     val context=LocalContext.current
     val prefs=remember(context){context.getSharedPreferences("motodash",Context.MODE_PRIVATE)}
-    val badge=DevicePresentation.vehicle(v.status,v.connected,v.discovering,v.pending)
+    val badge=DevicePresentation.vehicle(v)
     val scanning=v.status.contains("扫描小牛蓝牙")
     val savedAddress=prefs.getString(VehicleProbeService.SAVED_ADDRESS,null)
     DeviceCard("vehicle","原车车辆",badge,v.selectedName?:prefs.getString(VehicleProbeService.SAVED_NAME,null)?:"未选择车辆"){
@@ -813,20 +813,25 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
 }
 
 @Composable internal fun DeviceOverview(d:Dashboard,vehicle:VehicleState,live:Boolean,settings:DashboardSettings,update:(DashboardSettings)->Unit,
-    onScan:()->Unit,onConnect:(String,AntChannel)->Unit,onStop:()->Unit,onVehicle:(String,String?)->Unit,now:Long,openAa:()->Unit,onViewBattery:()->Unit={}){
+    onScan:()->Unit,onConnect:(String,AntChannel)->Unit,onStop:()->Unit,onVehicle:(String,String?)->Unit,now:Long,openAa:()->Unit,onViewBattery:()->Unit={},focus:String?=null,onFocused:()->Unit={}){
     val context=LocalContext.current
     val assets=rememberAssetCatalog()
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)){
         if(assets!=null){
             AssetManagementLive(assets,!d.active&&!vehicle.active,onViewBattery,
                 d.devices.map{AssetDiscoveredDevice(HardwareKind.BMS,it.name,it.address)}+vehicle.devices.map{AssetDiscoveredDevice(HardwareKind.VEHICLE_BLE,it.name,it.address)})
-            DeviceDisclosure("当前连接操作","BMS / 原车"){VehiclePanel(vehicle,onVehicle);ConnectionPanel(d,live,onScan,onConnect,onStop)}
+            DeviceDisclosure("当前连接操作","BMS / 原车",autoOpen=focus=="vehicle"||focus=="bms"){
+                DeviceTarget("vehicle",focus,onFocused){VehiclePanel(vehicle,onVehicle)}
+                DeviceTarget("bms",focus,onFocused){ConnectionPanel(d,live,onScan,onConnect,onStop)}
+            }
         }else{
-            VehiclePanel(vehicle,onVehicle)
-            ConnectionPanel(d,live,onScan,onConnect,onStop)
+            DeviceTarget("vehicle",focus,onFocused){VehiclePanel(vehicle,onVehicle)}
+            DeviceTarget("bms",focus,onFocused){ConnectionPanel(d,live,onScan,onConnect,onStop)}
         }
-        DeviceCard("aa","Android Auto",DevicePresentation.aa(d.aaConnected),AaMode.summary(context)){
-            DeviceLink("车机显示设置",tag="device-aa-settings",onClick=openAa)
+        DeviceTarget("aa",focus,onFocused){
+            DeviceCard("aa","Android Auto",DevicePresentation.aa(d.aaConnected),AaMode.summary(context)){
+                DeviceLink("车机显示设置",tag="device-aa-settings",onClick=openAa)
+            }
         }
         Card(Modifier.fillMaxWidth().testTag("device-auto-wake"),colors=CardDefaults.cardColors(containerColor=panel),shape=RoundedCornerShape(14.dp)){
             Column(Modifier.fillMaxWidth().padding(horizontal=11.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(2.dp)){
@@ -898,7 +903,11 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     val labels=listOf("首页","电池","统计","设备","设置")
     var instrument by rememberSaveable{mutableStateOf(false)}
     BackHandler(tab==0&&instrument){instrument=false}
-    val vehicleName=assetCatalog?.let{a->listOfNotNull(a.selection.vehicle?.let{a.name(AssetRef(AssetKind.VEHICLE,it))},a.selection.monitoredBattery?.let{a.name(AssetRef(AssetKind.BATTERY,it))}).joinToString(" · ").ifBlank{"未选择资产"}}?:vehicle.selectedName?:context.getSharedPreferences("motodash",Context.MODE_PRIVATE).getString(VehicleProbeService.SAVED_NAME,null)?:"我的车辆"
+    val vehicleName=assetCatalog?.let{a->a.selection.vehicle?.let{a.name(AssetRef(AssetKind.VEHICLE,it))}?:"未选择车辆"}
+        ?:vehicle.selectedName?:context.getSharedPreferences("motodash",Context.MODE_PRIVATE).getString(VehicleProbeService.SAVED_NAME,null)?:"我的车辆"
+    val multiVehicle=(assetCatalog?.vehicles?.count{it.archivedAt==null}?:0)>1
+    var deviceFocus by remember{mutableStateOf<String?>(null)}
+    fun openDevice(kind:String){deviceFocus=kind;tab=3}
     var historyTab by rememberSaveable{mutableStateOf(false)}
     var batteryTab by rememberSaveable{mutableIntStateOf(0)}
     var logTab by rememberSaveable(pack){mutableIntStateOf(0)}
@@ -1037,7 +1046,8 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                 }
                 else if(tab!=0&&(tab!=4||settingsPage.isEmpty()))Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
                     Text(if(tab==4)"设置" else labels[tab],fontSize=20.sp,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
-                    if(tab!=4&&tab!=3)StatusLabel(if(b!=null)"BMS 在线 · "+batteryMode(b) else d.status,b!=null)
+                    if(tab==3)DeviceStatusIcons(d,vehicle,b!=null,::openDevice,"device-connection")
+                    else if(tab!=4)StatusLabel(if(b!=null)"BMS 在线 · "+batteryMode(b) else d.status,b!=null)
                 }
                 when(tab){
                     0->if(instrument){
@@ -1052,10 +1062,10 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                         ChargingPanel(b,speed,session=liveCharge,onOpen={batteryTab=1;tab=1},selected=selectedBattery)
                     }else{
                         val all=remember(combined,trip){(listOfNotNull(trip)+combined).distinctBy{it.id}}
-                        HomeOverview(HomeData(d,vehicle,vehicleName,pack,b,cachedBattery,selectedBattery,m.range,speed,speedEstimated,prefs,trip,liveCharge,sessions,all,bills,links,noticeState.unread,noticeState.rows),
+                        HomeOverview(HomeData(d,vehicle,vehicleName,pack,b,cachedBattery,selectedBattery,m.range,speed,speedEstimated,prefs,trip,liveCharge,sessions,all,bills,links,noticeState.unread,noticeState.rows,multiVehicle),
                             onDevices={tab=3},onBattery={batteryTab=0;tab=1},onEnergy={batteryTab=2;tab=1},
                             onCharge={batteryTab=1;tab=1},onRide={historyTab=true;tab=2},
-                            onAlarms={batteryTab=4;logTab=1;tab=1},onInstrument={instrument=true},onOverlay=onOverlay,onNotices={noticeOpen=true})
+                            onAlarms={batteryTab=4;logTab=1;tab=1},onInstrument={instrument=true},onOverlay=onOverlay,onNotices={noticeOpen=true},onDeviceFocus=::openDevice)
                     }
                     2->{
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
@@ -1070,7 +1080,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                     }
                     3->DeviceOverview(d,vehicle,b!=null,settings,update,onScan,onConnect,onStop,onVehicle,displayNow,openAa={
                         settingsFromDevice=true;settingsPage="Android Auto";tab=4
-                    },onViewBattery={batteryTab=0;tab=1})
+                    },onViewBattery={batteryTab=0;tab=1},focus=deviceFocus,onFocused={deviceFocus=null})
                     4->SettingsPanel(settings,update,prefs,updatePrefs,pack,!d.active&&!vehicle.active,onDemo,openRelease,settingsPage,{if(it.isEmpty())closeSettings() else settingsPage=it},phoneTheme,updateTheme,d.active,onReset,b?:cachedBattery?.battery,selectedBattery,b!=null)
                 }
             }
