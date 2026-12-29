@@ -68,6 +68,19 @@ class VehicleProbeService:Service(){
     private var pendingQuietRefresh=false
     private var quietTimedOut=false
     private val silentProbe=VehicleRxPolicy.SilentProbe()
+    private val freshSession=VehicleRxPolicy.FreshSession()
+    private class CallbackEntries {
+        val modern=java.util.concurrent.atomic.AtomicLong()
+        val legacy=java.util.concurrent.atomic.AtomicLong()
+    }
+    private var callbackEntries=CallbackEntries()
+    private var sessionNumber=0L
+    private fun publishCallbackEntries(){
+        val e=callbackEntries
+        val s=state.value
+        val m=e.modern.get();val l=e.legacy.get()
+        if(s.callbackModern!=m||s.callbackLegacy!=l)state.update{it.copy(callbackModern=m,callbackLegacy=l)}
+    }
     private data class EarlyFrame(val characteristic:BluetoothGattCharacteristic,val value:ByteArray,val at:Long)
     private val earlyFrames=ArrayDeque<EarlyFrame>()
     private var speedSubscribedAt=-1L
@@ -78,6 +91,7 @@ class VehicleProbeService:Service(){
     private var lastSpeedAt=-1L
     private val reviewLink=object:Runnable{override fun run(){
         val at=now()
+        publishCallbackEntries()
         smartInit.updateLinkPhase(at)
         val motion=VehicleMotion.assess(at)
         val kg=getSystemService(KeyguardManager::class.java)
@@ -88,6 +102,7 @@ class VehicleProbeService:Service(){
         smartInit.reviewTimed(at,motion)
         recoverAa(at,motion)
         recoverSilent(at,motion)
+        recoverFreshSession(at,motion)
         val d=MonitorService.data.value
         val aa=d.active&&(d.aaConnected||AutoWake.carVisible.value)
         val waiting=smartInitPending()
@@ -187,6 +202,7 @@ class VehicleProbeService:Service(){
         }else if((NiuAutoSettings.address(this)!=null&&NiuAutoSettings.address(this)!=device.address)||(NiuAutoSession.grant?.address!=null&&NiuAutoSession.grant?.address!=device.address)){
             smartInit.cancel("切换车辆 · 旧授权已撤销",forget=true)
         }
+        freshSession.manualReset()
         paused=false
         prefs.edit().putString(SAVED_ADDRESS,device.address).putString(SAVED_NAME,device.name).apply()
         NiuAutoSettings.resume(this,device.address,runCatching{adapter.getRemoteDevice(device.address).bondState==BluetoothDevice.BOND_BONDED}.getOrDefault(false))
@@ -233,14 +249,20 @@ class VehicleProbeService:Service(){
     }
     private fun connect(d:VehicleDevice):Boolean{
         stopScan();closeLink()
+        freshSession.linkChanged()
         if(AssetCaptureRuntime.ENABLED){
             assetVehicle=runCatching{AssetCaptureRuntime.open(this,CaptureSource.VEHICLE_BLE,d.address,System.currentTimeMillis())}.getOrNull()
             if(assetVehicle==null){setStatus("车辆资产归属未确认");return false}
         }
         state.update{it.copy(status="小牛连接中…",selectedAddress=d.address,selectedName=d.name,connected=false,discovering=true,characteristics=emptyList(),frames=emptyList(),received=0,startedAt=now(),candidate=CandidateSpeedStats(),events=emptyList(),channels=emptyMap(),ingress=0,rxReasons=emptyMap())}
         NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(linkPhase="CONNECTING")
-        event("connectGatt LE")
-        val link=try{adapter.getRemoteDevice(d.address).connectGatt(this,false,callback,BluetoothDevice.TRANSPORT_LE)}
+        // Same four-argument direct LE and standard subscription as RC8.4.
+        // A fresh callback instance and counters belong to this GATT only.
+        val entries=CallbackEntries();callbackEntries=entries
+        sessionNumber++
+        state.update{it.copy(transportSession=sessionNumber,callbackModern=0,callbackLegacy=0)}
+        event("connectGatt LE · RC8.4 direct transport · session=$sessionNumber")
+        val link=try{adapter.getRemoteDevice(d.address).connectGatt(this,false,newCallback(entries),BluetoothDevice.TRANSPORT_LE)}
         catch(e:Exception){fail("小牛连接失败");return false}
         if(link==null){fail("小牛连接失败");return false}
         gatt=link
@@ -365,6 +387,27 @@ class VehicleProbeService:Service(){
         val issued=select(key(speed),true,refresh=true,expectedLink=g,quiet=true)
         event("RX silent one-shot probe "+if(issued)"issued; retain existing link" else "not issued; no retry")
     }
+    /** Independent manual/auto passive-only comparison, even without AA.
+     * Do not reset a Root-owned transaction or a stationary/unknown link.
+     * One budget survives reconnect; manual CONNECT explicitly resets it. */
+    private fun recoverFreshSession(t:Long,motion:VehicleMotionPolicy.Decision){
+        val g=gatt?:return
+        val target=prefs.getString(SAVED_ADDRESS,null)
+        val d=MonitorService.data.value
+        val aa=d.active&&(d.aaConnected||AutoWake.carVisible.value)
+        val selected=subscriptions.values.singleOrNull()?.let{NiuSpeedCandidate.matches(it.service.uuid.toString(),it.uuid.toString())}==true
+        val observed=callbackEntries.modern.get()>0||callbackEntries.legacy.get()>0
+        val eligible=!aa&&!paused&&autoSubscribe&&selected&&discovered&&state.value.connected&&pending==null&&
+            deferredUnsubscribe.isEmpty()&&!NiuAutoSession.ui.value.authorized&&!NiuAutoSession.rootBusy.get()&&!NiuAutoSession.hold(t)&&
+            AssetSwitchCoordinator.connectionAllowed(this)&&AssetCaptureRuntime.canUseVehicle()&&
+            target!=null&&target==state.value.selectedAddress&&target==g.device.address&&
+            runCatching{g.device.bondState==BluetoothDevice.BOND_BONDED}.getOrDefault(false)
+        if(!freshSession.due(t,speedSubscribedAt,eligible,motion.moving(),observed)||target==null)return
+        freshSession.attempted()
+        val oldSession=sessionNumber
+        val issued=connect(VehicleDevice(target,state.value.selectedName?:"小牛",0,emptyList()))
+        event("RX fresh session comparison from=$oldSession · zero callbacks / confirmed motion · "+if(issued)"issued once" else "not issued; no retry")
+    }
     /** Transport-only recovery while moving. Stationary silence never causes
      * reconnect; root owner and pending descriptor operations are not interrupted. */
     private fun recoverAa(t:Long,motion:VehicleMotionPolicy.Decision){
@@ -410,7 +453,7 @@ class VehicleProbeService:Service(){
             NiuAutoSession.ui.value=u.copy(aaRecoveryCount=u.aaRecoveryCount+(if(issued)1 else 0),
                 aaRecoveryAction=if(action==VehicleAaRecoveryPolicy.Action.NONE)u.aaRecoveryAction else action.name+(if(issued)"_ISSUED" else "_REJECTED"),aaNextReviewMs=delay)
     }
-    private val callback=object:BluetoothGattCallback(){
+    private fun newCallback(entries:CallbackEntries)=object:BluetoothGattCallback(){
         override fun onConnectionStateChange(g:BluetoothGatt,status:Int,newState:Int){handler.post{
             if(gatt!==g)return@post
             event("connection status=$status state=$newState")
@@ -493,15 +536,16 @@ class VehicleProbeService:Service(){
             }
             drainUnsubscribe()
         }}
-        override fun onCharacteristicChanged(g:BluetoothGatt,c:BluetoothGattCharacteristic,value:ByteArray){receive(g,c,value.copyOf(),true,now())}
+        override fun onCharacteristicChanged(g:BluetoothGatt,c:BluetoothGattCharacteristic,value:ByteArray){entries.modern.incrementAndGet();receive(g,c,value.copyOf(),true,now())}
         @Deprecated("legacy Android callback")
-        override fun onCharacteristicChanged(g:BluetoothGatt,c:BluetoothGattCharacteristic){receive(g,c,if(Build.VERSION.SDK_INT<33)c.value?.copyOf() else null,false,now())}
+        override fun onCharacteristicChanged(g:BluetoothGatt,c:BluetoothGattCharacteristic){entries.legacy.incrementAndGet();receive(g,c,if(Build.VERSION.SDK_INT<33)c.value?.copyOf() else null,false,now())}
     }
     private fun countReason(reason:String){
         state.update{it.copy(rxReasons=it.rxReasons+(reason to ((it.rxReasons[reason]?:0L)+1)))}
     }
     private fun receive(g:BluetoothGatt,c:BluetoothGattCharacteristic,value:ByteArray?,modern:Boolean,t:Long){handler.post{
         val current=gatt===g
+        publishCallbackEntries()
         val id=key(c)
         val speedSelected=NiuSpeedCandidate.matches(c.service.uuid.toString(),c.uuid.toString())
         val pendingKey=pending?.let{key(it)}
