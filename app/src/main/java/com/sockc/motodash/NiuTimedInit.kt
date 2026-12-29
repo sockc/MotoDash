@@ -452,7 +452,8 @@ internal class NiuTimedInit(
                     if(!authorized(g)||now()-started>seconds*1000L+40000){message="授权或执行窗口已结束 · 不停止";return@run}
                     actualMs=now()-timerStart
                     val stopped=root.stopTimedCohortGuarded(identity,entry.uid,locked()&&dark()&&userPresentEpoch==launchPresentationEpoch,if(away)null else owned)
-                    stopDetail="exit="+stopped.code
+                    val removedDetail=stopped.output.lineSequence().firstOrNull{it.matches(Regex("cohort_removed=[0-8]"))}?.let{" "+it}.orEmpty()
+                    stopDetail="exit="+stopped.code+removedDetail
                     if(!stopped.ok()){manual=true;message="停止保护触发 · 不重复执行 · "+stopped.diagnostic(false);return@run}
                     stoppedAt=now()
                     // Force-stop is sent once. A slow Thanox/process teardown may need
@@ -461,7 +462,7 @@ internal class NiuTimedInit(
                     for(i in 0..verificationDelays.size){
                         val state=root.verifyTimed(entry.uid)
                         verified=state.verified;rootState=state.classification
-                        stopDetail="COMMAND_OK "+(if(verified)"EXIT_VERIFIED" else if(state.processesGone)"PROCESS_EXITED_FLAG_UNVERIFIED" else "EXIT_UNVERIFIED")+" check="+(i+1)+" "+state.diagnostic
+                        stopDetail="COMMAND_OK "+(if(verified)"EXIT_VERIFIED" else if(state.processesGone)"PROCESS_EXITED_FLAG_UNVERIFIED" else "EXIT_UNVERIFIED")+" check="+(i+1)+removedDetail+" "+state.diagnostic
                         if(verified||!authorized(g)||now()-started>seconds*1000L+40000L)break
                         if(i<verificationDelays.size)Thread.sleep(verificationDelays[i])
                     }
