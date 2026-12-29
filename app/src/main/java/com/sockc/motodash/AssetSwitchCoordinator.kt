@@ -74,7 +74,11 @@ internal object AssetSwitchCoordinator{
             if(busy.get()||AssetPreflightRunner.state.value.running)return@withContext Result.failure(IllegalStateException("资产校验中"))
             return@withContext runCatching{withContext(Dispatchers.IO){
                 require(!prefs(c).getBoolean(PENDING,false))
-                SessionStore.backupAccess(c){db->AssetCatalogTransaction.apply(db,expected,command,System.currentTimeMillis(),false)}
+                SessionStore.backupAccess(c){db->
+                    val next=AssetCatalogTransaction.apply(db,expected,command,System.currentTimeMillis(),false)
+                    AssetProjectionCache.install(db)
+                    next
+                }
             }}
         }
         if(!busy.compareAndSet(false,true))return@withContext Result.failure(IllegalStateException("已有资产操作"))

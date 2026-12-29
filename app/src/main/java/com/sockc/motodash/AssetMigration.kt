@@ -173,7 +173,7 @@ internal object AssetMigration{
      * same device bond verification before consuming the preserved local grant.
      */
     fun runIfEnabled(c:Context):AssetMigrationReceipt{
-        check(RUNTIME_ENABLED){"Asset migration closed in RC2"}
+        check(RUNTIME_ENABLED&&AssetActivationPolicy.READY){"Asset migration closed pending real cutover acceptance"}
         check(!MonitorService.data.value.active&&!VehicleProbeService.state.value.active&&!ConfigBackup.state.value.busy&&!LocalBackup.state.value.busy)
         return SessionStore.backupAccess(c){session->
             BmsArchiveStore.backupAccess(c){archive->

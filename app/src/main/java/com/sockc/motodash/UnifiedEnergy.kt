@@ -16,7 +16,7 @@ internal object UnifiedEnergy {
             bands.filterValues{it.referenceConsumption!=null&&it.consumption==null}.keys)
     }
     fun historical(rows:List<SessionRecord>,active:SessionRecord?,pack:String?):Double?=
-        if(AssetCaptureRuntime.ENABLED)AssetProjectionCache.current()?.historical(rows,active)else SessionStats.recentConsumption(SessionStats.combined(rows,active),pack)
+        if(AssetCaptureRuntime.ENABLED)AssetProjectionCache.current()?.takeIf{it.rangeKeyFor(pack)!=null}?.historical(rows,active)else SessionStats.recentConsumption(SessionStats.combined(rows,active),pack)
     fun overall(profile:RangeProfile?,rows:List<SessionRecord>,active:SessionRecord?,pack:String?)=
         DynamicRange.overall(profile,historical(rows,active,pack))
     fun pack(d:Dashboard)=AssetProjectionCache.currentPack(d)

@@ -71,6 +71,17 @@ internal object AssetBackupMetadata{
     fun export(db:SQLiteDatabase,archive:Boolean,emit:(Row)->Unit){
         specs.filter{it.archive==archive}.forEach{t->
             if(!AssetHistoryIndex.exists(db,t.name))return@forEach
+            if(t.name==AssetVehicleProfiles.TABLE){
+                // Avoid a CursorWindow row containing a multi-megabyte wallpaper.
+                db.rawQuery("SELECT vehicle_id,updated_ms FROM "+t.name+" ORDER BY vehicle_id",null).use{q->
+                    while(q.moveToNext()){
+                        val id=q.getString(0)
+                        val payload=checkNotNull(AssetVehicleProfiles.read(db,AssetId.parse(id)))
+                        emit(Row(t.name,JSONArray().put(id).put(payload).put(q.getLong(1))))
+                    }
+                }
+                return@forEach
+            }
             db.rawQuery("SELECT "+t.cols.joinToString(",")+" FROM "+t.name+" ORDER BY "+t.pk.joinToString(","),null).use{q->
                 while(q.moveToNext()){
                     val a=JSONArray()
@@ -163,6 +174,33 @@ internal object AssetBackupMetadata{
             prepareSession(session);prepareArchive(archive)
             transaction(session){applySession(session,each)}
             transaction(archive){applyArchive(archive,each)}
+            // A self-consistent hash is not evidence that a physical source
+            // matches its historical asset/binding. Validate all restored scope
+            // relations independently of the selected vehicle.
+            val repo=AssetRepository(session)
+            val devices=repo.devices().associateBy{it.id}
+            val bindings=repo.bindings().associateBy{it.id}
+            val installations=repo.installations().associateBy{it.id}
+            session.rawQuery("SELECT storage_key,created_ms FROM asset_capture_scopes",null).use{q->
+                while(q.moveToNext()){
+                    val key=q.getString(0);val at=q.getLong(1)
+                    val scope=checkNotNull(AssetCaptureRegistry.read(session,key))
+                    require(scope.storageKey==key)
+                    val install=scope.installation?.let{requireNotNull(installations[it])}
+                    if(install!=null){
+                        require(install.vehicle==scope.vehicle&&install.battery==scope.battery&&at>=install.from&&(install.until==null||at<=install.until))
+                    }else require(scope.vehicle==null)
+                    if(scope.source==CaptureSource.GPS){
+                        require(install!=null&&scope.device==null&&scope.binding==null)
+                    }else{
+                        val kind=when(scope.source){CaptureSource.BMS->HardwareKind.BMS;CaptureSource.VEHICLE_BLE->HardwareKind.VEHICLE_BLE;CaptureSource.CHARGER->HardwareKind.CHARGER;else->error("unknown source")}
+                        val owner=if(kind==HardwareKind.VEHICLE_BLE)AssetRef(AssetKind.VEHICLE,requireNotNull(scope.vehicle))else AssetRef(AssetKind.BATTERY,requireNotNull(scope.battery))
+                        val device=scope.device?.let{devices[it]};val binding=scope.binding?.let{bindings[it]}
+                        require(device!=null&&device.kind==kind&&binding!=null&&binding.device==device.id&&binding.owner==owner&&
+                            at>=binding.from&&(binding.until==null||at<=binding.until)){"备份采集来源与历史绑定不一致"}
+                    }
+                }
+            }
             val index=AssetHistoryIndex.read(session)
             val sources=index.scopes
             archive.rawQuery("SELECT pack,at FROM asset_counter_samples",null).use{q->

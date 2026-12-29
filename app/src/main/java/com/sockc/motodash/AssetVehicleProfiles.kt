@@ -54,7 +54,19 @@ internal object AssetVehicleProfiles{
     }
     fun read(db:SQLiteDatabase,vehicle:AssetId):String?{
         if(!AssetHistoryIndex.exists(db,TABLE))return null
-        return db.rawQuery("SELECT payload FROM "+TABLE+" WHERE vehicle_id=?",arrayOf(vehicle.value)).use{q->if(q.moveToFirst())q.getString(0)else null}
+        // CursorWindow has a much smaller per-row limit than the configured
+        // wallpaper payload. Fetch bounded SQLite substrings, not the large row.
+        val length=db.rawQuery("SELECT length(payload) FROM "+TABLE+" WHERE vehicle_id=?",arrayOf(vehicle.value)).use{q->if(q.moveToFirst())q.getInt(0)else null}?:return null
+        require(length in 1..MAX_PAYLOAD)
+        val chunk=128*1024
+        val out=StringBuilder(length)
+        var start=1
+        while(start<=length){
+            val part=db.rawQuery("SELECT substr(payload,?,?) FROM "+TABLE+" WHERE vehicle_id=?",arrayOf(start.toString(),chunk.toString(),vehicle.value)).use{q->check(q.moveToFirst());q.getString(0)}
+            check(part.isNotEmpty())
+            out.append(part);start+=chunk
+        }
+        return out.toString().also{require(it.length<=MAX_PAYLOAD)}
     }
     fun save(db:SQLiteDatabase,vehicle:AssetId,raw:String,at:Long){
         AssetRules.time(at);decode(raw);prepare(db)

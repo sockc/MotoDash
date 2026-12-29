@@ -32,6 +32,13 @@ internal data class AssetDashboardProjection(val catalog:AssetCatalog,val index:
         if(asset.nominalMv==null||asset.ratedMah==null)return null
         return AssetModelKeys.range(v,b)
     }
+    // A range model is vehicle+battery specific. Never use the selected
+    // pair to answer a request with a different or unverified source key.
+    fun rangeKeyFor(pack:String?):String?{
+        val source=scope(pack)?.scope?:return null
+        if(source.source!=CaptureSource.BMS||source.battery!=monitoredBattery||source.vehicle!=selectedVehicle)return null
+        return rangeKey()
+    }
     fun engineKey(pack:String?)=scope(pack)?.scope?.battery?.let(AssetModelKeys::engine)
     fun rideRows(rows:List<SessionRecord>,active:SessionRecord?=null):List<SessionRecord>{
         val v=selectedVehicle?:return emptyList();val b=monitoredBattery?:return emptyList()
@@ -53,7 +60,7 @@ internal object AssetProjectionCache{
         if(AssetCaptureRuntime.ENABLED)cached=cached?.withOwner(owner)
     }
     fun engineKey(pack:String?)=if(AssetCaptureRuntime.ENABLED)current()?.engineKey(pack)else pack
-    fun rangeKey(pack:String?)=if(AssetCaptureRuntime.ENABLED)current()?.rangeKey()else pack
+    fun rangeKey(pack:String?)=if(AssetCaptureRuntime.ENABLED)current()?.rangeKeyFor(pack)else pack
     fun currentPack(d:Dashboard)=if(AssetCaptureRuntime.ENABLED)current()?.currentPack(d)else d.pack?:d.chosen?.let(SessionStore::pack)
     fun carPack(d:Dashboard)=if(AssetCaptureRuntime.ENABLED)current()?.carPack(d)else currentPack(d)
 }
@@ -64,7 +71,7 @@ internal object AssetBatteryPreferences{
     fun read(c:android.content.Context,pack:String?):RidePreferences{
         if(!AssetCaptureRuntime.ENABLED)return RidePreferences.read(c,pack)
         val projection=AssetProjectionCache.current()
-        val id=projection?.scope(pack)?.scope?.battery?:projection?.monitoredBattery
+        val id=if(pack==null)projection?.monitoredBattery else projection?.scope(pack)?.scope?.battery
         return forBattery(c,id,projection?.catalog)
     }
     fun forBattery(c:android.content.Context,id:AssetId?,catalog:AssetCatalog?):RidePreferences{

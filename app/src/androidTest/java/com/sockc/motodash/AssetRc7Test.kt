@@ -31,6 +31,7 @@ class AssetRc7Test{
             assertEquals(b,p.viewedBattery);assertEquals(a,p.monitoredBattery)
             assertEquals(old.storageKey,p.carPack(Dashboard(active=true,pack=old.storageKey)))
             assertEquals(AssetModelKeys.range(v,a),p.rangeKey())
+            assertEquals(p.rangeKey(),p.rangeKeyFor(old.storageKey));assertNull(p.rangeKeyFor("f".repeat(64)));assertNull(p.rangeKeyFor(null))
             assertEquals(30.0,p.historical(listOf(ride),null)!!,0.0001)
             r.select(AssetSelection(v2,b,a))
             val new=CaptureTopology.resolve(r,4000).bms!!.scope
@@ -39,6 +40,7 @@ class AssetRc7Test{
             assertNull(switched.carPack(Dashboard(active=true,pack=old.storageKey)))
             assertEquals(new.storageKey,switched.carPack(Dashboard(active=true,pack=new.storageKey)))
             assertNotEquals(p.rangeKey(),switched.rangeKey());assertNull(switched.historical(listOf(ride),null))
+            assertNull(switched.rangeKeyFor(old.storageKey));assertEquals(switched.rangeKey(),switched.rangeKeyFor(new.storageKey))
             assertNotEquals(p.engineKey(old.storageKey),switched.engineKey(new.storageKey))
         }finally{db.close()}
     }

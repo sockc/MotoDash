@@ -30,6 +30,8 @@ object LocalBackup{
     private val cells=Table("cells","pack at soc current voltages".split(" "),"SIIRS")
     private val telemetry=Table("telemetry","pack at voltage current power soc remaining delta temp mos cells event speed source cum_in cum_out ah_change integrated_ah".split(" "),"SIRRIIRIIISSNSNNQQ")
     private val tables=listOf(sessions,points,logs,cells,telemetry)
+    private fun keyColumns(t:Table)=when(t){sessions->listOf("id");points->listOf("id","second");logs->listOf("pack","fingerprint");cells->listOf("pack","at");else->listOf("pack","at","event")}
+    private fun exactRow(db:SQLiteDatabase,t:Table,v:ContentValues)=AssetRestoreRows.exactExisting(db,t.name,t.cols,t.types,keyColumns(t),v)
     private fun stopped()=!MonitorService.data.value.active&&!VehicleProbeService.state.value.active
     @Synchronized fun start(context:Context,uri:Uri,importing:Boolean){
         if(state.value.busy||ConfigBackup.state.value.busy||AssetPreflightRunner.state.value.running)return
@@ -86,6 +88,8 @@ object LocalBackup{
     private suspend fun restore(context:Context,uri:Uri):String{
         // Copy to private storage, validate complete stream before writing anything.
         val temp=java.io.File.createTempFile("motodash-restore-",".tmp",context.cacheDir)
+        var seenFile:java.io.File?=null
+        var seen:SQLiteDatabase?=null
         try{
             context.contentResolver.openInputStream(uri)!!.use{input->temp.outputStream().use{input.copyTo(it)}}
             val header=temp.bufferedReader(Charsets.UTF_8).use{it.readLine()}?:error("空文件")
@@ -99,10 +103,16 @@ object LocalBackup{
             require(isAsset||AssetRestoreGuard.pending(context)==null){"上次资产恢复未完成"}
             require(isAsset||!AssetCaptureRuntime.ENABLED){"旧备份缺少资产身份；请先在迁移前恢复"}
             val md=digest();var count=0L;var ended=false;var streamSha=""
+            if(isAsset){
+                seenFile=java.io.File.createTempFile("motodash-asset-keys-",".db",context.cacheDir)
+                seen=SQLiteDatabase.openOrCreateDatabase(requireNotNull(seenFile),null)
+                AssetRestoreRows.prepareKeys(requireNotNull(seen))
+            }
             val ids=HashSet<String>();var modelConflicts=0
             fun validateModel(o:JSONObject){
                 val f=o.getString("model");val k=o.getString("key");require(modelKey(f,k))
                 val v=o.getString("value")
+                seen?.let{AssetRestoreRows.rememberKey(it,"model:"+f,listOf(k))}
                 val old=context.getSharedPreferences(f,Context.MODE_PRIVATE).getString(k,null)
                 if(old!=null&&old!=v)modelConflicts++
                 when(f){
@@ -117,7 +127,8 @@ object LocalBackup{
                     else->{val j=JSONObject(v);require(j.optJSONArray("bins")!=null&&j.optJSONArray("recent")!=null)}
                 }
             }
-            temp.bufferedReader(Charsets.UTF_8).useLines{lines->lines.forEachIndexed{i,l->
+            seen?.beginTransaction()
+            try{temp.bufferedReader(Charsets.UTF_8).useLines{lines->lines.forEachIndexed{i,l->
                 require(!ended)
                 val o=JSONObject(l)
                 if(i==0){require(o.getString("format")=="MotoDashStream")}
@@ -125,13 +136,14 @@ object LocalBackup{
                     require(o.getLong("end")==count&&o.getString("sha256")==hex(md.digest()));streamSha=o.getString("sha256");ended=true;return@forEachIndexed
                 }else if(o.has("table")){
                     val t=tables.single{it.name==o.getString("table")};val v=values(t,o.getJSONArray("row"),version)
+                    seen?.let{AssetRestoreRows.rememberKey(it,t.name,keyColumns(t).map{key->v.getAsString(key)})}
                     if(t==sessions)require(ids.add(v.getAsString("id")))
                     if(t==points)require(v.getAsString("id") in ids)
                     count++
                 }else if(o.has("asset_table")){require(isAsset);AssetBackupMetadata.parse(o);count++}
                 else{validateModel(o);count++}
                 md.update((l+"\n").toByteArray(Charsets.UTF_8))
-            }}
+            }};seen?.setTransactionSuccessful()}finally{seen?.endTransaction()}
             require(ended&&stopped())
             fun eachAsset(emit:(AssetBackupMetadata.Row)->Unit){
                 temp.bufferedReader(Charsets.UTF_8).useLines{lines->lines.drop(1).forEach{l->val o=JSONObject(l);if(o.has("asset_table"))emit(AssetBackupMetadata.parse(o))}}
@@ -146,14 +158,7 @@ object LocalBackup{
                     temp.bufferedReader(Charsets.UTF_8).useLines{lines->lines.drop(1).forEach{l->
                         val o=JSONObject(l);val t=allowed.firstOrNull{it.name==o.optString("table")}?:return@forEach
                         val v=values(t,o.getJSONArray("row"),version)
-                        val keyCols=when(t){sessions->listOf("id");points->listOf("id","second");logs->listOf("pack","fingerprint");cells->listOf("pack","at");else->listOf("pack","at","event")}
-                        db.rawQuery("SELECT "+t.cols.joinToString(",")+" FROM "+t.name+" WHERE "+keyCols.joinToString(" AND "){"$it=?"},keyCols.map{v.getAsString(it)}.toTypedArray()).use{q->
-                            if(q.moveToFirst())t.cols.forEachIndexed{i,key->
-                                val same=if(v.get(key)==null)q.isNull(i)else if(q.isNull(i))false else when(t.types[i]){
-                                    'S','X'->v.getAsString(key)==q.getString(i);'I'->v.getAsLong(key)==q.getLong(i);else->v.getAsDouble(key)==q.getDouble(i)
-                                };require(same){"原始记录主键冲突"}
-                            }
-                        }
+                        exactRow(db,t,v)
                         val pack=v.getAsString("pack")
                         val sw=pack?.let{index.scopes[it]}
                         if(sw!=null)when(t){
@@ -180,7 +185,15 @@ object LocalBackup{
                         val o=JSONObject(l);val t=allowed.firstOrNull{it.name==o.optString("table")}?:return@forEach
                         val v=values(t,o.getJSONArray("row"),version)
                         if(t==points&&v.getAsString("id") !in inserted&&!isAsset){skipped++;return@forEach}
-                        if(d.insertWithOnConflict(t.name,null,v,SQLiteDatabase.CONFLICT_IGNORE)!=-1L){
+                        if(isAsset){
+                            // Validate again inside the destination transaction, including
+                            // rows that may have changed while confirmation was pending.
+                            if(exactRow(d,t,v))skipped++ else{
+                                d.insertOrThrow(t.name,null,v)
+                                check(exactRow(d,t,v)){"原始记录写入回读失败"}
+                                added++
+                            }
+                        }else if(d.insertWithOnConflict(t.name,null,v,SQLiteDatabase.CONFLICT_IGNORE)!=-1L){
                             added++;if(t==sessions)inserted.add(v.getAsString("id"))
                         }else skipped++
                     }}
@@ -194,6 +207,7 @@ object LocalBackup{
                 val o=JSONObject(l);if(!o.has("model"))return@forEach
                 val f=o.getString("model");val k=o.getString("key");val v=o.getString("value")
                 val p=context.getSharedPreferences(f,Context.MODE_PRIVATE);val old=p.getString(k,null)
+                if(isAsset)require(old==null||old==v){"资产模型在恢复期间发生冲突"}
                 if(old==null){check(p.edit().putString(k,v).commit());added++}
                 else if(old==v)skipped++
                 else if(f=="motodash_alarm_history"){
@@ -221,7 +235,7 @@ object LocalBackup{
             AdvancedStore.invalidate();RangeLearningStore.invalidate();BatteryEngineStore.invalidate();AlarmHistory.invalidate();NoticeCenter.invalidate();NoticeCenter.load(context);ChargeBills.load(context);ChargeGrouping.load(context)
             if(isAsset)AssetRestoreGuard.complete(context,streamSha)
             return "恢复完成 · 新增 $added · 跳过 $skipped（已有模型不覆盖）"
-        }finally{temp.delete()}
+        }finally{seen?.close();seenFile?.let{SQLiteDatabase.deleteDatabase(it)};temp.delete()}
     }
     private fun read(context:Context,uri:Uri):JSONObject{
         val bytes=context.contentResolver.openInputStream(uri)!!.use{input->

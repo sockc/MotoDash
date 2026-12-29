@@ -19,17 +19,18 @@ internal object AssetPreflightRunner{
     private val worker=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private val sessionTables=listOf("sessions","points")
     private val archiveTables=listOf("logs","cells","telemetry")
-    private fun stopped()=!MonitorService.data.value.active&&!VehicleProbeService.state.value.active&&!MonitorService.manualRide.value&&
+    private fun stopped()=!MonitorService.data.value.active&&!VehicleProbeService.state.value.active&&!MonitorService.manualRide.value&&!MonitorService.data.value.recording&&
         !NiuAutoSession.rootBusy.get()&&!NiuAutoSession.hold(android.os.SystemClock.elapsedRealtime())&&
         !LocalBackup.state.value.busy&&!ConfigBackup.state.value.busy
     @Synchronized fun start(c:Context){
         if(state.value.running)return
-        if(!stopped()){state.value=AssetPreflightState(error="请先停车，结束充电并停止原车及 BMS 监控");return}
+        if(!stopped()||AssetRestoreGuard.pending(c)!=null){state.value=AssetPreflightState(error="请先停车，结束充电、停止原车及 BMS 监控并完成待恢复备份");return}
         state.value=AssetPreflightState(true,"准备隔离副本")
         val app=c.applicationContext
         worker.launch{
             val directory=File(app.cacheDir,"asset-preflight-"+UUID.randomUUID().toString())
             val result=runCatching{
+                check(cleanAbandoned(app.cacheDir)){"上次临时副本无法清理"}
                 require(directory.mkdirs())
                 verify(app,directory){phase->state.value=AssetPreflightState(true,phase)}
             }
@@ -38,6 +39,15 @@ internal object AssetPreflightRunner{
                 AssetPreflightState(error="验收未通过："+(error.message?.take(160)?:"未知错误")+"；原始数据未修改")
             })
         }
+    }
+    /** An interrupted rehearsal leaves private temporary copies, not live data.
+     * Only its exact UUID-prefixed cache directories may be removed. */
+    internal fun cleanAbandoned(cache:File):Boolean{
+        val entries=cache.listFiles()?:return false
+        return entries.filter{f->
+            f.isDirectory&&f.name.startsWith("asset-preflight-")&&
+                runCatching{UUID.fromString(f.name.removePrefix("asset-preflight-")).toString()==f.name.removePrefix("asset-preflight-")}.getOrDefault(false)
+        }.all{it.deleteRecursively()}
     }
     private fun open(file:File)=SQLiteDatabase.openOrCreateDatabase(file,null)
     private fun schema(source:SQLiteDatabase,target:SQLiteDatabase,tables:List<String>){
@@ -97,6 +107,45 @@ internal object AssetPreflightRunner{
         }
         replay(session,sessionTables);replay(archive,archiveTables)
     }
+    /** Reconstruct portable settings and wallpaper bytes from the SAME typed
+     * backup, rather than re-reading live preferences for the restored digest.
+     * Protected local identities are not restored: resolve only on this phone
+     * and let the final digest verify their original hash. */
+    internal data class ReplayedSettings(val values:Map<String,Map<String,Any?>>,val images:Map<String,ByteArray>)
+    internal fun replaySettings(c:Context,file:File):ReplayedSettings{
+        val values=linkedMapOf<String,MutableMap<String,Any?>>()
+        val images=linkedMapOf<String,ByteArray>()
+        file.bufferedReader(Charsets.UTF_8).useLines{lines->lines.drop(1).forEach{line->
+            val o=JSONObject(line);val source=o.optString("source")
+            if(source.startsWith("pref:")){
+                val name=source.removePrefix("pref:");require(name in LegacySqliteSource.files)
+                val key=org.json.JSONArray(o.getString("key")).getString(1)
+                val typed=o.getJSONArray("payload")
+                val v:Any?=when(typed.getString(0)){
+                    "local-only-sha256"->{
+                        val local=c.getSharedPreferences(name,Context.MODE_PRIVATE).all
+                        require(local.containsKey(key));local[key]
+                    }
+                    "null"->null
+                    "b"->typed.getBoolean(1)
+                    "i"->typed.getString(1).toInt()
+                    "l"->typed.getString(1).toLong()
+                    "f"->java.lang.Float.valueOf(typed.getString(1))
+                    "s"->typed.getString(1)
+                    "set"->typed.getJSONArray(1).let{a->(0 until a.length()).map{a.getString(it)}.toSet()}
+                    else->error("unsupported preference type")
+                }
+                val map=values.getOrPut(name){linkedMapOf()}
+                require(!map.containsKey(key));map[key]=v
+            }else if(source=="wallpaper"){
+                val key=org.json.JSONArray(o.getString("key")).getString(1)
+                require(key in setOf("aa_wall_day.jpg","aa_wall_night.jpg")&&!images.containsKey(key))
+                val typed=o.getJSONArray("payload");require(typed.getString(0)=="blob")
+                images[key]=android.util.Base64.decode(typed.getString(1),android.util.Base64.NO_WRAP)
+            }
+        }}
+        return ReplayedSettings(values,images)
+    }
     fun verify(c:Context,directory:File,progress:(String)->Unit={}):String{
         // The two stores are drained independently. Do not nest worker waits:
         // a legacy archive notice may need a session-store read.
@@ -105,10 +154,12 @@ internal object AssetPreflightRunner{
         val rawBytes=SessionStore.backupAccess(c){bytes(it)}+BmsArchiveStore.backupAccess(c){bytes(it)}
         val required=maxOf(64L*1024*1024,rawBytes*10+8L*1024*1024)
         require(android.os.StatFs(directory.absolutePath).availableBytes>=required){"储存空间不足以安全建立隔离副本"}
-        val shadow=open(File(directory,"session-shadow.db"));val archive=open(File(directory,"archive-shadow.db"))
-        val restored=open(File(directory,"session-restore.db"));val restoredArchive=open(File(directory,"archive-restore.db"))
-        val after=open(File(directory,"session-after.db"));val afterArchive=open(File(directory,"archive-after.db"))
+        val opened=mutableListOf<SQLiteDatabase>()
+        fun db(name:String)=open(File(directory,name)).also{opened.add(it)}
         try{
+            val shadow=db("session-shadow.db");val archive=db("archive-shadow.db")
+            val restored=db("session-restore.db");val restoredArchive=db("archive-restore.db")
+            val after=db("session-after.db");val afterArchive=db("archive-after.db")
             progress("复制原始数据库")
             SessionStore.backupAccess(c){db->require(!AssetBackupMetadata.hasCatalog(db)){"本机已有资产档案，请勿重复迁移"};clone(db,shadow,sessionTables)}
             BmsArchiveStore.backupAccess(c){db->clone(db,archive,archiveTables)}
@@ -126,12 +177,15 @@ internal object AssetPreflightRunner{
             progress("从备份重建原始数据及资产关系")
             schema(shadow,restored,sessionTables);schema(archive,restoredArchive,archiveTables)
             replayLegacy(backup,restored,restoredArchive)
+            val recovered=replaySettings(c,backup)
+            val restoredSource=LegacySqliteSource(restored,restoredArchive,recovered.values,source.defaults,recovered.images)
             val meta=File(directory,"asset-metadata.jsonl")
             meta.bufferedWriter(Charsets.UTF_8).use{w->
                 AssetBackupMetadata.export(shadow,false){r->w.write(r.json().toString());w.newLine()}
                 AssetBackupMetadata.export(archive,true){r->w.write(r.json().toString());w.newLine()}
             }
             fun each(emit:(AssetBackupMetadata.Row)->Unit){meta.bufferedReader(Charsets.UTF_8).useLines{lines->lines.forEach{emit(AssetBackupMetadata.parse(JSONObject(it)))}}}
+            AssetBackupMetadata.validate(::each)
             AssetBackupMetadata.prepareSession(restored);AssetBackupMetadata.prepareArchive(restoredArchive)
             repeat(2){
                 AssetBackupMetadata.transaction(restored){AssetBackupMetadata.applySession(restored,::each)}
@@ -139,7 +193,7 @@ internal object AssetPreflightRunner{
             }
             check(AssetBackupMetadata.compatible(restored,false,::each)&&AssetBackupMetadata.compatible(restoredArchive,true,::each))
             check(AssetCatalog.read(AssetRepository(shadow))==AssetCatalog.read(AssetRepository(restored)))
-            check(LegacyDigest.manifest(LegacySqliteSource.forContext(c,restored,restoredArchive))==before)
+            check(LegacyDigest.manifest(restoredSource)==before)
             // Test mutation constraint on the restored copy only. Never guess the
             // actual physical installation of migrated legacy vehicles/batteries.
             val catalog=AssetCatalog.read(AssetRepository(restored))
@@ -150,7 +204,7 @@ internal object AssetPreflightRunner{
             val switched=AssetCatalogTransaction.apply(restored,added.revision,AssetCommand.SelectVehicle(synthetic.id),now+2,true){cat,t->AssetSwitchJournal.write(restored,cat,t)}
             check(switched.selection.vehicle==synthetic.id&&switched.selection.monitoredBattery==null)
             check(restored.rawQuery("SELECT COUNT(*) FROM asset_record_owners",null).use{q->q.moveToFirst();q.getLong(0)}==preservedOwnerCount)
-            check(LegacyDigest.manifest(LegacySqliteSource.forContext(c,restored,restoredArchive))==before)
+            check(LegacyDigest.manifest(restoredSource)==before)
             progress("核对原始数据未变化")
             SessionStore.backupAccess(c){db->clone(db,after,sessionTables)}
             BmsArchiveStore.backupAccess(c){db->clone(db,afterArchive,archiveTables)}
@@ -166,11 +220,11 @@ internal object AssetPreflightRunner{
                 appendLine("归属 / 源引用："+receipt.owned+" / "+receipt.references)
                 appendLine("默认车辆："+if(receipt.vehicle!=null)"有"else "无")
                 appendLine("默认电池："+if(receipt.battery!=null)"有"else "无")
-                appendLine("原始数据库、设置及本机授权：一致")
-                appendLine("备份回放两次、资产关系及切换保护：通过")
+                appendLine("原始数据库、设置及本机授权：一致（授权仅比对，不迁移）")
+                appendLine("历史数据与可移植设置、壁纸回放：通过\n资产元数据重复回放及切换保护：通过")
                 appendLine("实际车辆 BLE、BMS、充电与 Android Auto：未测试")
                 appendLine("真实迁移与采集开关：关闭")
             }.trim()
-        }finally{afterArchive.close();after.close();restoredArchive.close();restored.close();archive.close();shadow.close()}
+        }finally{opened.asReversed().forEach{runCatching{it.close()}}}
     }
 }
