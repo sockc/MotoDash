@@ -127,9 +127,9 @@ final class RootOps {
         return (lockedFocus?darkPowerScript()+" || exit 63; ":"")+
             "front=$(dumpsys activity activities | awk '"+
             "/^[[:space:]]*Display #[0-9]+/ {d=$2} "+
-            "d==\"#0\" && /(topResumedActivity|mResumedActivity)=ActivityRecord/ {seen++; for(i=1;i<NF;i++) if($i==\"u0\"){p=$(i+1); t=$(i+2); sub(/^t/, \"\", t); sub(/}.*/, \"\", t); if(p ~ /^[A-Za-z0-9_.]+\\/[A-Za-z_$.][A-Za-z0-9_$.]*$/ && t ~ /^[0-9]+$/){v=p \":\" t; if(!found[v]++) {n++; result=v} valid++}}} "+
-            (lockedFocus?"d==\"#0\" && /mFocusedApp=ActivityRecord/ {fs++; for(i=1;i<NF;i++) if($i==\"u0\"){p=$(i+1); t=$(i+2); sub(/^t/, \"\", t); sub(/}.*/, \"\", t); if(p ~ /^[A-Za-z0-9_.]+\\/[A-Za-z_$.][A-Za-z0-9_$.]*$/ && t ~ /^[0-9]+$/){v=p \":\" t; if(!focus[v]++){fn++; fr=v} fv++}}} ":"")+
-            "END {if(seen){if(n!=1 || valid!=seen) exit 1; print result} "+
+            "d==\"#0\" && /(topResumedActivity|mResumedActivity)=ActivityRecord/ {seen++; for(i=1;i<NF;i++) if($i==\"u0\"){p=$(i+1); t=$(i+2); sub(/^t/, \"\", t); sub(/}.*/, \"\", t); if(p ~ /^[A-Za-z0-9_.]+\\/[A-Za-z_$.][A-Za-z0-9_$.]*$/ && t ~ /^[0-9]+$/){v=p \":\" t; "+(lockedFocus?"if(p !~ /^(android|com\\.android\\.systemui|com\\.android\\.keyguard)\\//){if(!found[v]++) {n++; result=v}}":"if(!found[v]++) {n++; result=v}")+" valid++}}} "+
+            (lockedFocus?"d==\"#0\" && /mFocusedApp=ActivityRecord/ {fs++; for(i=1;i<NF;i++) if($i==\"u0\"){p=$(i+1); t=$(i+2); sub(/^t/, \"\", t); sub(/}.*/, \"\", t); if(p ~ /^[A-Za-z0-9_.]+\\/[A-Za-z_$.][A-Za-z0-9_$.]*$/ && t ~ /^[0-9]+$/){v=p \":\" t; if(p !~ /^(android|com\\.android\\.systemui|com\\.android\\.keyguard)\\// && !focus[v]++){fn++; fr=v} fv++}}} ":"")+
+            "END {if(seen){if(valid!=seen) exit 1; if(n==1) print result; "+(lockedFocus?"else if(n==0 && fn==1 && fv==fs) print fr; ":"")+"else exit 1} "+
             (lockedFocus?"else if(fn==1 && fv==fs) print fr; ":"")+
             "else exit 1}') || exit 61; ";
     }
@@ -226,11 +226,12 @@ final class RootOps {
     static String restoreLockedTimedCommand(Task before,Task owned){return restoreCommandInternal(before,owned,null,true);}
     private static String restoreCommandInternal(Task before,Task owned,String identity,boolean lockedFocus){
         if(before==null||!before.valid()||before.niu()||owned==null||!owned.valid()||!owned.niu())return null;
-        return foregroundScript(lockedFocus)+"case \"$front\" in "+PKG+"/*:"+owned.id+") ;; *) exit 64;; esac; "+
+        String guard=identity==null?"[ \"$front\" = '"+owned.token()+"' ] || exit 64; ":"case \"$front\" in "+PKG+"/*:"+owned.id+") ;; *) exit 64;; esac; ";
+        return foregroundScript(lockedFocus)+guard+
             "dumpsys activity activities | awk -v p='"+before.component+"' -v t='t"+before.id+"' '"+
             "/^[[:space:]]*Display #[0-9]+/ {d=$2} d==\"#0\" && /ActivityRecord/ {for(i=1;i<NF;i++) if($i==\"u0\"){x=$(i+1); y=$(i+2);sub(/}.*/, \"\",y);if(x==p&&y==t)found=1}} END{exit !found}' || exit 62; "+
             (identity==null?"":identityCommand()+"[ \"$identity\" = '"+identity+"' ] || exit 57; ")+
-            foregroundScript(lockedFocus)+"case \"$front\" in "+PKG+"/*:"+owned.id+") ;; *) exit 64;; esac; "+
+            foregroundScript(lockedFocus)+guard+
             "am start -W --user 0 --display 0 --activity-reorder-to-front --activity-no-animation -n '"+before.component+"'";
     }
     Result restore(Task before,Task owned,String identity){
@@ -461,6 +462,27 @@ final class RootOps {
         String cmd=stopTimedCohortCommand(cohort,uid,locked);
         return cmd==null?new Result("none",-8,"","ownership unavailable"):run(cmd,5);
     }
+    /** Dark cleanup may finish without a visible task. If a real NIU task
+     * is visible, dark fallback is allowed only for the exact never-restored
+     * cold-owned task; a user return after restoration is not cleanup. */
+    static String stopTimedCohortGuardedCommand(String cohort,int uid,boolean locked,Task owned){
+        String proof=timedCohortCommand(uid);
+        if(proof==null||!validCohort(cohort)||owned!=null&&(!owned.valid()||!owned.niu()))return null;
+        String normal="("+foregroundScript()+"case \"$front\" in "+PKG+"/*) exit 63;; *) exit 0;; esac)";
+        String guard=normal+" || exit 63; ";
+        if(locked){
+            String exact=owned==null?"":"'"+owned.token()+"') exit 0;; ";
+            String focused="("+foregroundScript(true)+"case \"$front\" in "+exact+PKG+"/*) exit 63;; *) exit 0;; esac)";
+            guard=normal+"; first=$?; if [ $first -ne 0 ]; then "+darkPowerScript()+" || exit 63; "+
+                focused+"; second=$?; [ $second -eq 0 ] || { [ $first -eq 61 ] && [ $second -eq 61 ]; } || exit 63; "+
+                darkPowerScript()+" || exit 63; fi; ";
+        }
+        return proof+"[ \"$cohort\" = '"+cohort+"' ] || exit 57; "+guard+"am force-stop --user 0 "+PKG;
+    }
+    Result stopTimedCohortGuarded(String cohort,int uid,boolean locked,Task owned){
+        String cmd=stopTimedCohortGuardedCommand(cohort,uid,locked,owned);
+        return cmd==null?new Result("none",-8,"","ownership unavailable"):run(cmd,5);
+    }
     // Android elapsedRealtime and proc starttime are boot-relative; sysconf provides
     // USER_HZ rather than assuming a kernel tick frequency. Allow two quantization ticks.
     static boolean bornDuring(String identity,long startMs,long endMs,long hz){
@@ -528,8 +550,10 @@ final class RootOps {
     }
     static final class State {
         final boolean verified;final String diagnostic;final boolean retryable;
+        final String classification;final boolean processesGone;
         State(boolean v,String d){this(v,d,false);}
-        State(boolean v,String d,boolean retry){verified=v;diagnostic=d;retryable=retry;}
+        State(boolean v,String d,boolean retry){this(v,d,retry,v?"STOPPED":retry?"TRANSIENT":"UNKNOWN",v);}
+        State(boolean v,String d,boolean retry,String c,boolean gone){verified=v;diagnostic=d;retryable=retry;classification=c;processesGone=gone;}
     }
     static State parseState(Result r){
         Matcher stopped=Pattern.compile("(?m)^stopped=(true|false)$").matcher(r.output);
@@ -537,7 +561,8 @@ final class RootOps {
         if(!r.ok()||!stopped.find()||!processes.find())return new State(false,"核验不可用 "+r.diagnostic(false));
         boolean flag=stopped.group(1).equals("true");String count=processes.group(1);
         if(stopped.find()||processes.find())return new State(false,"核验结果有歧义");
-        return new State(flag&&count.equals("0"),"stopped="+flag+" processes="+count+" "+r.diagnostic(false));
+        return new State(flag&&count.equals("0"),"stopped="+flag+" processes="+count+" "+r.diagnostic(false),false,
+            flag&&count.equals("0")?"STOPPED":count.equals("0")?"PACKAGE_NOT_STOPPED":"RUNNING_OR_RESIDUAL",count.equals("0"));
     }
     private static String verifyCommand(){
         // Output only the stopped flag and exact official package process count, not the package dump.
@@ -571,16 +596,18 @@ final class RootOps {
     }
     static State parseVerifiedStopped(Result r){
         if(r.code==43){
-            String state=r.output.contains("main=0 pushcore=")&&Pattern.compile("(?m)^main=0 pushcore=[1-9][0-9]* child=0$").matcher(r.output).find()?"仅剩 pushcore · 继续只读观察": "官方未停止或存在真实进程";
-            return new State(false,state+" "+clean(r.output),false);
+            boolean pushOnly=Pattern.compile("(?m)^main=0 pushcore=[1-9][0-9]* child=0$").matcher(r.output).find();
+            boolean gone=Pattern.compile("(?m)^processes=0$").matcher(r.output).find();
+            String state=pushOnly?"仅剩 pushcore · 继续只读观察":gone?"进程已退出 · 停止标记未核实":"官方未停止或存在真实进程";
+            return new State(false,state+" "+clean(r.output),false,pushOnly?"PUSHCORE_ONLY":gone?"PACKAGE_NOT_STOPPED":"RUNNING_OR_RESIDUAL",gone);
         }
-        if(r.code==44)return new State(false,"进程暂未稳定",true);
-        if(r.code==45)return new State(false,"进程身份/UID冲突",false);
-        if(!r.ok())return new State(false,"核验不可用 "+r.diagnostic(false),r.code==-3);
+        if(r.code==44)return new State(false,"进程暂未稳定",true,"PROC_TRANSIENT",false);
+        if(r.code==45)return new State(false,"进程身份/UID冲突",false,"IDENTITY_CONFLICT",false);
+        if(!r.ok())return new State(false,"核验不可用 "+r.diagnostic(false),r.code==-3,"ROOT_OR_QUERY_"+r.code,false);
         State state=parseState(r);
         Matcher excluded=Pattern.compile("(?m)^excluded=([0-9]+)$").matcher(r.output);
         Matcher suspended=Pattern.compile("(?m)^suspended=(true|false)$").matcher(r.output);
-        return new State(state.verified,state.diagnostic+(excluded.find()?" excluded="+excluded.group(1):"")+(suspended.find()?" suspended="+suspended.group(1):" suspended=unknown"));
+        return new State(state.verified,state.diagnostic+(excluded.find()?" excluded="+excluded.group(1):"")+(suspended.find()?" suspended="+suspended.group(1):" suspended=unknown"),state.retryable,state.classification,state.processesGone);
     }
     State verifyTimed(int uid){
         String cmd=verifiedStoppedCommand(uid);

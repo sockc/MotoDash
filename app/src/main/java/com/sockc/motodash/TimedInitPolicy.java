@@ -39,6 +39,13 @@ final class TimedInitPolicy {
     static boolean admit(boolean linked,boolean aa,boolean lockedDark,boolean moving){
         return (aa||!linked||lockedDark)&&(!moving||lockedDark);
     }
+    /** Read-only reviews do not spend Root calls when live data or known
+     * stationary silence already explains the link. */
+    boolean needsObservation(long now,boolean moving){
+        if(lastSpeed>=0&&now-lastSpeed<LOSS_MS)return false;
+        if(!moving&&lastOther>=0&&now-lastOther<LOSS_MS)return false;
+        return !verified||moving;
+    }
     boolean shouldLaunch(long now,boolean moving,boolean allowRecovery){
         if(!aa||abandoned||connectedAt<0||now-connectedAt<LOSS_MS)return false;
         if(lastSpeed>=0&&now-lastSpeed<LOSS_MS)return false;

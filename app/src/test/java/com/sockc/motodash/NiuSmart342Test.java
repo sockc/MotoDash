@@ -41,6 +41,7 @@ public class NiuSmart342Test {
                 "echo ' mFocusedApp=ActivityRecord{a u0 com.niu.cloud/.main.MainActivityNew t21408}'\n"+
                 "if [ \"$AMBIG\" = 1 ]; then echo ' mFocusedApp=ActivityRecord{b u0 com.other/.Main t8}'; fi\n"+
                 "if [ \"$RESUMED\" = 1 ]; then echo ' topResumedActivity=ActivityRecord{c u0 com.other/.Main t8}'; fi\n"+
+                "if [ \"$SYSUI\" = 1 ]; then echo ' topResumedActivity=ActivityRecord{z u0 com.android.systemui/.Keyguard t9}'; fi\n"+
                 "echo ' Hist #0: ActivityRecord{d u0 com.termux/.app.TermuxActivity t21409}'\n"+
                 "echo 'Display #103 (activities from top to bottom):'\n"+
                 "echo ' mFocusedApp=ActivityRecord{e u0 com.google.android.projection.gearhead/.Virtual t100}'");
@@ -50,6 +51,8 @@ public class NiuSmart342Test {
             String cmd=RootOps.restoreLockedTimedCommand(before,owned);
             assertEquals(0,shell(d,cmd,Map.of("WAKE","Asleep")));
             assertEquals(63,shell(d,cmd,Map.of("WAKE","Awake")));
+            assertEquals(0,shell(d,cmd,Map.of("WAKE","Asleep","SYSUI","1")));
+            assertEquals(63,shell(d,cmd,Map.of("WAKE","Awake","SYSUI","1")));
             assertEquals(61,shell(d,cmd,Map.of("WAKE","Asleep","AMBIG","1")));
             assertEquals(64,shell(d,cmd,Map.of("WAKE","Asleep","RESUMED","1")));
             assertEquals(61,shell(d,RootOps.restoreTimedCommand(before,owned),Map.of("WAKE","Asleep")));

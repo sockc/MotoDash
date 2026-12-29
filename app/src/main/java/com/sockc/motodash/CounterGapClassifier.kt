@@ -15,7 +15,8 @@ internal data class CounterGapCharge(
     val pack:String,val sessionId:String,val start:Long,val beforeAt:Long,val afterAt:Long,
     val beforeChargeSeconds:Long?,val afterChargeSeconds:Long?
 ){
-    fun contains(pack:String,a:Long,b:Long)=this.pack==pack&&a>=start&&a<=beforeAt&&b==afterAt&&beforeAt<b
+    fun contains(pack:String,a:Long,b:Long)=this.pack==pack&&a>=start&&a<b&&beforeAt<afterAt&&
+        a<=beforeAt+2500L&&abs((b-afterAt).toDouble())<=1000.0
     companion object{
         fun from(before:SessionRecord?,after:SessionRecord?):CounterGapCharge?{
             if(before==null||after==null||before.id!=after.id||before.pack!=after.pack||
@@ -28,10 +29,17 @@ internal data class CounterGapCharge(
     }
 }
 internal data class CounterGapClock(val priorWall:Long,val observedMillis:Long)
+/** Last actual acquisition before the gap; not merely the last periodically archived row.
+ * In-process monotonic time does not survive a process/clock reset. */
+internal data class CounterGapBaseline(val pack:String,val point:BatteryLogPoint,val elapsed:Long){
+    fun archivePoint()=point.copy(event=CounterGapClassifier.BASELINE_EVENT+" · 单调采样 "+elapsed+" ms")
+}
 internal data class CounterGapContext(
     val reason:BatteryLogRecoveryReason=BatteryLogRecoveryReason.INITIAL,
     val charge:CounterGapCharge?=null,
-    val clock:CounterGapClock?=null
+    val clock:CounterGapClock?=null,
+    val baseline:CounterGapBaseline?=null,
+    val requirePhysicalClock:Boolean=false
 )
 internal enum class CounterGapKind{NORMAL,UNKNOWN,RESET,IMPLAUSIBLE}
 internal data class CounterGapDecision(val kind:CounterGapKind,val point:BatteryLogPoint,val chargeSessionId:String?=null)
@@ -45,6 +53,9 @@ internal object CounterGapClassifier{
     const val UNKNOWN_PREFIX="BMS 离线计数差"
     const val WARNING_PREFIX="BMS 计数变化异常"
     const val RESET_PREFIX="BMS 累计计数器重置"
+    const val BASELINE_EVENT="计数补偿前"
+    const val UNCERTAIN_CLOCK="采集或时钟基准变化"
+    const val CLOCK_BREAK_EVENT="采样基准变化 · 不跨段核算"
     private const val QUANTUM=.001000001
     private const val MAX_SHORT_MS=120000L
     /** Exact timestamp buckets can contain several event labels; merge only identical
@@ -57,6 +68,17 @@ internal object CounterGapClassifier{
         }
         return result
     }
+    // Runtime requires exact raw endpoint+monotonic evidence. Archive-only replay
+    // remains available for diagnostics but cannot establish normal compensation.
+    fun physicalBaseline(pack:String,current:BatteryLogPoint,context:CounterGapContext):BatteryLogPoint?{
+        val a=context.baseline?.takeIf{it.pack==pack&&it.elapsed>=0}?.point?:return null
+        val clock=context.clock?:return null
+        if(context.reason in setOf(BatteryLogRecoveryReason.PACK_CHANGED,BatteryLogRecoveryReason.CLOCK_RESET)||
+            clock.priorWall!=a.at||clock.observedMillis<=0||current.at<=a.at||
+            abs((current.at-a.at).toDouble()-clock.observedMillis.toDouble())>2000)return null
+        return a
+    }
+    fun clockBreak(event:String)=event==CLOCK_BREAK_EVENT||event.startsWith(UNKNOWN_PREFIX)&&event.contains(UNCERTAIN_CLOCK)
     private fun valid(v:Double?)=v!=null&&v.isFinite()&&v>=0.0
     private fun validEndpoint(p:BatteryLogPoint)=p.current.isFinite()&&abs(p.current)<=3276.8&&
         p.voltage.isFinite()&&p.voltage>0&&p.voltage<=150
@@ -69,20 +91,26 @@ internal object CounterGapClassifier{
         val b=current
         if(a.at<=0||b.at<=a.at||listOf(a.cumIn,a.cumOut,b.cumIn,b.cumOut).any{!valid(it)})return null
         val input=b.cumIn!!-a.cumIn!!;val output=b.cumOut!!-a.cumOut!!
-        if(input<0||output<0)return CounterGapDecision(CounterGapKind.RESET,b.copy(event="$RESET_PREFIX/回退"))
-        if(input<=QUANTUM&&output<=QUANTUM)return null
+        if(input in 0.0..QUANTUM&&output in 0.0..QUANTUM)return null
         val elapsed=b.at-a.at
-        val suffix=" · %.1f s · %s".format(Locale.ROOT,elapsed/1000.0,context.reason.label)
-        val deltaText="充入 +%.3f Ah / 放出 %.3f Ah".format(Locale.ROOT,input,output)
+        val compatibleClock=context.clock?.takeIf{it.priorWall==a.at&&it.observedMillis>0&&
+            abs(it.observedMillis.toDouble()-elapsed.toDouble())<=2000}
+        // Monotonic interval is authoritative when paired with both physical endpoints.
+        val interval=compatibleClock?.observedMillis?:elapsed
+        val suffix=" · %.1f s · %s".format(Locale.ROOT,interval/1000.0,context.reason.label)+
+            (compatibleClock?.let{" · 单调间隔 "+it.observedMillis+" ms"+(context.baseline?.let{a0->" · 基准 "+a0.elapsed+" ms"}?:"")}?:" · 仅归档时间")
+        val deltaText="充入 %+.3f Ah / 放出 %.3f Ah".format(Locale.ROOT,input,output)
         fun decision(kind:CounterGapKind,prefix:String,detail:String,id:String?=null)=
             CounterGapDecision(kind,b.copy(event="$prefix · $deltaText（$detail）$suffix"),id)
         // An archived wall-clock interval alone cannot prove an impossible current:
         // wall time may have changed during a disconnect, restart or device switch.
         val clock=context.clock?.takeIf{it.priorWall==a.at&&it.observedMillis>0}
         if(context.reason in setOf(BatteryLogRecoveryReason.PACK_CHANGED,BatteryLogRecoveryReason.CLOCK_RESET)||
-            clock?.let{abs(it.observedMillis.toDouble()-elapsed.toDouble())>2000}==true)
-            return decision(CounterGapKind.UNKNOWN,UNKNOWN_PREFIX,"采集或时钟基准变化，来源待核对")
-        if(CounterReconciliation.between(a.at,b.at,a.cumIn,a.cumOut,b.cumIn,b.cumOut)==null){
+            clock?.let{abs(it.observedMillis.toDouble()-elapsed.toDouble())>2000}==true||
+            (context.requirePhysicalClock&&physicalBaseline(pack,b,context)?.let{PhysicalSample.merge(it,a)}==null))
+            return decision(CounterGapKind.UNKNOWN,UNKNOWN_PREFIX,"$UNCERTAIN_CLOCK，来源待核对")
+        if(input<0||output<0)return CounterGapDecision(CounterGapKind.RESET,b.copy(event="$RESET_PREFIX/回退"))
+        if(CounterReconciliation.between(0L,interval,a.cumIn,a.cumOut,b.cumIn,b.cumOut)==null){
             return if(clock!=null&&input+output>clock.observedMillis/3600000.0*3276.8+.1)
                 decision(CounterGapKind.IMPLAUSIBLE,WARNING_PREFIX,"经单调时钟核验，超出协议计数合理范围")
             else decision(CounterGapKind.UNKNOWN,UNKNOWN_PREFIX,"时间或计数边界待核对")
@@ -91,16 +119,16 @@ internal object CounterGapClassifier{
         // The rough current/time comparison is a consistency cue only. Intermediate
         // sample continuity and external charger identity are not inferred from endpoints.
         val charge=context.charge?.takeIf{it.contains(pack,a.at,b.at)}
-        val seconds=elapsed/1000.0
+        val seconds=interval/1000.0
         val observedChargeSeconds=charge?.takeIf{it.beforeAt==a.at}?.let{c->
             val lo=c.beforeChargeSeconds;val hi=c.afterChargeSeconds
             if(lo!=null&&hi!=null&&lo>=0&&hi>=lo&&(hi-lo).toDouble()<=seconds+5.0)(hi-lo).toDouble()else null
         }
-        val comparisonSeconds=if(elapsed<=MAX_SHORT_MS)seconds else observedChargeSeconds?.takeIf{it>0}
+        val comparisonSeconds=if(interval<=MAX_SHORT_MS)seconds else observedChargeSeconds?.takeIf{it>0}
         val sameCharging=charge!=null&&!moving(a)&&!moving(b)&&inbound(a)&&inbound(b)&&output<=QUANTUM&&
             comparisonSeconds!=null&&matches(input,-(a.current+b.current)*comparisonSeconds/7200.0)
         if(sameCharging)return decision(CounterGapKind.NORMAL,NORMAL_PREFIX,"会话内充入方向一致，外部来源未独立确认",charge!!.sessionId)
-        if(elapsed<=MAX_SHORT_MS){
+        if(interval<=MAX_SHORT_MS){
             val consistentIn=inbound(a)&&inbound(b)&&output<=QUANTUM&&matches(input,-(a.current+b.current)*seconds/7200.0)
             val consistentOut=outbound(a)&&outbound(b)&&input<=QUANTUM&&matches(output,(a.current+b.current)*seconds/7200.0)
             if(consistentIn&&moving(a)&&moving(b))return decision(CounterGapKind.NORMAL,NORMAL_PREFIX,"行驶中回充方向一致，来源推定")

@@ -46,6 +46,8 @@ object BmsArchiveStore{
             runCatching{
                 val d=db(app).writableDatabase
                 var extraNotice:CounterGapDecision?=null
+                var exactGapBaseline:BatteryLogPoint?=null
+                var clockBoundary:BatteryLogPoint?=null
                 d.beginTransaction()
                 try{
                     val first=points.firstOrNull{it.event=="连接/恢复"}
@@ -59,12 +61,28 @@ object BmsArchiveStore{
                         val physicalFilter="NOT (event='自定义低续航提醒' AND ah_change IS NULL AND integrated_ah IS NULL AND speed IS NULL AND source='')"
                         d.rawQuery("SELECT "+telemetryColumns+" FROM telemetry WHERE pack=? AND at=(SELECT MAX(at) FROM telemetry WHERE pack=? AND at<? AND "+physicalFilter+")",
                             arrayOf(pack,pack,p.at.toString())).use{c->while(c.moveToNext())prior+=readPoint(c)}
-                        val priorPoint=CounterGapClassifier.endpoint(prior)
+                        val archived=CounterGapClassifier.endpoint(prior)
+                        val exact=CounterGapClassifier.physicalBaseline(pack,current,gapContext)
+                        val archiveAt=prior.firstOrNull()?.at
+                        val priorPoint=when{
+                            exact==null->archived
+                            archiveAt==null||archiveAt<exact.at->exact
+                            archiveAt==exact.at&&archived!=null->PhysicalSample.merge(exact,archived)
+                            else->null // conflicting timestamp or archive ahead of live baseline
+                        }
+                        if(exact!=null&&priorPoint!=null)exactGapBaseline=gapContext.baseline?.copy(point=priorPoint)?.archivePoint()
+                        // Fail closed at restart, device/clock changes, or inconsistent raw samples.
+                        // Preserve the reconnect reading without treating an archive-to-live wall
+                        // interval as verified counter accounting.
+                        if(gapContext.requirePhysicalClock&&(exact==null||priorPoint==null)&&
+                            (archiveAt!=null||gapContext.reason!=BatteryLogRecoveryReason.INITIAL)){
+                            clockBoundary=current.copy(event=CounterGapClassifier.CLOCK_BREAK_EVENT)
+                        }
                         CounterGapClassifier.classify(pack,priorPoint,current,gapContext)
                     }
                     extraNotice=gap
-                    val evidence=points+listOfNotNull(gap?.point)
-                    evidence.forEach{p->d.insertWithOnConflict("telemetry",null,ContentValues().apply{
+                    val evidence=points+listOfNotNull(gap?.point,clockBoundary)
+                    (listOfNotNull(exactGapBaseline)+evidence).forEach{p->d.insertWithOnConflict("telemetry",null,ContentValues().apply{
                         put("pack",pack);put("at",p.at);put("voltage",p.voltage);put("current",p.current);put("power",p.power);put("soc",p.soc)
                         put("remaining",p.remaining);put("delta",p.delta);put("temp",p.temp);put("mos",p.mos);put("cells",p.cells);put("event",p.event);put("speed",p.speed);put("source",p.source);put("cum_in",p.cumIn);put("cum_out",p.cumOut);put("ah_change",p.ahChange);put("integrated_ah",p.integratedAh)
                     },SQLiteDatabase.CONFLICT_IGNORE)}
@@ -97,7 +115,7 @@ object BmsArchiveStore{
         return out
     }
     fun visitTelemetry(context:Context,pack:String,window:HistoryWindow,events:Boolean=false,eventOnly:Boolean=false,visit:(BatteryLogPoint)->Unit){
-        val filter=if(eventOnly)" AND event != '' AND event != '跳变前' AND event != '跳变后'" else telemetryWhere(events,false)
+        val filter=if(eventOnly)" AND event != '' AND event != '跳变前' AND event != '跳变后' AND event NOT LIKE '计数补偿前%'" else telemetryWhere(events,false)
         db(context).readableDatabase.rawQuery("SELECT "+telemetryColumns+" FROM telemetry WHERE pack=? AND at BETWEEN ? AND ?"+filter+" ORDER BY at ASC,CASE WHEN event='连接/恢复' THEN 0 ELSE 1 END,event ASC",arrayOf(pack,window.from.toString(),window.to.toString())).use{c->while(c.moveToNext())visit(readPoint(c))}
     }
     internal fun visitCanonicalTelemetry(context:Context,pack:String,window:HistoryWindow,visit:(CanonicalLogSample)->Unit){

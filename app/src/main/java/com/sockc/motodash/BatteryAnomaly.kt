@@ -9,6 +9,7 @@ internal data class BatteryJump(val before:BatteryLogPoint?,val after:BatteryLog
     val changeAh:Double? get()=before?.let{after.remaining-it.remaining}?:after.ahChange?.takeIf{it.isFinite()}
     val integratedAh:Double? get()=before?.let{CapacityCorrection.integrated(it,after)}
     val correctionAh:Double? get()=if(likelyCalibration)CapacityCorrection.residual(before,after) else null
+    val evidence:CorrectionEvidence get()=CapacityCorrection.evidence(before,after)
 }
 internal enum class BatteryAnomalyKind{CALIBRATION,JUMP,BMS,COUNTER,OTHER}
 internal data class BatteryAnomaly(val kind:BatteryAnomalyKind,val point:BatteryLogPoint,val jumps:List<BatteryJump> = emptyList(),val selection:HistoryWindow?=null){
@@ -51,7 +52,7 @@ internal class BatteryAnomalyBuilder(private val window:HistoryWindow,private va
         bucket.forEach{row->merged=merged?.let{PhysicalSample.merge(it,row)}}
         val conflict=merged==null
         val physical=merged?:preferred
-        val reconnect=bucket.any{it.event=="连接/恢复"}
+        val reconnect=bucket.any{it.event=="连接/恢复"||CounterGapClassifier.clockBreak(it.event)}
         val old=previous
         if(conflict||reconnect||old==null||!continuity(old,physical))active=null
         val before=old?.takeIf{!conflict&&!reconnect&&physical.at-it.at in 1..2500L}
@@ -61,7 +62,8 @@ internal class BatteryAnomalyBuilder(private val window:HistoryWindow,private va
             if(jump!=null){
                 val classification=CapacityCorrection.classify(before,jump)
                 val calibration=classification==CorrectionClass.CAPACITY
-                val j=BatteryJump(before,jump,calibration,classification,context(jump))
+                val j=BatteryJump(before,jump,calibration,classification,
+                    if(reconnect||conflict)CorrectionContext(CorrectionState.UNKNOWN) else context(jump))
                 val group=active?.let{output[it]}
                 val last=group?.jumps?.lastOrNull()
                 val between=if(last!=null&&before!=null)CapacityCorrection.counterNet(last.after,before) else null

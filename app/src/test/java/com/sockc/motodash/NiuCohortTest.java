@@ -13,6 +13,9 @@ public class NiuCohortTest {
         Path f=d.resolve(name);Files.write(f,("#!/bin/sh\n"+body+"\n").getBytes(StandardCharsets.UTF_8));assertTrue(f.toFile().setExecutable(true));
     }
     private RootOps.Result fixture(String cmd,String hits,String rows,String mode,String front,boolean stopped)throws Exception{
+        return fixture(cmd,hits,rows,mode,front,stopped,"Awake");
+    }
+    private RootOps.Result fixture(String cmd,String hits,String rows,String mode,String front,boolean stopped,String wake)throws Exception{
         Path d=Files.createTempDirectory("niu-cohort");
         try{
             script(d,"pidof","[ -n \"$HITS\" ] || exit 1; printf '%s\\n' \"$HITS\"");
@@ -20,10 +23,10 @@ public class NiuCohortTest {
             script(d,"cat","pid=${1#/proc/}; pid=${pid%%/*}; case \"$1\" in */cmdline) case \"$pid:$MODE\" in 124:missing) exit 1;; 124:child) printf 'com.niu.cloud:pushcore\\000';; 124:wrongname|99:*) printf 'sh\\000';; *) printf 'com.niu.cloud\\000';; esac;; "+
                 "*/status) uid=10628; case \"$pid:$MODE\" in 124:wronguid|124:wrongname|99:*) uid=0;; esac; printf 'Uid: %s %s %s %s\\n' \"$uid\" \"$uid\" \"$uid\" \"$uid\";; "+
                 "*/stat) ticks=456; [ \"$pid\" = 124 ] && ticks=457; [ \"$MODE\" = changed ] && ticks=999; printf '%s (com.niu.cloud) S' \"$pid\"; i=0; while [ $i -lt 18 ]; do printf ' 0'; i=$((i+1)); done; printf ' %s 0\\n' \"$ticks\";; esac");
-            script(d,"dumpsys","echo 'Display #0 (activities from top to bottom):'; printf ' topResumedActivity=ActivityRecord{abc u0 %s t123}\\n' \"$FRONT\"");
+            script(d,"dumpsys","if [ \"$1\" = power ]; then echo \"mWakefulness=$WAKE\"; exit; fi; echo 'Display #0 (activities from top to bottom):'; printf ' topResumedActivity=ActivityRecord{abc u0 %s t123}\\n' \"$FRONT\"");
             script(d,"am","echo \"$*\" > \"$LOG\"");
             ProcessBuilder pb=new ProcessBuilder("sh","-c",cmd).redirectErrorStream(true);
-            Map<String,String> env=pb.environment();env.put("PATH",d+":"+env.get("PATH"));env.put("HITS",hits);env.put("ROWS",rows);env.put("MODE",mode);env.put("FRONT",front);env.put("LOG",d.resolve("am.log").toString());
+            Map<String,String> env=pb.environment();env.put("PATH",d+":"+env.get("PATH"));env.put("HITS",hits);env.put("ROWS",rows);env.put("MODE",mode);env.put("FRONT",front);env.put("WAKE",wake);env.put("LOG",d.resolve("am.log").toString());
             Process p=pb.start();assertTrue(p.waitFor(10,TimeUnit.SECONDS));String output=new String(p.getInputStream().readAllBytes(),StandardCharsets.UTF_8);
             assertEquals(stopped,Files.exists(d.resolve("am.log")));
             return new RootOps.Result("fixture",p.exitValue(),output,"");
@@ -56,5 +59,17 @@ public class NiuCohortTest {
         assertEquals(63,fixture(cmd,"123 124",ROWS,"ok","com.niu.cloud/.MainActivity",false).code);
         assertNull(RootOps.stopTimedCohortCommand("124:457,123:456",10628,false));
         assertNull(RootOps.stopTimedCohortCommand("123:456,123:457",10628,false));
+    }
+    @Test public void guardedDarkStopCannotReacquireUserForeground()throws Exception{
+        String cohort="123:456,124:457", official="com.niu.cloud/.MainActivity";
+        RootOps.Task owned=new RootOps.Task(official,123);
+        String away=RootOps.stopTimedCohortGuardedCommand(cohort,10628,true,null);
+        assertEquals(63,fixture(away,"123 124",ROWS,"ok",official,false,"Asleep").code);
+        assertEquals(0,fixture(away,"123 124",ROWS,"ok",FRONT,true,"Asleep").code);
+        String cold=RootOps.stopTimedCohortGuardedCommand(cohort,10628,true,owned);
+        assertEquals(0,fixture(cold,"123 124",ROWS,"ok",official,true,"Asleep").code);
+        assertEquals(63,fixture(cold,"123 124",ROWS,"ok",official,false,"Awake").code);
+        assertEquals(63,fixture(cold,"123 124",ROWS,"ok","com.niu.cloud/.Different",false,"Asleep").code);
+        assertEquals(57,fixture(cold,"123 124",ROWS,"changed",official,false,"Asleep").code);
     }
 }

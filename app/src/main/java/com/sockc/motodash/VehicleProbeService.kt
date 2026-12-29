@@ -57,7 +57,7 @@ class VehicleProbeService:Service(){
             if(intent.action==BluetoothDevice.ACTION_BOND_STATE_CHANGED){
                 val device=if(Build.VERSION.SDK_INT>=33)intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE,BluetoothDevice::class.java)else intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
                 if(device!=null&&device.address==prefs.getString(SAVED_ADDRESS,null)&&intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE,BluetoothDevice.ERROR)==BluetoothDevice.BOND_NONE&&runCatching{device.bondState==BluetoothDevice.BOND_NONE}.getOrDefault(false))smartInit.cancel("车辆已解除配对 · 关闭长期授权",forget=true)
-            }else smartInit.screenChanged()
+            }else smartInit.screenChanged(intent.action==Intent.ACTION_USER_PRESENT)
         }
     }
     private var discovered=false
@@ -70,6 +70,12 @@ class VehicleProbeService:Service(){
     private var lastSpeedAt=-1L
     private val reviewLink=object:Runnable{override fun run(){
         smartInit.updateLinkPhase()
+        val motion=VehicleMotion.assess(now())
+        val kg=getSystemService(KeyguardManager::class.java)
+        val u=NiuAutoSession.ui.value
+        val current=u.copy(movement=motion.state.name,movementEvidence=motion.reason,screenInteractive=getSystemService(PowerManager::class.java)?.isInteractive,
+            deviceLocked=kg?.isDeviceLocked,keyguardLocked=kg?.isKeyguardLocked)
+        if(current!=u)NiuAutoSession.ui.value=current
         recoverAa()
         handler.postDelayed(this,2000L)
     }}
@@ -175,8 +181,9 @@ class VehicleProbeService:Service(){
         runCatching{old?.disconnect();old?.close()}
         state.update{it.copy(connected=false,discovering=false,subscriptions=emptySet(),pending=false,candidate=it.candidate.clearLive())}
     }
-    private fun fail(status:String){
+    private fun fail(status:String,phase:String="TRANSPORT_FAILURE"){
         event(status);stopScan();closeLink();setStatus(status)
+        NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(linkPhase=phase)
     }
     private fun scan(){
         stopScan();closeLink()
@@ -253,6 +260,8 @@ class VehicleProbeService:Service(){
         val aa=d.active&&(d.aaConnected||AutoWake.carVisible.value)
         if(!aa||paused||!autoSubscribe||!managed.value){
             aaRecovery.idle()
+            val u=NiuAutoSession.ui.value
+            if(u.aaRecoveryCount!=0||u.aaNextReviewMs!=-1L)NiuAutoSession.ui.value=u.copy(aaRecoveryCount=0,aaRecoveryAction="IDLE",aaNextReviewMs=-1)
             return
         }
         val g=gatt?:return // MonitorService owns actual disconnection retry.
@@ -262,22 +271,24 @@ class VehicleProbeService:Service(){
         val target=prefs.getString(SAVED_ADDRESS,null)
         if(target==null||target!=state.value.selectedAddress||target!=g.device.address||
             !runCatching{g.device.bondState==BluetoothDevice.BOND_BONDED}.getOrDefault(false))return
-        val gps=MonitorService.gpsReference.value?.takeIf{it.fresh(t)}
-        val last=MonitorService.verifiedVehicleSpeed.value
-        val motion=gps?.kmh?.let{it>=3}?:last?.let{it.kmh>=3&&t-it.at in 0L..30000L}?:
-            (d.battery?.let{LiveHistory.fresh(t,d.batteryAt)&&it.power>=300}==true)
-        val fresh=lastSpeedAt>=0&&t-lastSpeedAt<TimedInitPolicy.LOSS_MS
+        val motion=VehicleMotion.assess(t)
+        val fresh=lastSpeedAt>=0&&t-lastSpeedAt in 0L..2999L
         val speedChannel=subscriptions.values.firstOrNull{NiuSpeedCandidate.matches(it.service.uuid.toString(),it.uuid.toString())}
         if(speedChannel==null)return // explicit unsubscribe is never undone.
-        val action=aaRecovery.review(t,motion,fresh)
+        val action=aaRecovery.review(t,motion.moving(),fresh)
+        val u=NiuAutoSession.ui.value
+        val delay=aaRecovery.nextAt(t).let{if(it<0)-1L else (it-t).coerceAtLeast(0)}
+        if(action!=VehicleAaRecoveryPolicy.Action.NONE||u.aaNextReviewMs!=delay)
+            NiuAutoSession.ui.value=u.copy(aaRecoveryCount=u.aaRecoveryCount+(if(action!=VehicleAaRecoveryPolicy.Action.NONE)1 else 0),
+                aaRecoveryAction=if(action==VehicleAaRecoveryPolicy.Action.NONE)u.aaRecoveryAction else action.name,aaNextReviewMs=delay)
         when(action){
             VehicleAaRecoveryPolicy.Action.RESUBSCRIBE->{
-                event("Smart BLE · Android Auto 车速过期 · 安全重新订阅")
+                event("Smart BLE · Android Auto 车速过期 · 安全重新订阅 · ${motion.reason}")
                 select(key(speedChannel),true,refresh=true)
             }
             VehicleAaRecoveryPolicy.Action.RECONNECT->{
                 connect(VehicleDevice(target,state.value.selectedName?:"小牛",0,emptyList()))
-                event("Smart BLE · Android Auto 重新订阅后仍无车速 · 退避后重连")
+                event("Smart BLE · Android Auto 重新订阅后仍无车速 · 退避后重连 · ${motion.reason}")
             }
             VehicleAaRecoveryPolicy.Action.NONE->Unit
         }
@@ -286,7 +297,7 @@ class VehicleProbeService:Service(){
         override fun onConnectionStateChange(g:BluetoothGatt,status:Int,newState:Int){handler.post{
             if(gatt!==g)return@post
             event("connection status=$status state=$newState")
-            if(status!=BluetoothGatt.GATT_SUCCESS||newState==BluetoothProfile.STATE_DISCONNECTED){fail("小牛蓝牙断开");return@post}
+            if(status!=BluetoothGatt.GATT_SUCCESS||newState==BluetoothProfile.STATE_DISCONNECTED){fail("小牛蓝牙断开","TRUE_DISCONNECT");return@post}
             if(newState==BluetoothProfile.STATE_CONNECTED){
                 NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(linkPhase="CONNECTED_DISCOVERING")
                 state.update{it.copy(status="发现小牛 GATT 服务…",connected=true,discovering=true)}
@@ -316,9 +327,10 @@ class VehicleProbeService:Service(){
             event("CCCD callback=$status ${key(c)}")
             if(status!=BluetoothGatt.GATT_SUCCESS){fail("小牛通知订阅失败 "+status);return@post}
             val enabled=enabling;pending=null
-            if(NiuSpeedCandidate.matches(c.service.uuid.toString(),c.uuid.toString())){MonitorService.verifiedVehicleSpeed.value=null;lastSpeedAt=-1}
+            val refreshed=enabled&&key(c) in subscriptions
+            if(!refreshed&&NiuSpeedCandidate.matches(c.service.uuid.toString(),c.uuid.toString())){MonitorService.verifiedVehicleSpeed.value=null;lastSpeedAt=-1}
             if(enabled)subscriptions[key(c)]=c else {runCatching{g.setCharacteristicNotification(c,false)};subscriptions.remove(key(c))}
-            state.update{it.copy(pending=false,subscriptions=subscriptions.keys.toSet(),status=if(subscriptions.isNotEmpty())"被动监听中 · 等待车辆数据" else "已停止监听",candidate=if(NiuSpeedCandidate.matches(c.service.uuid.toString(),c.uuid.toString()))it.candidate.clearLive() else it.candidate)}
+            state.update{it.copy(pending=false,subscriptions=subscriptions.keys.toSet(),status=if(subscriptions.isNotEmpty())"被动监听中 · 等待车辆数据" else "已停止监听",candidate=if(!refreshed&&NiuSpeedCandidate.matches(c.service.uuid.toString(),c.uuid.toString()))it.candidate.clearLive() else it.candidate)}
             if(NiuSpeedCandidate.matches(c.service.uuid.toString(),c.uuid.toString())){
                 if(enabled){
                     val enabledKey=key(c)
@@ -329,7 +341,8 @@ class VehicleProbeService:Service(){
                         }
                     },10000)
                 }
-                if(enabled)state.value.selectedAddress?.takeIf{it==prefs.getString(SAVED_ADDRESS,null)}?.let{addr->
+                if(refreshed){smartInit.updateLinkPhase();event("Smart BLE · 同链路重新订阅成功 · 保留初始化与遥测证据")}
+                else if(enabled)state.value.selectedAddress?.takeIf{it==prefs.getString(SAVED_ADDRESS,null)}?.let{addr->
                     smartInit.subscribed(g,addr,runCatching{g.device.bondState==BluetoothDevice.BOND_BONDED}.getOrDefault(false))
                 }else smartInit.detached()
             }

@@ -159,5 +159,28 @@ class RideContinuityTest{
         assertNull(CapacityAnalysis.range(listOf(partial.copy(km=3.0),
             partial.copy(id="2",km=3.0),partial.copy(id="3",km=3.0)),"A",null,100.0,RidePreferences()).typicalKm)
     }
+    @Test fun autoVehicleGpsRecoveryKeepsOneRideAndNeverDoubleCounts(){
+        var created=0
+        val tracker=SessionTracker{(++created).toString()}
+        for(i in 0L..40L){
+            val elapsed=10000L+i*1000
+            val gps=SpeedReading(36.0,elapsed,SpeedSource.GPS)
+            val vehicle=SpeedReading(36.0,if(i in 11L..30L)elapsed-5000 else elapsed,SpeedSource.VEHICLE)
+            val selected=SpeedSelector.choose(SpeedMode.AUTO,elapsed,gps,vehicle)!!
+            assertEquals(if(i in 11L..30L)SpeedSource.GPS else SpeedSource.VEHICLE,selected.source)
+            tracker.step(sample(i,selected.kmh,source=selected.source),true)
+        }
+        val record=tracker.finish()!!.record
+        assertEquals(1,created)
+        assertEquals("1",record.id)
+        // Original integration semantics: the two source-change boundaries
+        // are deliberately unpaired, rather than crediting both sources.
+        assertEquals(0.38,record.km,0.00001)
+        assertEquals(40.0,record.seconds,0.00001)
+        assertEquals(40.0,record.dischargeWh,0.00001)
+        assertEquals(0.4,record.dischargeAh!!,0.00001)
+        val zero=SpeedReading(0.0,60000L,SpeedSource.VEHICLE)
+        assertEquals(zero,SpeedSelector.choose(SpeedMode.AUTO,60000L,SpeedReading(36.0,60000L,SpeedSource.GPS),zero))
+    }
 }
 

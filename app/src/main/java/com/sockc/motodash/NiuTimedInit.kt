@@ -21,25 +21,16 @@ internal class NiuTimedInit(
     private fun dark():Boolean=c.getSystemService(PowerManager::class.java)?.isInteractive==false
     private fun aa():Boolean=MonitorService.data.value.let{it.active&&(it.aaConnected||AutoWake.carVisible.value)}
     private fun demand()=aa()||!NiuAutoSettings.aaLinked(c)||locked()&&dark()
-    private fun admitted(t:Long)=TimedInitPolicy.admit(NiuAutoSettings.aaLinked(c),aa(),locked()&&dark(),moving(t))
+    private fun admitted(t:Long)=TimedInitPolicy.admit(NiuAutoSettings.aaLinked(c),aa(),locked()&&dark(),VehicleMotion.assess(t).possibleMotion())
     private fun authorized(g:NiuAutoSession.Grant)=NiuAutoSession.valid(g)&&g.scope==NiuVehicleScope.resolve(c,g.address)&&
         (!g.persistent||NiuAutoSettings.matches(c,g.address,true))&&
         c.getSharedPreferences("motodash",Context.MODE_PRIVATE).getString(VehicleProbeService.SAVED_ADDRESS,null)==g.address
-    private fun moving(t:Long):Boolean{
-        val d=MonitorService.data.value
-        val gps=MonitorService.gpsReference.value?.takeIf{it.fresh(t)}
-        val raw=MonitorService.verifiedVehicleSpeed.value
-        if(raw?.let{it.fresh(t)&&it.kmh>=2}==true)return true
-        if(gps?.let{it.kmh>=2}==true)return true
-        if(gps!=null||raw?.fresh(t)==true)return false
-        if(d.battery?.let{LiveHistory.fresh(t,d.batteryAt)&&it.power>=150}==true)return true
-        // A recently moving vehicle can lose its speed stream before fallback GPS starts.
-        // Never infer motion from a zero reading; the hint expires rather than repeatedly waking.
-        return MonitorService.verifiedVehicleSpeed.value?.let{it.kmh>=2&&t-it.at in 0L..30000L}==true
-    }
+    private fun moving(t:Long)=VehicleMotion.assess(t).moving()
+    private fun userTask(task:RootOps.Task?)=task?.takeUnless{it.pkg in setOf("android","com.android.systemui","com.android.keyguard")}
     private val policy=TimedInitPolicy()
     @Volatile private var generation=0L
     @Volatile private var attached=false
+    @Volatile private var userPresentEpoch=0L
     @Volatile private var lastData=-1L
     @Volatile private var lastSpeedAt=-1L
     private var nextReviewAt=0L
@@ -55,6 +46,10 @@ internal class NiuTimedInit(
     private var postSpeed=0L
     private var postOther=0L
     private var postUiAt=-1L
+    private var postFirstRx=-1L
+    private var postFirstSpeed=-1L
+    private data class AttemptFrame(val at:Long,val speed:Boolean,val other:Boolean)
+    private val attemptFrames=java.util.ArrayDeque<AttemptFrame>()
     private var wake:PowerManager.WakeLock?=null
     private var admissionWake:PowerManager.WakeLock?=null
     private var admissionWakeUsed=false
@@ -83,39 +78,61 @@ internal class NiuTimedInit(
         h.post(tick)
     }
     fun detach(){
-        generation++;attached=false;h.removeCallbacks(tick);postAt=-1;releaseAdmissionWake()
+        generation++;attached=false;h.removeCallbacks(tick);postAt=-1;attemptFrames.clear();releaseAdmissionWake()
         // Do not release an in-flight worker's bounded wake lock or permit another worker.
     }
-    fun screenChanged(){
+    fun screenChanged(userPresent:Boolean=false){
+        if(userPresent||!locked()&&!dark())userPresentEpoch++
         if(attached){prepareLockAdmission();h.removeCallbacks(tick);h.post(tick)}
     }
     fun frame(at:Long,speed:Boolean,other:Boolean){
         if(!attached||currentGrant()==null)return
         if(speed)lastSpeedAt=max(lastSpeedAt,at)
         if(speed||other){lastData=max(lastData,at);releaseAdmissionWake()}
-        // Frames during official execution are not proof of independent operation.
-        if(running)return
+        // Preserve a bounded tail for the worker-to-handler handover. Only
+        // frames observed on the same link after read-only stop proof count.
+        if(running){
+            if(attemptFrames.size>=256)attemptFrames.removeFirst()
+            attemptFrames.addLast(AttemptFrame(at,speed,other))
+            return
+        }
         policy.frame(at,speed,other)
-        if(postAt>=0&&at>=postAt){
-            if(speed)postSpeed++
-            if(other)postOther++
-            if(other&&postOther==3L)policy.verifiedOther()
-            if(now()-postUiAt>=1000||postSpeed==3L||postOther==3L){
-                postUiAt=now()
-                NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(postSpeed=postSpeed,postOther=postOther,
-                    postState=when{postSpeed>=3->"SPEED_CONFIRMED";postOther>=3->"TELEMETRY_CONFIRMED";now()-postAt>=15000->"WAITING_FOR_RIDE";else->"WAITING_SILENT"})
-            }
+        observePost(at,speed,other)
+    }
+    private fun observePost(at:Long,speed:Boolean,other:Boolean){
+        if(postAt<0||at<postAt)return
+        val first=postFirstRx<0
+        val firstSpeed=speed&&postFirstSpeed<0
+        if(first)postFirstRx=at-postAt
+        if(firstSpeed)postFirstSpeed=at-postAt
+        if(speed)postSpeed++
+        if(other)postOther++
+        if(other&&postOther==3L)policy.verifiedOther()
+        if(first||firstSpeed||now()-postUiAt>=1000||postSpeed==3L||postOther==3L){
+            postUiAt=now()
+            NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(postSpeed=postSpeed,postOther=postOther,
+                postFirstNotificationMs=postFirstRx,postFirstSpeedMs=postFirstSpeed,
+                postState=when{postSpeed>=3->"SPEED_CONFIRMED";postOther>=3->"TELEMETRY_CONFIRMED";now()-postAt>=15000->"WAITING_FOR_RIDE";else->"WAITING_SILENT"})
         }
     }
     private fun review(){
         val g=currentGrant()?:return
         if(!attached)return
-        if(!eligible()){h.postDelayed(tick,1000);return}
+        if(!eligible()){h.postDelayed(tick,2000);return}
         val t=now()
         prepareLockAdmission()
         val wanted=demand()
         val darkNow=locked()&&dark()
-        val movingNow=moving(t)
+        val motion=VehicleMotion.assess(t)
+        val movingNow=motion.moving()
+        val keyguard=c.getSystemService(KeyguardManager::class.java)
+        val screen=c.getSystemService(PowerManager::class.java)?.isInteractive
+        val due=if(manualEnded)nextManualCheck else nextReviewAt
+        val u=NiuAutoSession.ui.value
+        val rootDue=if(!running&&wanted&&due>0&&policy.needsObservation(t,movingNow)) (due-t).coerceAtLeast(0) else -1L
+        val updated=u.copy(movement=motion.state.name,movementEvidence=motion.reason,screenInteractive=screen,
+            keyguardLocked=keyguard?.isKeyguardLocked,deviceLocked=keyguard?.isDeviceLocked,nextReviewMs=rootDue)
+        if(updated!=u)NiuAutoSession.ui.value=updated
         if(manualEnded&&((darkNow&&!wasDark)||(movingNow&&!wasMoving&&aa()))&&manualChecks>=6){
             manualChecks=0;nextManualCheck=t
         }
@@ -126,7 +143,8 @@ internal class NiuTimedInit(
             else policy.resume(t)
         }
         lastAa=activeAa
-        if(manualEnded&&!running&&t>=nextManualCheck&&wanted&&NiuAutoSession.rootBusy.compareAndSet(false,true)){
+        if(manualEnded&&!running&&t>=nextManualCheck&&wanted&&policy.needsObservation(t,movingNow)&&
+            (lastSpeedAt<0||t-lastSpeedAt>=TimedInitPolicy.LOSS_MS)&&NiuAutoSession.rootBusy.compareAndSet(false,true)){
             val gen=generation
             manualChecks=(manualChecks+1).coerceAtMost(20);nextManualCheck=t+TimedInitPolicy.reviewDelay(manualChecks,true)
             Thread({
@@ -134,6 +152,7 @@ internal class NiuTimedInit(
                 h.post{
                     NiuAutoSession.rootBusy.set(false)
                     if(attached&&gen==generation&&currentGrant()===g){
+                        NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(rootState=state?.classification?:"ROOT_UNAVAILABLE")
                         if(state?.verified==true){
                             manualEnded=false;manualChecks=0;preflightChecks=0;nextReviewAt=now();policy.resume(now())
                             log("官方已由用户停止 · 恢复按需监听")
@@ -164,11 +183,15 @@ internal class NiuTimedInit(
                 }
             }
         }
-        if(attached&&currentGrant()!=null)h.postDelayed(tick,1000)
+        if(attached&&currentGrant()!=null){
+            val next=if(manualEnded)nextManualCheck else nextReviewAt
+            val delay=if(!running&&wanted&&next>t&&next-t<=3000L) (next-t).coerceIn(250L,1000L) else 2000L
+            h.postDelayed(tick,delay)
+        }
     }
     fun requestNow(){
         val g=currentGrant()
-        if(g==null||!attached||!eligible()||running||moving(now())){log("等待已授权车辆连接或当前任务完成");return}
+        if(g==null||!attached||!eligible()||running||VehicleMotion.assess(now()).possibleMotion()){log("等待已授权车辆连接或当前任务完成");return}
         if(lastData>=0&&now()-lastData<TimedInitPolicy.LOSS_MS){log("已有有效原车数据 · 无需启动");return}
         if(!NiuAutoSession.rootBusy.compareAndSet(false,true)){log("已有 Root 操作");return}
         if(NiuAutoSettings.timedRemaining(c)>0){NiuAutoSession.rootBusy.set(false);log("启动频率保护 · 稍后重试");return}
@@ -178,9 +201,9 @@ internal class NiuTimedInit(
         running=true
         val gen=generation
         val started=now()
-        postAt=-1
+        postAt=-1;attemptFrames.clear();postFirstRx=-1;postFirstSpeed=-1
         NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(attempts=NiuAutoSession.ui.value.attempts+1,
-            verified=false,postSpeed=0,postOther=0,reason="TIMED",postState="NOT_VERIFIED",restore="NOT_ATTEMPTED",proof="NOT_ATTEMPTED",proofChecks=0,stopDetail="NOT_ATTEMPTED",launchMs=-1,restoreMs=-1,runMs=-1,verifiedMs=-1,targetSeconds=seconds,timerOrigin="NOT_CONFIRMED",proofDetail="—",preflightReason="—",nextReviewMs=-1)
+            verified=false,postSpeed=0,postOther=0,reason="TIMED",postState="NOT_VERIFIED",restore="NOT_ATTEMPTED",proof="NOT_ATTEMPTED",proofChecks=0,stopDetail="NOT_ATTEMPTED",launchMs=-1,restoreMs=-1,runMs=-1,verifiedMs=-1,targetSeconds=seconds,timerOrigin="NOT_CONFIRMED",proofDetail="—",preflightReason="—",nextReviewMs=-1,rootState="CHECKING",postFirstNotificationMs=-1,postFirstSpeedMs=-1,runDeltaMs=-1)
         NiuAutoSession.holdUntil(minOf(NiuAutoSession.deadline(g),started+seconds*1000L+45000))
         try{
             wake=c.getSystemService(PowerManager::class.java)?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"MotoDash:NiuTimed")?.apply{
@@ -213,6 +236,7 @@ internal class NiuTimedInit(
             var proofObserved:String?=null
             var pendingCohort:String?=null
             var stopDetail="NOT_ATTEMPTED"
+            var rootState="UNKNOWN"
             try{
                 run {
                     val entry=OfficialLaunch.resolve(c)
@@ -227,31 +251,32 @@ internal class NiuTimedInit(
                         Thread.sleep(1000)
                         before=root.verifyTimed(entry.uid)
                     }
+                    rootState=before.classification
                     if(!before.verified){manual=!before.retryable;preflightReason=if(before.retryable)"PROC_TRANSIENT" else "OFFICIAL_RUNNING_OR_UNPROVEN";message="官方已在运行或无法核验 · 不接管 · "+before.diagnostic;return@run}
                     val lockedDark=locked()&&dark()
-                    fun taskSnapshot():RootOps.Task?=root.foregroundTimed()?:if(locked()&&dark())root.lockedFocusTimed()else null
+                    fun taskSnapshot():RootOps.Task?=userTask(root.foregroundTimed())?:if(locked()&&dark())userTask(root.lockedFocusTimed())else null
                     val foregroundCheck=root.foregroundTimedCheck()
-                    val directPrevious=foregroundCheck.task
-                    val previous=(directPrevious?:if(lockedDark)root.lockedFocusTimed()else null)
-                        ?.takeUnless{it.pkg in setOf("android","com.android.systemui","com.android.keyguard")}
+                    val directPrevious=userTask(foregroundCheck.task)
+                    val previous=directPrevious?:if(lockedDark)userTask(root.lockedFocusTimed())else null
                     val previousFromLockFocus=previous!=null&&directPrevious==null
                     if(previous?.niu()==true){manual=true;message="官方已在前台 · 不接管";return@run}
                     if(previous==null&&!lockedDark){preflightReason=foregroundCheck.reason;message="前台任务无法核验 · 不启动 · "+foregroundCheck.reason;return@run}
-                    if((previous==null&&!(locked()&&dark()))||!authorized(g)||generation!=gen||!attached||!eligible()||(!manualRequest&&!admitted(now()))||moving(now())&&!(locked()&&dark())||
+                    if((previous==null&&!(locked()&&dark()))||!authorized(g)||generation!=gen||!attached||!eligible()||(!manualRequest&&!admitted(now()))||VehicleMotion.assess(now()).possibleMotion()&&!(locked()&&dark())||
                         (lastSpeedAt>=0&&now()-lastSpeedAt<TimedInitPolicy.LOSS_MS)||(lastData>=0&&now()-lastData<TimedInitPolicy.LOSS_MS&&!moving(now()))){
                         message="启动前条件变化 · 已取消";return@run
                     }
                     val reservation=NiuAutoSettings.reserveTimedToken(c)
                     if(reservation==null){preflightReason="GLOBAL_BUDGET";message="全局启动频率保护 · 未启动";return@run}
                     if(!authorized(g)||generation!=gen||!attached||!eligible()||
-                        (lastSpeedAt>=0&&now()-lastSpeedAt<TimedInitPolicy.LOSS_MS)){
+                        (lastSpeedAt>=0&&now()-lastSpeedAt<TimedInitPolicy.LOSS_MS)||VehicleMotion.assess(now()).possibleMotion()&&!(locked()&&dark())){
                         NiuAutoSettings.refundRejectedTimed(c,reservation)
                         preflightReason="CANCELLED_BEFORE_COMMAND";message="启动前授权或连接变化 · 已取消";return@run
                     }
                     val launchStarted=now()
+                    val launchPresentationEpoch=userPresentEpoch
                     val activeClockStart=SystemClock.uptimeMillis()
                     launchRequestedAt=launchStarted
-                    val result=root.startTimed(entry.component,entry.category,previous,previousFromLockFocus,entry.uid)
+                    val result=root.startTimed(entry.component,entry.category,previous,lockedDark,entry.uid)
                     val launchAt=now()
                     val activeClockEnd=SystemClock.uptimeMillis()
                     launchMs=launchAt-launchStarted
@@ -280,17 +305,33 @@ internal class NiuTimedInit(
                     timerOrigin="NOT_CONFIRMED"
                     // Restore first, even if the official process is not yet visible to ps.
                     // Only the just-launched official physical task can be moved away from.
-                    var owned=taskSnapshot()?.takeIf{it.niu()}
+                    var front=taskSnapshot()
+                    // Keyguard transition can briefly obscure the real physical task.
+                    // Recheck only inside this cold launch; never reacquire after a
+                    // genuine other task has appeared.
+                    val restoreLimit=launchAt+3500L
+                    for(i in 0..1){
+                        if(front!=null||previous==null||!authorized(g)||now()>=restoreLimit)break
+                        Thread.sleep(150)
+                        front=taskSnapshot()
+                    }
+                    val owned=front?.takeIf{it.niu()}
                     var restored:RootOps.Result?=null
                     val restoreStarted=now()
+                    fun restoreExact(task:RootOps.Task):RootOps.Result?{
+                        val old=previous?:return null
+                        if(!authorized(g))return null
+                        return if(locked()&&dark())root.restoreLockedTimed(old,task) else root.restoreTimed(old,task)
+                    }
                     if(previous!=null&&owned!=null&&authorized(g)){
-                        restored=root.restoreTimed(previous,owned)
-                        if(!restored.ok()&&locked()&&dark()&&authorized(g)){
-                            restored=root.restoreLockedTimed(previous,owned)
-                            // A power transition can invalidate only the locked shell guard;
-                            // retry once through the strict resumed-task path, not a stale focus.
-                            if(restored.code in listOf(61,63,64)&&!dark()&&authorized(g)&&now()-launchAt<=3500L&&owned.same(root.foregroundTimed()))
-                                restored=root.restoreTimed(previous,owned)
+                        restored=restoreExact(owned)
+                        // A guard rejection means the restore command was NOT
+                        // entered. Retry at most once after lock/power transition,
+                        // only if the same exact official task is still resumed.
+                        if(restored?.code in listOf(61,63,64)&&now()<restoreLimit&&authorized(g)&&userPresentEpoch==launchPresentationEpoch){
+                            val observed=taskSnapshot()
+                            if(owned.exact(observed))restored=restoreExact(owned)
+                            else front=observed
                         }
                         restoreMs=now()-restoreStarted
                     }
@@ -299,33 +340,38 @@ internal class NiuTimedInit(
                         previous!=null&&previous.exact(after)->if(previousFromLockFocus)"LOCKED_ORIGINAL_TASK" else "ORIGINAL_TASK"
                         after!=null&&!after.niu()->"OTHER_TASK"
                         previous==null->"LOCKED_NO_TASK"
+                        owned==null->"OFFICIAL_TASK_UNCONFIRMED"
                         restored==null->"NOT_ATTEMPTED"
                         else->"UNCONFIRMED_"+restored.code
                     }
-                    // Never force-stop a visible foreground app on an unlocked device.
-                    // While dark, only the same cold-start task can be restored a second time.
-                    var away=after!=null&&!after.niu()
-                    var restoreRetry=false
-                    fun safeForeground(front:RootOps.Task?):Boolean{
-                        if(front!=null&&!front.niu()){away=true;return true}
-                        if(away&&front?.niu()==true)return false
-                        val darkLocked=locked()&&dark()
-                        if(!darkLocked)return false
-                        if(front!=null&&owned!=null&&!owned!!.same(front))return false
-                        if(front!=null&&owned==null)owned=front
-                        if(!restoreRetry&&previous!=null&&front?.niu()==true&&authorized(g)){
-                            restoreRetry=true
-                            val retryAt=now()
-                            root.restoreLockedTimed(previous,front)
-                            restoreMs=(if(restoreMs<0)0 else restoreMs)+now()-retryAt
-                            val check=taskSnapshot()
-                            if(previous.exact(check)){restoreState="ORIGINAL_TASK";away=true}
-                            else if(check!=null&&!check.niu()){restoreState="OTHER_TASK";away=true}
-                            else if(check!=null&&!front.same(check))return false
-                        }
+                    // Once another genuine user task appears or a restore may
+                    // have succeeded, never pull the user back to an old task.
+                    val restoreMayHaveMoved=restored!=null&&restored.code !in listOf(61,62,63,64)
+                    var away=front?.niu()==false||after!=null&&!after.niu()||restoreMayHaveMoved
+                    fun safeForeground(current:RootOps.Task?):Boolean{
+                        if(current!=null&&!current.niu()){away=true;return true}
+                        if(away&&current?.niu()==true)return false
+                        if(!(locked()&&dark()))return false
+                        // Never acquire a different official task after launch.
+                        if(userPresentEpoch!=launchPresentationEpoch)return false
+                        if(current!=null&&(owned==null||!owned.exact(current)))return false
+                        // A dark, unambiguous cold-start session is still
+                        // protected by the final shell foreground + power guard.
                         return true
                     }
-                    if(!safeForeground(after)){
+                    fun confirmForeground(initial:RootOps.Task?):Boolean{
+                        var candidate=initial
+                        // Brief unlock/keyguard transition is not itself user
+                        // ownership loss. Re-read only an obscured task, never
+                        // a visible official task after the user has returned.
+                        for(i in 0..1){
+                            if(candidate!=null||locked()&&dark()||!away||!authorized(g))break
+                            Thread.sleep(100)
+                            candidate=taskSnapshot()
+                        }
+                        return safeForeground(candidate)
+                    }
+                    if(!confirmForeground(after)){
                         message="前台恢复未确认或用户已接管 · 不自动停止";manual=true;return@run
                     }
                     // Delay in process discovery is permitted, not an unlimited search.
@@ -368,7 +414,7 @@ internal class NiuTimedInit(
                                 message="官方进程归属未确认 · 不停止";manual=true;return@run
                             }else pendingCohort=null
                         }
-                        if(!safeForeground(taskSnapshot())){
+                        if(!confirmForeground(taskSnapshot())){
                             manual=true;message="官方前台变化或任务不明确 · 用户优先";return@run
                         }
                         if(proofToken!=null&&now()>=deadline)break
@@ -378,18 +424,19 @@ internal class NiuTimedInit(
                     val identity=proofToken?:return@run
                     if(!authorized(g)||now()-started>seconds*1000L+40000){message="授权或执行窗口已结束 · 不停止";return@run}
                     actualMs=now()-timerStart
-                    val stopped=root.stopTimedCohort(identity,entry.uid,locked()&&dark())
+                    val stopped=root.stopTimedCohortGuarded(identity,entry.uid,locked()&&dark()&&userPresentEpoch==launchPresentationEpoch,if(away)null else owned)
                     stopDetail="exit="+stopped.code
                     if(!stopped.ok()){manual=true;message="停止保护触发 · 不重复执行 · "+stopped.diagnostic(false);return@run}
                     stoppedAt=now()
                     // Force-stop is sent once. A slow Thanox/process teardown may need
                     // bounded read-only verification, never another force-stop.
-                    for(i in 0..2){
+                    val verificationDelays=longArrayOf(200L,500L,1000L)
+                    for(i in 0..verificationDelays.size){
                         val state=root.verifyTimed(entry.uid)
-                        verified=state.verified
-                        stopDetail="exit=0 verify="+state.diagnostic
-                        if(verified||!authorized(g))break
-                        if(i<2)Thread.sleep(200)
+                        verified=state.verified;rootState=state.classification
+                        stopDetail="COMMAND_OK "+(if(verified)"EXIT_VERIFIED" else if(state.processesGone)"PROCESS_EXITED_FLAG_UNVERIFIED" else "EXIT_UNVERIFIED")+" check="+(i+1)+" "+state.diagnostic
+                        if(verified||!authorized(g)||now()-started>seconds*1000L+40000L)break
+                        if(i<verificationDelays.size)Thread.sleep(verificationDelays[i])
                     }
                     if(verified){stoppedAt=now();verifiedMs=stoppedAt-timerStart}
                     message=if(verified)"已核验定时停止 · 继续原链路监听" else "停止未核实 · 不重复停止"
@@ -402,7 +449,7 @@ internal class NiuTimedInit(
                 h.post{
                     running=false;NiuAutoSession.rootBusy.set(false)
                     NiuAutoSession.holdUntil(0)
-                    if(generation!=gen||!attached||currentGrant()!==g)return@post
+                    if(generation!=gen||!attached||currentGrant()!==g){attemptFrames.clear();return@post}
                     if(actualRequest||uncertainRequest)policy.launch(launchRequestedAt.coerceAtLeast(started))
                     if(actualRequest||uncertainRequest)preflightChecks=0 else preflightChecks=(preflightChecks+1).coerceAtMost(20)
                     nextReviewAt=now()+(if(actualRequest||uncertainRequest)TimedInitPolicy.COOLDOWN_MS else TimedInitPolicy.reviewDelay(preflightChecks,false))
@@ -413,13 +460,15 @@ internal class NiuTimedInit(
                         launchFailures=old.launchFailures+(if(actualRequest&&!actualLaunch)1 else 0),
                         launchUncertain=old.launchUncertain+(if(uncertainRequest)1 else 0),
                         nextReviewMs=(if(manual)nextManualCheck else nextReviewAt)-now(),
-                        preflightReason=preflightReason,proofDetail=proofDetail)
+                        preflightReason=preflightReason,proofDetail=proofDetail,rootState=rootState)
                     if(verified){
                         postAt=stoppedAt;postSpeed=0;postOther=0;postUiAt=-1
                         NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(verified=true,postState="WAITING_SILENT")
+                        attemptFrames.forEach{f->if(f.at>=postAt){policy.frame(f.at,f.speed,f.other);observePost(f.at,f.speed,f.other)}}
                     }
+                    attemptFrames.clear()
                     NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(restore=restoreState,proof=proofState,proofChecks=proofAttempts,
-                        stopDetail=stopDetail,launchMs=launchMs,restoreMs=restoreMs,runMs=actualMs,verifiedMs=verifiedMs,targetSeconds=seconds,timerOrigin=timerOrigin)
+                        stopDetail=stopDetail,launchMs=launchMs,restoreMs=restoreMs,runMs=actualMs,verifiedMs=verifiedMs,targetSeconds=seconds,timerOrigin=timerOrigin,runDeltaMs=if(actualMs<0)-1 else actualMs-seconds*1000L)
                     log(message+" · restore=$restoreState · proof=$proofState · proofAttempts=$proofAttempts"+
                         (proofObserved?.let{" · verifiedMainCount="+it.split(',').size}?:"")+" · stop=$stopDetail"+
                         (if(launchMs>=0)" · 启动 ${launchMs}ms" else "")+

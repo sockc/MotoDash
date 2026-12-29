@@ -25,12 +25,21 @@ internal object AssetBatteryEngine{
         val n=BatteryEngine.initial(sample,rated)
         if(old==null)return n
         val sameConfig=old.last.cells==sample.cells&&kotlin.math.abs(old.rated-n.rated)<=.01
-        val next=n.copy(measured=old.measured,recovered=old.recovered,reference=old.reference,
+        // Keep the physical battery's independently learned history. A new BMS or
+        // installation is an unresolved observation gap, not proof that its raw SOC
+        // represents independent remaining Ah. A same-config previous estimate is
+        // explicitly a low-confidence reference; no old counter is bridged.
+        val retained=if(sameConfig)old.remaining else null
+        val basis=if(retained!=null)BatteryBasis.SOURCE_CHANGE_REFERENCE else BatteryBasis.UNKNOWN
+        val next=n.copy(remaining=retained,basis=basis,confidence=if(retained!=null)BatteryConfidence.LOW else BatteryConfidence.UNKNOWN,
+            measured=old.measured,recovered=old.recovered,reference=old.reference,
             capacityEvidence=if(sameConfig)old.capacityEvidence else emptyList(),
             restEvidence=if(sameConfig)old.restEvidence else emptyList(),
-            events=(old.events+EngineEvent(sample.wall,"资产采集基准重建","保护板或安装关系变化；不跨来源积分或恢复累计计数",old.remaining,n.remaining)).takeLast(120),
+            lastFullAt=old.latestFull,correctionSteps=old.correctionSteps,correctionNetAh=old.correctionNetAh,
+            events=(old.events+EngineEvent(sample.wall,"资产采集基准重建","保护板或安装关系变化；旧剩余容量仅参考，不跨来源积分或恢复累计计数",old.remaining,retained)).takeLast(120),
             unknownGaps=old.unknownGaps+1,verifiedIn=false,verifiedOut=false,sinceFull=false,cycle=null,rest=null)
-        return next.copy(remaining=next.remaining?.takeIf{it<=next.capacity})
+        val bounded=next.remaining?.takeIf{it<=next.capacity}
+        return if(bounded!=null)next else next.copy(remaining=null,basis=BatteryBasis.UNKNOWN,confidence=BatteryConfidence.UNKNOWN)
     }
 }
 internal data class AssetRangeResult(val prediction:RangePrediction,val basis:String)

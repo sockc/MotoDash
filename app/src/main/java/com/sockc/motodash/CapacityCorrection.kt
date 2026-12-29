@@ -14,6 +14,25 @@ internal enum class CorrectionState(val label:String){
     REST("静置样本"),LOW_UNKNOWN("近零电流 · 状态未知"),
     INPUT("充入样本 · 来源未确认"),OUTPUT("放电样本 · 状态未知"),UNKNOWN("状态未知 / 离线缺口")
 }
+internal enum class CorrectionVoltageEvidence(val label:String){
+    STABLE_NEAR_ZERO("近零电流、相邻端电压稳定"),
+    STABLE_LOAD("电流条件相近、端电压稳定"),
+    LOAD_CHANGE("电流变化，端电压受负载/充入影响"),
+    VOLTAGE_CHANGE("端电压变化，不能独立判断容量"),
+    UNKNOWN("电压辅助证据不足")
+}
+internal data class CorrectionEvidence(val classification:CorrectionClass,val voltage:CorrectionVoltageEvidence,
+    val integrated:Double?,val counterNet:Double?,val residual:Double?){
+    val counterAgrees:Boolean get()=integrated!=null&&counterNet!=null&&abs(counterNet-integrated)<=max(.03,abs(integrated)*.1)
+    val confidenceLabel:String get()=when{
+        classification==CorrectionClass.COUNTER_RESET->"计数器回退证据"
+        classification==CorrectionClass.CAPACITY&&counterAgrees->"积分与计数交叉核验 · 疑似修正"
+        classification==CorrectionClass.CONSISTENT&&counterAgrees->"积分与计数相符"
+        classification==CorrectionClass.SOC_ONLY->"相邻 SOC/Ah 变化 · 非容量证明"
+        else->"证据不足 · 原因未知"
+    }
+    val summary:String get()=confidenceLabel+" · "+voltage.label+"（电压仅作参考）"
+}
 internal data class CorrectionContext(val state:CorrectionState,val session:SessionRecord?=null){
     val key get()=state.name+"|"+(session?.id?:"")
 }
@@ -30,6 +49,26 @@ internal object CapacityCorrection {
         val stored=b.integratedAh?.takeIf{it.isFinite()}?:return null
         val fromCurrent=-(a.current+b.current)/2*(b.at-a.at)/3600000.0
         return stored.takeIf{abs(it-fromCurrent)<=max(.02,abs(fromCurrent)*.1)}
+    }
+    /** Auxiliary voltage continuity, never an OCV→Ah conversion. A stable voltage alone
+     * cannot identify a correction; changing current, temperature or cells invalidate
+     * the comparable-load voltage cue. Two near-zero-current points are not proof of rest. */
+    fun voltageEvidence(a:BatteryLogPoint?,b:BatteryLogPoint):CorrectionVoltageEvidence{
+        if(a==null||b.at-a.at !in 1..2500L||listOf(a.voltage,b.voltage).any{!it.isFinite()||it<=0||it>150}||
+            !a.current.isFinite()||!b.current.isFinite())return CorrectionVoltageEvidence.UNKNOWN
+        val loadChanged=abs(b.current-a.current)>max(.5,max(abs(a.current),abs(b.current))*.1)
+        if(loadChanged)return CorrectionVoltageEvidence.LOAD_CHANGE
+        if(abs(b.temp.toLong()-a.temp.toLong())>2||abs(b.delta.toLong()-a.delta.toLong())>10)return CorrectionVoltageEvidence.UNKNOWN
+        // Pack-dependent tolerance is descriptive, not an electrochemical model or alarm threshold.
+        val stable=abs(b.voltage-a.voltage)<=max(.03,max(a.voltage,b.voltage)*.0005)
+        if(!stable)return CorrectionVoltageEvidence.VOLTAGE_CHANGE
+        return if(nearZero(a)&&nearZero(b))CorrectionVoltageEvidence.STABLE_NEAR_ZERO else CorrectionVoltageEvidence.STABLE_LOAD
+    }
+    fun evidence(a:BatteryLogPoint?,b:BatteryLogPoint):CorrectionEvidence{
+        val actual=a?.let{integrated(it,b)}
+        val counters=if(actual!=null)a?.let{counterNet(it,b)}else null
+        return CorrectionEvidence(classify(a,b),voltageEvidence(a,b),actual,counters,
+            if(a!=null&&actual!=null&&a.remaining.isFinite()&&b.remaining.isFinite())b.remaining-a.remaining-actual else null)
     }
     fun classify(before:BatteryLogPoint?,after:BatteryLogPoint):CorrectionClass{
         val a=before?:return CorrectionClass.UNKNOWN

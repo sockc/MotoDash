@@ -22,27 +22,57 @@ class BatteryLogSampler{
     private val chargeStop=ChargeStopObservation()
     private var pendingRecovery=BatteryLogRecoveryReason.INITIAL
     internal var recoveryReason=BatteryLogRecoveryReason.INITIAL;private set
-    private data class GapBaseline(val pack:String,val at:Long,val elapsed:Long)
-    private var pendingBaseline:GapBaseline?=null
+    private var pendingBaseline:CounterGapBaseline?=null
+    internal var recoveryBaseline:CounterGapBaseline?=null;private set
     internal var recoveryClock:CounterGapClock?=null;private set
     fun reset(){reset(BatteryLogRecoveryReason.SAMPLE_UNAVAILABLE)}
-    internal fun reset(reason:BatteryLogRecoveryReason){
-        // Repeated missing-sample polling must not erase a known transport close.
-        if(pack!=null||pendingRecovery!=BatteryLogRecoveryReason.TRANSPORT_CLOSED||reason==BatteryLogRecoveryReason.TRANSPORT_CLOSED)
-            pendingRecovery=reason
+    internal fun reset(reason:BatteryLogRecoveryReason,latest:CounterGapBaseline?=null):CounterGapBaseline?{
+        // The BLE receive path can have a newer real sample than the periodic history tick.
+        // Select the exact latest same-pack acquisition, never reconstruct its wall clock.
+        val oldPending=pendingBaseline
         val currentPack=pack;val last=previous
-        if(reason==BatteryLogRecoveryReason.PACK_CHANGED||reason==BatteryLogRecoveryReason.CLOCK_RESET)pendingBaseline=null
-        else if(currentPack!=null&&last!=null)pendingBaseline=GapBaseline(currentPack,last.at,previousAt)
+        val prior=if(currentPack!=null&&last!=null)CounterGapBaseline(currentPack,last,previousAt) else oldPending
+        val boundaryReasons=setOf(BatteryLogRecoveryReason.PACK_CHANGED,BatteryLogRecoveryReason.CLOCK_RESET)
+        var effective=reason
+        val candidate=when{
+            reason in boundaryReasons||currentPack==null&&pendingRecovery in boundaryReasons->null
+            prior==null->latest
+            latest==null->prior
+            prior.pack!=latest.pack->{effective=BatteryLogRecoveryReason.PACK_CHANGED;null}
+            latest.elapsed<prior.elapsed->prior // receive cache was older than the sampler
+            latest.elapsed==prior.elapsed->{
+                val merged=PhysicalSample.merge(prior.point,latest.point)
+                if(merged==null){effective=BatteryLogRecoveryReason.CLOCK_RESET;null}else prior.copy(point=merged)
+            }
+            latest.point.at<=prior.point.at||
+                abs((latest.point.at-prior.point.at).toDouble()-(latest.elapsed-prior.elapsed).toDouble())>2000->{
+                effective=BatteryLogRecoveryReason.CLOCK_RESET;null
+            }
+            else->latest
+        }
+        // Repeated missing-sample polling must not erase a known transport close or clock boundary.
+        if(currentPack!=null||effective in boundaryReasons||
+            effective==BatteryLogRecoveryReason.TRANSPORT_CLOSED&&pendingRecovery !in boundaryReasons||
+            pendingRecovery==BatteryLogRecoveryReason.INITIAL)pendingRecovery=effective
+        pendingBaseline=candidate
         pack=null;previous=null;previousAt=0;savedAt=0;recent.clear();eventUntil=0;alarms=null;chargeStop.reset()
+        return candidate?.takeUnless{it==oldPending}
     }
     /** The already observed physical reading, including its original timestamp and integral fields. */
     internal fun observedPoint(key:String,elapsed:Long):BatteryLogPoint?=previous?.takeIf{pack==key&&previousAt==elapsed}
     fun step(key:String,elapsed:Long,wall:Long,b:Battery,speed:SpeedReading?,riding:Boolean):List<BatteryLogPoint>{
-        if(pack!=key||elapsed<previousAt||elapsed-previousAt>2500){
+        // Same monotonic acquisition timestamp is a stale/repeated observation, never a new physical sample.
+        if(pack==key&&previous!=null&&elapsed==previousAt)return emptyList()
+        val baseline=pendingBaseline
+        val wallJump=previous?.let{abs((wall-it.at).toDouble()-(elapsed-previousAt).toDouble())>2000.0||wall<=it.at}==true
+        val pendingClockJump=baseline?.takeIf{it.pack==key}?.let{
+            elapsed<=it.elapsed||wall<=it.point.at||abs((wall-it.point.at).toDouble()-(elapsed-it.elapsed).toDouble())>2000.0
+        }==true
+        if(pack!=key||elapsed<previousAt||elapsed-previousAt>2500||wallJump||pendingClockJump){
             val reason=when{
+                pack!=null&&pack!=key||baseline!=null&&baseline.pack!=key->BatteryLogRecoveryReason.PACK_CHANGED
+                elapsed<previousAt&&pack==key||wallJump||pendingClockJump->BatteryLogRecoveryReason.CLOCK_RESET
                 pack==null->pendingRecovery
-                pack!=key->BatteryLogRecoveryReason.PACK_CHANGED
-                elapsed<previousAt->BatteryLogRecoveryReason.CLOCK_RESET
                 else->BatteryLogRecoveryReason.SAMPLE_GAP
             }
             reset(reason);pack=key
@@ -51,8 +81,8 @@ class BatteryLogSampler{
         val old=previous
         if(old==null){
             recoveryReason=pendingRecovery
-            recoveryClock=pendingBaseline?.takeIf{it.pack==key&&elapsed>it.elapsed}
-                ?.let{CounterGapClock(it.at,elapsed-it.elapsed)}
+            recoveryBaseline=pendingBaseline?.takeIf{it.pack==key&&elapsed>it.elapsed&&wall>it.point.at}
+            recoveryClock=recoveryBaseline?.let{CounterGapClock(it.point.at,elapsed-it.elapsed)}
             pendingBaseline=null;pendingRecovery=BatteryLogRecoveryReason.INITIAL
         }
         val dt=(elapsed-previousAt)/3600000.0

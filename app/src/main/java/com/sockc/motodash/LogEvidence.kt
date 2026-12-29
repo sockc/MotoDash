@@ -40,7 +40,7 @@ internal class CanonicalLogStream(private val emit:(CanonicalLogSample)->Unit){
             if(merged==null)conflict=true else point=merged
         }
         reconnect=reconnect||p.event=="连接/恢复"
-        reset=reset||p.event.startsWith("BMS 累计计数器重置")
+        reset=reset||p.event.startsWith("BMS 累计计数器重置")||CounterGapClassifier.clockBreak(p.event)
     }
     fun finish(){flush()}
     private fun flush(){

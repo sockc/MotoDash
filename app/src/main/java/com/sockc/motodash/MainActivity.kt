@@ -2403,21 +2403,35 @@ class DemoActivity:ComponentActivity(){
     }
     Text("当前仪表："+selected.source+" · "+selected.confidence.label+(if(!live)" · 离线快照"else ""),fontSize=12.sp,color=muted)
     s?.let{
-        Text("Dash "+it.basis.label+" · "+it.confidence.label+" · "+formatBatteryTime(it.last.wall),fontSize=11.sp,color=muted)
-        Text("独立满充基准 "+(if(it.sinceFull)"已校准" else "待校准")+" · 固定预留 "+fmt(selected.reserveCapacity(prefs)?.times(prefs.reserve/100.0),2)+" Ah",fontSize=12.sp)
+        Text("Dash "+it.basis.label+" · "+it.confidence.label+" · 最后有效 "+formatBatteryTime(it.last.wall),fontSize=11.sp,color=muted)
+        Text("满充基准 "+(if(it.sinceFull)"有效" else "待重新确认")+" · 最近 "+(it.latestFull?.let{t->formatBatteryTime(t)}?:"—")+" · 固定预留 "+fmt(selected.reserveCapacity(prefs)?.times(prefs.reserve/100.0),2)+" Ah",fontSize=12.sp)
+        if(raw?.protection?.let{p->p!=0L}==true||raw?.soc?.let{v->v<=10}==true)
+            Text("BMS 安全信息优先 · 原始电量/保护状态不由 Dash 估算替代",fontSize=12.sp,color=amber)
         it.witness?.let{w->
             val counter=CounterReconciliation.between(w.start.wall,it.last.wall,w.start.inAh,w.start.outAh,it.last.inAh,it.last.outAh)
             Text("当前计数对账差 充/放 "+fmt(counter?.input?.minus(w.totals.input),3)+" / "+fmt(counter?.output?.minus(w.totals.output),3)+" Ah",fontSize=12.sp)
         }
         val diff=if(raw!=null&&it.remaining!=null)it.remaining-raw.remaining else null
-        Text("容量差 "+fmt(diff,3)+" Ah · 未知/参考缺口 "+it.unknownGaps+" 次",fontSize=12.sp)
+        Text("容量差（Dash − BMS） "+fmt(diff,3)+" Ah · 未知/参考缺口 "+it.unknownGaps+" 次",fontSize=12.sp)
         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            Metric("额定配置",fmt(prefs.ratedAh,2)+" Ah",Modifier.weight(1f))
+            Metric("当前有效容量",fmt(it.capacity,2)+" Ah",Modifier.weight(1f))
             Metric("学习可用容量",fmt(it.learnedCapacity,2)+" Ah",Modifier.weight(1f))
+        }
+        Text("额定配置 "+fmt(it.rated,2)+" Ah · "+if(it.learnedCapacity==null)"未启用学习容量" else "已启用端点实测学习",fontSize=11.sp,color=muted)
+        Text("本版核验疑似容量修正 "+it.correctionSteps+" 次 · 净修正 "+fmt(it.correctionNetAh,3)+" Ah（不计入真实充放电）",fontSize=12.sp)
+        it.events.lastOrNull{e->e.jump!=null}?.jump?.let{e->
+            DetailDisclosure("最近容量变化 · "+e.classification.label){
+                Text(e.reason+" · "+e.confidence.label,fontSize=12.sp)
+                Text("BMS "+fmt(e.before.remaining,3)+" → "+fmt(e.after.remaining,3)+" Ah；SOC "+e.before.soc+"% → "+e.after.soc+"%",fontSize=12.sp)
+                Text("实际积分 "+fmt(e.integratedAh,3)+" Ah · 计数净变化 "+fmt(e.counterNet,3)+" Ah · 修正 "+fmt(e.correctionAh,3)+" Ah",fontSize=12.sp)
+                Text("电压 "+fmt(e.before.voltage,2)+" → "+fmt(e.after.voltage,2)+" V · 电流 "+fmt(e.before.current,2)+" → "+fmt(e.after.current,2)+" A",fontSize=12.sp)
+                Text("温度 "+(e.before.temp?:"—")+" → "+(e.after.temp?:"—")+" °C · 压差 "+(e.before.deltaMv?:"—")+" → "+(e.after.deltaMv?:"—")+" mV",fontSize=12.sp)
+            }
         }
         Text("累计实测 充/放 "+fmt(it.measured.input,3)+" / "+fmt(it.measured.output,3)+" Ah · "+fmt(it.measured.inWh/1000,3)+" / "+fmt(it.measured.outWh/1000,3)+" kWh",fontSize=12.sp)
         Text("计数恢复 充/放 "+fmt(it.recovered.input,3)+" / "+fmt(it.recovered.output,3)+" Ah · 待验证 "+fmt(it.reference.input,3)+" / "+fmt(it.reference.output,3)+" Ah",fontSize=12.sp)
-        Text("累计计数对账：充 "+(if(it.verifiedIn)"通过"else "待足量样本")+" · 放 "+(if(it.verifiedOut)"通过"else "待足量样本")+" · 静置模型 "+it.restEvidence.size+" 点",fontSize=11.sp,color=muted)
+        Text("累计计数对账：充 "+(if(it.verifiedIn)"通过"else "待足量样本")+" · 放 "+(if(it.verifiedOut)"通过"else "待足量样本"),fontSize=11.sp,color=muted)
+        Text("静置模型 "+it.restEvidence.size+" 点（新核验 "+it.qualifiedRestCycles+" 个独立周期） · "+if(it.qualifiedRestCycles>=2)"需电压/温度匹配且多周期一致" else "样本积累中",fontSize=11.sp,color=muted)
         DetailDisclosure("容量校准与学习"){
             Text("仅正常使用。独立满充／正常使用下限需由你依据电池厂家或充电器确认；不要求放到底，不改变任何保护参数。",fontSize=12.sp,color=amber)
             val rested=live&&it.rest?.let{r->it.last.wall-r.since>=60000}==true
@@ -2436,7 +2450,7 @@ class DemoActivity:ComponentActivity(){
             confirmButton={TextButton(onClick={message=if(BatteryEngineStore.anchor(c,pack,full,SystemClock.elapsedRealtime()))"已记录校准证据"else "条件不足：需要实时低电流静置及有效端点周期";anchor=null}){Text("确认已核实")}},
             dismissButton={TextButton(onClick={anchor=null}){Text("取消")}})
     }
-    UiHelp("融合默认在后台影子计算，只有独立锚点且可信度足够时才选用 Dash；否则明确回退到 BMS。低电量或保护状态优先显示 BMS 安全信息。离线只恢复有证据的 Ah，不补造 Wh、充电订单或骑行。","计算说明")
+    UiHelp("融合采用有有效锚点且可信的 Dash；否则明确回退到 BMS。低电量或保护状态优先显示 BMS。仅连续积分及已核验计数恢复构成独立容量；待验证计数、静置模型及换源前估算只是参考。电压稳定不单独证明容量不变，且不用于覆盖有效估算。","计算说明")
     HorizontalDivider()
 }
 
@@ -2450,8 +2464,8 @@ class DemoActivity:ComponentActivity(){
     Row(verticalAlignment=Alignment.CenterVertically){
         Text("容量计算事件 · "+rows.size,Modifier.weight(1f),fontWeight=FontWeight.Bold)
         CsvExportButton("MotoDash-battery-engine.csv"){w->
-            w.appendLine("at,kind,reason,before_Ah,after_Ah,counter_in_Ah,counter_out_Ah,previous_at")
-            rows.forEach{e->w.appendLine(listOf(e.at,e.kind,e.reason,e.before,e.after,e.input,e.output,e.previousAt).joinToString(","){csvCell(it)})}
+            w.appendLine("at,kind,reason,before_Ah,after_Ah,counter_in_Ah,counter_out_Ah,previous_at,jump_kind,classification,context,confidence,integral_Ah,counter_net_Ah,correction_Ah,before_V,after_V,before_A,after_A,before_C,after_C,before_delta_mV,after_delta_mV,before_SOC,after_SOC,dash_before_Ah,dash_after_Ah")
+            rows.forEach{e->val j=e.jump;w.appendLine(listOf(e.at,e.kind,e.reason,e.before,e.after,e.input,e.output,e.previousAt,j?.kind?.name,j?.classification?.name,j?.context?.name,j?.confidence?.name,j?.integratedAh,j?.counterNet,j?.correctionAh,j?.before?.voltage,j?.after?.voltage,j?.before?.current,j?.after?.current,j?.before?.temp,j?.after?.temp,j?.before?.deltaMv,j?.after?.deltaMv,j?.before?.soc,j?.after?.soc,j?.independentBefore,j?.independentAfter).joinToString(","){csvCell(it)})}
         }
     }
     rows.asReversed().take(if(expanded)rows.size else 3).forEach{e->
@@ -2459,6 +2473,14 @@ class DemoActivity:ComponentActivity(){
             Text(e.reason,fontSize=12.sp);Text(fmt(e.before,3)+" → "+fmt(e.after,3)+" Ah",fontSize=12.sp)
             if(e.input!=null||e.output!=null)Text("计数增量 充/放 "+fmt(e.input,3)+" / "+fmt(e.output,3)+" Ah",fontSize=12.sp)
             e.previousAt?.let{Text("起点 "+formatBatteryTime(it),fontSize=11.sp,color=muted)}
+            e.jump?.let{j->
+                Text(j.kind.label+" · "+j.classification.label+" · "+j.context.label+" · "+j.confidence.label,fontSize=12.sp)
+                Text("BMS SOC "+j.before.soc+"% → "+j.after.soc+"% · Dash "+fmt(j.independentBefore,3)+" → "+fmt(j.independentAfter,3)+" Ah",fontSize=12.sp)
+                Text("积分净容量 "+fmt(j.integratedAh,3)+" Ah · 计数净容量 "+fmt(j.counterNet,3)+" Ah · 修正 "+fmt(j.correctionAh,3)+" Ah",fontSize=12.sp)
+                Text("电压 "+fmt(j.before.voltage,2)+" → "+fmt(j.after.voltage,2)+" V · 电流 "+fmt(j.before.current,2)+" → "+fmt(j.after.current,2)+" A",fontSize=12.sp)
+                Text("温度 "+(j.before.temp?:"—")+" → "+(j.after.temp?:"—")+" °C · 压差 "+(j.before.deltaMv?:"—")+" → "+(j.after.deltaMv?:"—")+" mV",fontSize=12.sp)
+                Text("单体最低/最高 "+(j.before.minMv?:"—")+"/"+(j.before.maxMv?:"—")+" → "+(j.after.minMv?:"—")+"/"+(j.after.maxMv?:"—")+" mV",fontSize=11.sp,color=muted)
+            }
         }
     }
     if(rows.size>3)TextButton(onClick={expanded=!expanded}){Text(if(expanded)"收起计算事件"else "查看全部计算事件")}

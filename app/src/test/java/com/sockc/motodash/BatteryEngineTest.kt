@@ -26,8 +26,8 @@ class BatteryEngineTest{
         assertSame(b,step(b,sample(1001,-36.0)))
     }
     @Test fun loanMultipleChargesAndRestartNoDoubleCount(){
-        val a=step(null,sample(1)).copy(verifiedIn=true,verifiedOut=true,sinceFull=true,confidence=BatteryConfidence.MEDIUM,cycle=EngineCycle(base))
-        val end=sample(2*86400000L,remaining=80.0,input=135.0,output=280.0)
+        val a=step(null,sample(1).copy(bootCount=7)).copy(verifiedIn=true,verifiedOut=true,sinceFull=true,confidence=BatteryConfidence.MEDIUM,cycle=EngineCycle(base))
+        val end=sample(2*86400000L,remaining=80.0,input=135.0,output=280.0).copy(bootCount=7)
         val b=step(a,end,false)
         assertEquals(75.0,b.remaining!!,1e-9)
         assertEquals(35.0,b.recovered.input,1e-9)

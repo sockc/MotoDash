@@ -29,6 +29,14 @@ import java.time.LocalDate
         }
         Text("${a.jumps.size} 个原始事件 · "+homeTime(a.start)+" → "+homeTime(a.end)+(if(a.selectedJumps.size!=a.jumps.size)" · 本范围 ${a.selectedJumps.size} 次" else ""),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
         a.context?.session?.let{r->Text("关联 "+(if(r.kind==SessionKind.RIDE)"骑行" else "充入")+"会话 · "+homeTime(r.start)+" · "+r.id.takeLast(8),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)}
+        a.jumps.lastOrNull()?.let{j->
+            Text("末次原始证据 · "+j.evidence.summary,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            val old=j.before;val z=j.after
+            Text("端电压 "+homeNum(old?.voltage,2)+" → "+homeNum(z.voltage,2)+" V · 电流 "+
+                homeNum(old?.current,2)+" → "+homeNum(z.current,2)+" A",fontSize=11.sp)
+            Text("温度 "+(old?.temp?.toString()?:"—")+" → "+z.temp+" °C · 压差 "+
+                (old?.delta?.toString()?:"—")+" → "+z.delta+" mV · 计数净变化 "+signed(j.evidence.counterNet),fontSize=11.sp)
+        }
         Text(if(a.kind==BatteryAnomalyKind.CALIBRATION)"电流积分与累计计数相互印证，BMS 剩余容量变化不一致，疑似估算修正；首末容量差可能另含正常充放电。"
         else when(a.classification){
             CorrectionClass.SOC_ONLY->"百分比变化，剩余 Ah 基本不变；不计容量修正量。"

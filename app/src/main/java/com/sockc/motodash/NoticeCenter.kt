@@ -296,7 +296,7 @@ internal object NoticeCenter {
         if(a.kind!=BatteryAnomalyKind.CALIBRATION){
             val j=a.jumps.first()
             val n=NoticeEntry.of(pack,first.at,NoticeKind.JUMP,j.classification.label,
-                j.context.state.label+" · "+homeNum(j.changeAh,3)+" Ah 观测变化 · 积分 "+homeNum(j.integratedAh,3)+" Ah；不作为实测电量",event=first.event).copy(classifiedLevel=when(j.classification){
+                j.context.state.label+" · "+homeNum(j.changeAh,3)+" Ah 观测变化 · 积分 "+homeNum(j.integratedAh,3)+" Ah；"+j.evidence.summary+"；不作为实测电量",event=first.event).copy(classifiedLevel=when(j.classification){
                 CorrectionClass.CONSISTENT,CorrectionClass.COUNTER_RESET->NoticeLevel.DATA
                 CorrectionClass.SOC_ONLY->if(j.before?.let{kotlin.math.abs(j.after.soc-it.soc)>=NoticePrefs.correctionSoc(c,pack)}==true)NoticeLevel.WARNING else NoticeLevel.DATA
                 else->NoticeLevel.WARNING
@@ -320,7 +320,7 @@ internal object NoticeCenter {
         val old=s.rows.firstOrNull{it.id==id}
         val socChange=if(a.startSoc!=null&&a.endSoc!=null)kotlin.math.abs(a.endSoc!!-a.startSoc!!)else 0
         val detail=(a.context?.state?.label?:"状态未知")+" · "+(a.startSoc?.let{"$it%"}?:"—")+" → "+(a.endSoc?.let{"$it%"}?:"—")+
-            " · 修正 "+homeNum(value,3)+" Ah · 事件积分 "+homeNum(a.integratedAh,3)+" Ah · 不计实际充放电"
+            " · 修正 "+homeNum(value,3)+" Ah · 事件积分 "+homeNum(a.integratedAh,3)+" Ah · "+a.jumps.last().evidence.summary+" · 不计实际充放电"
         var entry=NoticeEntry.of(pack,first.at,NoticeKind.CAPACITY_CORRECTION,"疑似容量修正",detail,event=first.event).copy(
             id=id,count=a.jumps.size,lastAt=a.end,lastSystemAt=old?.lastSystemAt,lastAttemptAt=old?.lastAttemptAt,systemStatus=old?.systemStatus,read=false)
         val crossed=kotlin.math.abs(value)>=NoticePrefs.correctionAh(c,pack)||socChange>=NoticePrefs.correctionSoc(c,pack)
