@@ -564,6 +564,18 @@ final class RootOps {
         String cmd=stopTimedCohortCommand(cohort,uid,locked);
         return cmd==null?new Result("none",-8,"","ownership unavailable"):run(cmd,5);
     }
+    /** Permit only disappearance of a previously verified main. No new
+     * member, PID reuse, empty cohort, or live-but-unclassified old PID. */
+    static String survivingCohortGuard(String expected){
+        if(!validCohort(expected))return null;
+        return "owned_cohort='"+expected+"'; [ -n \"$cohort\" ] || exit 57; "+
+            "for member in $(printf '%s' \"$cohort\" | tr ',' ' '); do "+
+            "case \",$owned_cohort,\" in *,\"$member\",*) ;; *) exit 57;; esac; done; "+
+            "removed=0; for member in $(printf '%s' \"$owned_cohort\" | tr ',' ' '); do "+
+            "case \",$cohort,\" in *,\"$member\",*) ;; *) "+
+            "pid=${member%%:*}; [ ! -e /proc/$pid ] || exit 57; removed=$((removed+1));; esac; done; "+
+            "echo cohort_removed=$removed; ";
+    }
     /** Dark cleanup may finish without a visible task. If a real NIU task
      * is visible, dark fallback is allowed only for the exact never-restored
      * cold-owned task; a user return after restoration is not cleanup. */
@@ -581,7 +593,7 @@ final class RootOps {
             guard=focused+"; second=$?; [ $second -eq 0 ] || [ $second -eq 65 ] || exit 63; "+
                 darkPowerScript()+" || exit 63; ";
         }
-        return proof+"[ \"$cohort\" = '"+cohort+"' ] || exit 57; "+guard+"am force-stop --user 0 "+PKG;
+        return proof+survivingCohortGuard(cohort)+guard+"am force-stop --user 0 "+PKG;
     }
     Result stopTimedCohortGuarded(String cohort,int uid,boolean locked,Task owned){
         String cmd=stopTimedCohortGuardedCommand(cohort,uid,locked,owned);
