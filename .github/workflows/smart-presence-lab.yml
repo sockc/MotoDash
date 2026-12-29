@@ -1,0 +1,63 @@
+name: Smart Presence Lab
+on:
+  push:
+    branches: [verify/smart-presence-lab]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          sdkmanager=$(find "$ANDROID_HOME/cmdline-tools" -path "*/bin/sdkmanager" -type f | sort -V | tail -1)
+          test -x "$sdkmanager"
+          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
+            "$sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          fi
+      - name: Compile and test isolated lab
+        run: gradle -p presence-lab --no-daemon testDebugUnitTest assembleDebug
+      - name: Sign isolated lab
+        env:
+          KEY_B64: ${{ secrets.MOTODASH_KEYSTORE_B64 }}
+          MOTODASH_KEYSTORE_PASSWORD: ${{ secrets.MOTODASH_KEYSTORE_PASSWORD }}
+          EXPECTED: ${{ secrets.MOTODASH_CERT_SHA256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$KEY_B64" && test -n "$MOTODASH_KEYSTORE_PASSWORD" && test -n "$EXPECTED"
+          export MOTODASH_KEYSTORE="$RUNNER_TEMP/motodash-presence.p12"
+          trap 'rm -f "$MOTODASH_KEYSTORE"' EXIT
+          printf '%s' "$KEY_B64" | base64 --decode > "$MOTODASH_KEYSTORE"
+          unset KEY_B64
+          gradle -p presence-lab --no-daemon assembleRelease
+          mkdir -p dist
+          apk=$(find presence-lab/build/outputs/apk/release -maxdepth 1 -name "*-release.apk" -type f); test -f "$apk"; cp "$apk" dist/Smart-Presence-Lab-0.1.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs dist/Smart-Presence-Lab-0.1.apk > dist/signature.txt
+          actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' dist/signature.txt | tr '[:upper:]' '[:lower:]')
+          [[ "$actual" == "$EXPECTED" ]]
+          (cd dist && sha256sum Smart-Presence-Lab-0.1.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Smart-Presence-Lab-0.1
+          path: dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: presence-test-results
+          path: presence-lab/build/test-results/
