@@ -18,15 +18,18 @@ import kotlinx.coroutines.flow.MutableStateFlow
  * The existing VehicleProbeService remains the only GATT owner.
  */
 internal object NiuAutoSession {
-    internal class Grant(val address:String,val started:Long,val policy:SmartPolicy,val persistent:Boolean){var wakeWindows=0;val timedEnabled get()=persistent||policy.experimental()}
+    internal class Grant(val address:String,val started:Long,val policy:SmartPolicy,val persistent:Boolean,val scope:NiuVehicleScope.Scope){var wakeWindows=0;val timedEnabled get()=persistent||policy.experimental()}
     @Volatile internal var grant:Grant?=null
         private set
     @Volatile private var holdUntil=0L
     val rootBusy=AtomicBoolean(false)
     data class Ui(val authorized:Boolean=false,val mode:String="STABLE",val status:String="未授权 · 被动监听",val longEnabled:Boolean=false,val manualPause:Boolean=false,
         val launches:Int=0,val verified:Boolean=false,val postSpeed:Long=0,val postOther:Long=0,
-        val reason:String="—",val postState:String="NOT_VERIFIED",val attempts:Int=0) {
-        fun report()="Smart BLE V0.34.1 · mode=$mode authorized=$authorized longEnabled=$longEnabled manualPause=$manualPause attempts=$attempts launches=$launches stopReason=$reason stopVerified=$verified postStopState=$postState validSinceVerifiedStop=$postSpeed qualifiedOtherSinceStop=$postOther · $status"
+        val reason:String="—",val postState:String="NOT_VERIFIED",val attempts:Int=0,
+        val restore:String="NOT_ATTEMPTED",val proof:String="NOT_ATTEMPTED",val proofChecks:Int=0,
+        val stopDetail:String="NOT_ATTEMPTED",val launchMs:Long=-1,val restoreMs:Long=-1,val runMs:Long=-1,
+        val verifiedMs:Long=-1,val targetSeconds:Int=0,val timerOrigin:String="NOT_CONFIRMED") {
+        fun report()="Smart BLE V0.34.2 · mode=$mode authorized=$authorized longEnabled=$longEnabled manualPause=$manualPause attempts=$attempts launches=$launches stopReason=$reason stopVerified=$verified postStopState=$postState validSinceVerifiedStop=$postSpeed qualifiedOtherSinceStop=$postOther restore=$restore proof=$proof proofChecks=$proofChecks stop=$stopDetail timer=$timerOrigin targetSeconds=$targetSeconds launchMs=$launchMs restoreMs=$restoreMs runMs=$runMs verifiedMs=$verifiedMs · $status"
     }
     val ui=MutableStateFlow(Ui())
     fun valid(g:Grant?,now:Long=SystemClock.elapsedRealtime())=
@@ -41,13 +44,14 @@ internal object NiuAutoSession {
         val enabled=stored!=null&&stored==saved
         if(stored!=null&&stored!=saved){disable(c,"已更换原车车辆 · 旧长期授权已关闭");return}
         val paused=enabled&&NiuAutoSettings.paused(c)
-        if((!enabled||paused)&&grant?.persistent==true)revokeRuntime("长期授权暂停或不存在 · 保留被动监听")
+        if((!enabled||paused||grant?.scope!=NiuVehicleScope.selected(c))&&grant?.persistent==true)revokeRuntime("长期授权暂停或不存在 · 保留被动监听")
         val current=ui.value
         ui.value=current.copy(longEnabled=enabled,manualPause=paused,authorized=valid(grant),
             status=if(paused)"长期授权已暂停 · 手动连接或恢复后生效" else if(enabled&&!current.longEnabled&&!valid(grant))"长期授权已保存 · 等待同车连接" else current.status)
     }
     internal fun install(c:Context,address:String,smart:Boolean,persistent:Boolean){
-        val g=Grant(address,SystemClock.elapsedRealtime(),SmartPolicy(smart&&!persistent),persistent)
+        val scope=NiuVehicleScope.resolve(c,address)?:return
+        val g=Grant(address,SystemClock.elapsedRealtime(),SmartPolicy(smart&&!persistent),persistent,scope)
         grant=g;holdUntil=0
         ui.value=Ui(authorized=true,mode=if(persistent)"AUTO" else g.policy.mode(),status=if(persistent)"自动初始化已开启 · 等待原车数据" else "Root 已授权 · 等待 Android Auto 和原车数据",longEnabled=NiuAutoSettings.address(c)==address)
         if(!persistent)Handler(Looper.getMainLooper()).postDelayed({
@@ -58,7 +62,7 @@ internal object NiuAutoSession {
         refresh(c)
         if(!paired){if(NiuAutoSettings.address(c)==address)disable(c,"车辆已解除配对 · 长期授权已关闭")else if(grant?.address==address)revokeRuntime("车辆未配对 · 暂停自动初始化");return}
         val g=grant
-        if(g!=null&&valid(g)&&g.address==address&&(g.persistent||SystemClock.elapsedRealtime()-g.started<SmartPolicy.SESSION_MS-SmartPolicy.INIT_WAIT_MS)){
+        if(g!=null&&valid(g)&&g.address==address&&g.scope==NiuVehicleScope.resolve(c,address)&&(g.persistent||SystemClock.elapsedRealtime()-g.started<SmartPolicy.SESSION_MS-SmartPolicy.INIT_WAIT_MS)){
             if(g.persistent&&!rootBusy.get()){g.policy.resetConnection();g.wakeWindows=0}
             return
         }
@@ -98,7 +102,7 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
     @SuppressLint("MissingPermission")
     private fun eligible(g:NiuAutoSession.Grant?,l:BluetoothGatt?,e:Long):Boolean=
         !closed&&l!=null&&link===l&&epoch==e&&bonded&&runCatching{l.device.bondState==BluetoothDevice.BOND_BONDED}.getOrDefault(false)&&address==g?.address&&NiuAutoSession.valid(g)&&owner()&&
-            (!g!!.persistent||NiuAutoSettings.matches(c,address,bonded))&&
+            g!!.scope==NiuVehicleScope.resolve(c,address)&&(!g.persistent||NiuAutoSettings.matches(c,address,bonded))&&
             c.getSharedPreferences("motodash",Context.MODE_PRIVATE).getString(VehicleProbeService.SAVED_ADDRESS,null)==address
     fun authorize(target:String?,isBonded:Boolean,smart:Boolean){
         if(target==null||!isBonded||!owner()||!unlocked()){log("请停车、解锁手机并连接已配对车辆");return}
@@ -150,3 +154,4 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
     }
     fun destroy(){closed=true;detached()}
 }
+

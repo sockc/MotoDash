@@ -23,6 +23,11 @@ final class TimedInitPolicy {
     // A verified user stop or genuinely renewed demand may reopen an episode;
     // leave the last-attempt cooldown intact and never discard valid telemetry.
     void resume(long now){abandoned=false;episode=-1;attempts=0;connectedAt=now;}
+    // 1, 2, 4, 8, then 15-minute read-only checks; only a live AA session
+    // may continue beyond the initial six checks. New demand can reset the backoff.
+    static long manualDelay(int checks){return Math.min(900000L,60000L*(1L<<Math.min(4,Math.max(0,checks-1))));}
+    static boolean manualReviewAllowed(int checks,boolean aa,boolean wanted){return wanted&&(checks<6||aa);}
+    static long runDeadline(long bornMs,int seconds){return bornMs+seconds(seconds)*1000L;}
     boolean exhausted(long now){return episode>=0&&(now-episode>=WINDOW_MS||attempts>=MAX_ATTEMPTS);}
     boolean canRenew(long now,boolean moving){return moving&&exhausted(now)&&lastAttempt>=0&&now-lastAttempt>=WINDOW_MS;}
     static boolean admit(boolean linked,boolean aa,boolean lockedDark,boolean moving){
@@ -42,4 +47,5 @@ final class TimedInitPolicy {
     int attempts(){return attempts;}
     boolean active(){return aa;}
 }
+
 

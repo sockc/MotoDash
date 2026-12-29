@@ -61,7 +61,7 @@ import androidx.compose.ui.unit.sp
         HorizontalDivider()
         val summary=info.status.substringBefore(" · restore=").substringBefore(" · su=").substringBefore(" · proof=")
         Text(summary,fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        val restored=info.status.contains("restore=ORIGINAL_TASK")
+        val restored=info.restore=="ORIGINAL_TASK"||info.restore=="LOCKED_ORIGINAL_TASK"
         if(restored||info.launches>0||info.verified){
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 Text("启动 ${info.launches} 次",fontSize=11.sp,modifier=Modifier.weight(1f))
@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.sp
                 Text(if(info.verified)"已核验停止" else "停止未确认",fontSize=11.sp,color=if(info.verified)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+        if(info.runMs>=0)Text("启动至停止请求：${info.runMs}ms · 目标 ${info.targetSeconds}s",fontSize=11.sp)
         if(info.verified)Text(when(info.postState){
             "SPEED_CONFIRMED"->"原车速度已核验"
             "TELEMETRY_CONFIRMED"->"停车遥测已核验，车速待验证"
@@ -97,4 +98,5 @@ import androidx.compose.ui.unit.sp
     Text(report,fontSize=11.sp)
     OutlinedButton(onClick={copyDeviceReport(c,"Smart BLE 诊断",report)},modifier=Modifier.fillMaxWidth()){Text("复制自动初始化诊断")}
 }
+
 

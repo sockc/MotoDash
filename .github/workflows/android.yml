@@ -1,12 +1,12 @@
-name: MotoDash V0.34.1 verification
+name: MotoDash V0.34.2 verification
 on:
   push:
-    branches: [main, verify/v0.34.1]
+    branches: [main, verify/v0.34.2]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: motodash-release-v0.34.1
+  group: motodash-release-v0.34.2
   cancel-in-progress: true
 jobs:
   build:
@@ -66,13 +66,13 @@ jobs:
           actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' dist/signature.txt | tr '[:upper:]' '[:lower:]')
           [[ "$actual" == "$EXPECTED" ]]
           [[ "$actual" == "28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33" ]]
-          cp "$apk" dist/MotoDash-v0.34.1.apk
-          (cd dist && sha256sum MotoDash-v0.34.1.apk > SHA256SUMS)
+          cp "$apk" dist/MotoDash-v0.34.2.apk
+          (cd dist && sha256sum MotoDash-v0.34.2.apk > SHA256SUMS)
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: steps.signed.outputs.signed == 'true'
         with:
-          name: MotoDash-v0.34.1-fixed-signed
+          name: MotoDash-v0.34.2-fixed-signed
           path: dist/
           if-no-files-found: error
   navigation:
@@ -88,10 +88,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
-      - name: Build exact V0.34 upgrade baseline
+      - name: Build exact V0.34.1 upgrade baseline
         run: |
-          git worktree add --detach "$RUNNER_TEMP/v034-upgrade" 2dc4431730f550731f9a504b896e10fca9c41324
-          gradle --no-daemon -p "$RUNNER_TEMP/v034-upgrade" :app:assembleDebug
+          git worktree add --detach "$RUNNER_TEMP/v0341-upgrade" 1fb45df7003090296ae5f869c5de220ba4e4f3a6
+          gradle --no-daemon -p "$RUNNER_TEMP/v0341-upgrade" :app:assembleDebug
           gradle --no-daemon :app:assembleDebug
       - name: Enable KVM
         run: |
@@ -103,29 +103,30 @@ jobs:
           api-level: 35
           arch: x86_64
           script: |
-            adb install "$RUNNER_TEMP/v034-upgrade/app/build/outputs/apk/debug/app-debug.apk"
+            adb install "$RUNNER_TEMP/v0341-upgrade/app/build/outputs/apk/debug/app-debug.apk"
             adb shell am start -n com.sockc.motodash/.MainActivity
-            adb shell dumpsys package com.sockc.motodash | grep 'versionCode=80'
-            adb shell am force-stop com.sockc.motodash
-            printf 'v034-existing-appdata' | adb shell "run-as com.sockc.motodash sh -c 'mkdir -p files; cat > files/v034_upgrade_marker'"
-            adb install -r app/build/outputs/apk/debug/app-debug.apk
             adb shell dumpsys package com.sockc.motodash | grep 'versionCode=90'
-            adb shell run-as com.sockc.motodash cat files/v034_upgrade_marker | grep v034-existing-appdata
+            adb shell am force-stop com.sockc.motodash
+            printf 'v0341-existing-appdata' | adb shell "run-as com.sockc.motodash sh -c 'mkdir -p files; cat > files/v034_upgrade_marker'"
+            adb install -r app/build/outputs/apk/debug/app-debug.apk
+            adb shell dumpsys package com.sockc.motodash | grep 'versionCode=91'
+            adb shell run-as com.sockc.motodash cat files/v034_upgrade_marker | grep v0341-existing-appdata
             gradle --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.sockc.motodash.BatteryPagesTest,com.sockc.motodash.SurfaceThemeTest,com.sockc.motodash.BatteryEngineStoreTest,com.sockc.motodash.EnergyPersistence019Test,com.sockc.motodash.ConfigBackup020Test,com.sockc.motodash.NiuAutoSettingsTest,com.sockc.motodash.DeviceOverviewTest,com.sockc.motodash.HomeOverviewTest,com.sockc.motodash.HomeEntryTest,com.sockc.motodash.NoticeInboxTest,com.sockc.motodash.CorrectionUiTest,com.sockc.motodash.Rc7IntegrationTest,com.sockc.motodash.Rc8IntegrationTest
             bash scripts/export_v183_renders.sh
             bash scripts/export_ui_rc1_renders.sh
             bash scripts/export_ui_rc2_renders.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: v0.34.1-real-render
+          name: v0.34.2-real-render
           path: theme-render/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: v0.34.1-regression-test-report
+          name: v0.34.2-regression-test-report
           path: app/build/reports/androidTests/connected/
           if-no-files-found: warn
+
 
 
 
