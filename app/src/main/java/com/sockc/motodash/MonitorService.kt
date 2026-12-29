@@ -92,6 +92,7 @@ class MonitorService:Service(){
     private var vehicleAttemptAt:Long?=null
     private var vehicleWaitingSince:Long?=null
     private var vehicleDemand=false
+    private var presenceVehicleUntil=0L
     private fun manageVehicle(t:Long,wanted:Boolean){
         if(!wanted||!AssetCaptureRuntime.canUseVehicle()){
             if(VehicleProbeService.managed.value)stopService(Intent(this,VehicleProbeService::class.java))
@@ -171,7 +172,10 @@ class MonitorService:Service(){
             val baseDemand=if(mode==GpsMode.SMART&&rideGate.admitted&&b!=null&&!requested.enabled)
                 GpsDemand(true,"骑行采集中 · 按需定位") else requested
             val timedAa=aa&&NiuAutoSettings.aaLinked(this@MonitorService)&&(NiuAutoSettings.authorizedSelection(this@MonitorService)||NiuAutoSession.grant?.let{it.timedEnabled&&NiuAutoSession.valid(it,t)}==true)
-            val vehicleWanted=speedMode!=SpeedMode.GPS&&(aa||baseDemand.enabled||mode==GpsMode.BATTERY_ONLY&&phone&&b!=null||NiuAutoSession.hold(t)||timedAa) 
+            // The presence window can initiate a bounded attempt; once a ride is active or
+            // fresh native motion is available, expiry alone is not a reason to end its GATT.
+            val presenceRide=presenceVehicleUntil>0&&(rideGate.admitted||motion?.kmh?.let{it>=2}==true)
+            val vehicleWanted=speedMode!=SpeedMode.GPS&&(aa||baseDemand.enabled||mode==GpsMode.BATTERY_ONLY&&phone&&b!=null||NiuAutoSession.hold(t)||timedAa||t<presenceVehicleUntil||presenceRide)
             manageVehicle(t,vehicleWanted)
             val normalDemand=speedHandoff.step(baseDemand,speedMode,verifiedVehicleSpeed.value,t,vehicleWaitingSince,manual||b?.power?.let{it>=100}==true)
             val routeEnabled=prefs.getBoolean("record_gps_route",false)
@@ -303,7 +307,7 @@ class MonitorService:Service(){
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
         if(intent?.action!=STOP&&!AssetSwitchCoordinator.connectionAllowed(this)){if(!foreground)stopSelf();return START_NOT_STICKY}
         when(intent?.action){
-            STOP -> {DashboardWeb.stop();stopSelf();return START_NOT_STICKY}
+            STOP -> {SmartPresence.suppressCurrentVisit(this);DashboardWeb.stop();stopSelf();return START_NOT_STICKY}
             WEB_ON -> {if(foreground)DashboardWeb.start(this);else stopSelf();return START_NOT_STICKY}
             WEB_OFF -> {DashboardWeb.stop();if(!foreground)stopSelf();return START_NOT_STICKY}
             OVERLAY_ON -> {if(foreground){overlay.show();overlay.render(data.value,now())}else stopSelf();return START_NOT_STICKY}
@@ -322,19 +326,31 @@ class MonitorService:Service(){
             RESET -> {lastEnergy=null;data.update{it.copy(km=0.0,wh=0.0,pairedKm=0.0,peakKw=null,history=emptyList(),extendedHistory=emptyList())};return START_NOT_STICKY}
         }
         if(intent?.action==AUTO_CONNECT){
-            val isCar=intent.getStringExtra("wake_source")==WakeSource.CAR.name
-            val allowed=intent.getBooleanExtra("wake_explicit",false)||prefs.getBoolean(if(isCar)"aa_auto_wake" else "auto_connect",true)
+            val source=intent.getStringExtra("wake_source")
+            val isCar=source==WakeSource.CAR.name
+            val isPresence=source==WakeSource.PRESENCE.name
+            val allowed=if(isPresence)SmartPresence.settings(this).enabled
+                else intent.getBooleanExtra("wake_explicit",false)||prefs.getBoolean(if(isCar)"aa_auto_wake" else "auto_connect",true)
             val target=AutoWake.saved(this)
-            if(!allowed||target==null||LocalBackup.state.value.busy||ConfigBackup.state.value.busy){
+            if(!allowed||target==null||LocalBackup.state.value.busy||ConfigBackup.state.value.busy||
+                (isPresence&&!SmartPresence.beginDelivery(this,intent))){
                 AutoWake.stage("自动连接已取消/无已保存设备")
                 if(!foreground)stopSelf()
                 return START_NOT_STICKY
             }
-            if(!startMonitor())return START_NOT_STICKY
-            if(AutoWakePolicy.shouldConnect(target,address,scanning)){
+            val alreadyForeground=foreground
+            if(!startMonitor()){
+                if(isPresence)SmartPresence.finishDelivery(this,intent,false)
+                return START_NOT_STICKY
+            }
+            // If a manual/AA start won the race, don't replace an existing monitor,
+            // scan, current ride/charge or connection. This is the normal AUTO_CONNECT path.
+            if(isPresence&&!alreadyForeground)presenceVehicleUntil=now()+SmartPresence.VEHICLE_WINDOW_MS
+            if((!isPresence||!alreadyForeground)&&AutoWakePolicy.shouldConnect(target,address,scanning)){
                 selectAddress(target,null)
                 AutoWake.stage("已唤醒 · 正在连接已保存 BMS")
             }else AutoWake.stage("已唤醒 · 保留原连接/扫描")
+            if(isPresence)SmartPresence.finishDelivery(this,intent,true)
             return START_NOT_STICKY
         }
         if(!startMonitor())return START_NOT_STICKY
