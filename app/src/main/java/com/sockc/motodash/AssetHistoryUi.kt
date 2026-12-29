@@ -67,6 +67,9 @@ import kotlinx.coroutines.withContext
     val bills by ChargeBills.state.collectAsState();val links by ChargeGrouping.state.collectAsState()
     val totals=remember(snapshot,battery,bills,links){snapshot.index.summarize(snapshot.records,AssetHistoryFilter(battery=battery),bills,links)}
     val counters by produceState<AssetCounterSummary?>(null,snapshot,battery){value=withContext(Dispatchers.IO){runCatching{AssetCounterHistory.read(c,snapshot.index,battery)}.getOrNull()}}
+    val cellHistory by produceState<List<OwnedEvidence<CellSnapshot>>?>(null,snapshot,battery){
+        value=withContext(Dispatchers.IO){runCatching{AssetHistoryReader.health(c,snapshot,battery,System.currentTimeMillis())}.getOrNull()}
+    }
     val corrections by produceState<CorrectionTotals?>(null,snapshot,battery){
         val now=System.currentTimeMillis()
         value=withContext(Dispatchers.IO){runCatching{AssetHistoryReader.correctionTotals(AssetHistoryReader.corrections(c,snapshot,battery,HistoryWindow((now-30L*86400000).coerceAtLeast(0L),now)))}.getOrNull()}
@@ -77,6 +80,7 @@ import kotlinx.coroutines.withContext
             Text("电池完整历史 · 所有采集来源",fontSize=13.sp)
             Text("骑行 ${totals.totals.rides} 次 · ${n(totals.totals.km)} km · 充入 ${n(totals.totals.chargedWh/1000)} kWh",fontSize=12.sp)
             counters?.let{Text("累计计数证据：${it.periods.size} 周期 · 充 ${n(it.reportedInAh)} / 放 ${n(it.reportedOutAh)} Ah（不重复计入实测）",fontSize=11.sp)}
+            cellHistory?.let{rows->Text("近7天电芯健康样本：${rows.size} 条 · 最大压差 ${rows.maxOfOrNull{it.value.delta}?:"—"} mV",fontSize=11.sp)}
             corrections?.let{Text("近30天容量修正：${it.groups} 组 · 净 ${n(it.net)} Ah（非真实充放电）",fontSize=11.sp)}
         }
     }

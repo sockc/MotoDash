@@ -38,12 +38,13 @@ private fun AssetCatalog.status(ref:AssetRef):String=when(ref.kind){
         installedOn(b.id)?.let{name(AssetRef(AssetKind.VEHICLE,it.vehicle))}?: "未装车").joinToString(" · ")}
     AssetKind.DEVICE->{val d=devices.single{it.id==ref.id};if(d.archivedAt!=null)"已归档"else bound(d.id)?.let{name(it.owner)}?:"未绑定"}
 }
-@Composable internal fun AssetManagementLive(catalog:AssetCatalog,stopped:Boolean,onView:()->Unit={}){
+internal data class AssetDiscoveredDevice(val kind:HardwareKind,val name:String,val address:String)
+@Composable internal fun AssetManagementLive(catalog:AssetCatalog,stopped:Boolean,onView:()->Unit={},discovered:List<AssetDiscoveredDevice> = emptyList()){
     val c=LocalContext.current
     val scope=rememberCoroutineScope()
     var busy by remember{mutableStateOf(false)}
     var error by remember{mutableStateOf<String?>(null)}
-    AssetManagementPanel(catalog,stopped&&!busy,{command->
+    AssetManagementPanel(catalog,stopped&&!busy,discovered){command->
         if(!busy){
             busy=true
             scope.launch{
@@ -53,11 +54,11 @@ private fun AssetCatalog.status(ref:AssetRef):String=when(ref.kind){
                 busy=false
             }
         }
-    })
+    }
     if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
     error?.let{message->AlertDialog(onDismissRequest={error=null},title={Text("资产操作")},text={Text(message)},confirmButton={TextButton({error=null}){Text("关闭")}})}
 }
-@Composable internal fun AssetManagementPanel(catalog:AssetCatalog,editable:Boolean,onCommand:(AssetCommand)->Unit){
+@Composable internal fun AssetManagementPanel(catalog:AssetCatalog,editable:Boolean,discovered:List<AssetDiscoveredDevice> = emptyList(),onCommand:(AssetCommand)->Unit){
     var adding by rememberSaveable{mutableStateOf(false)}
     var form by remember{mutableStateOf<AssetKind?>(null)}
     var detail by remember{mutableStateOf<AssetRef?>(null)}
@@ -92,7 +93,7 @@ private fun AssetCatalog.status(ref:AssetRef):String=when(ref.kind){
             DeviceLink(title){adding=false;form=kind}
         }}
     },confirmButton={TextButton({adding=false}){Text("取消")}})
-    (form?:edit?.kind)?.let{kind->AssetEditor(kind,catalog,edit,onDismiss={form=null;edit=null},onSave={cmd->form=null;edit=null;onCommand(cmd)})}
+    (form?:edit?.kind)?.let{kind->AssetEditor(kind,catalog,edit,discovered,onDismiss={form=null;edit=null},onSave={cmd->form=null;edit=null;onCommand(cmd)})}
     detail?.let{ref->
         val archived=when(ref.kind){AssetKind.VEHICLE->v.singleOrNull{it.id==ref.id}?.archivedAt;AssetKind.BATTERY->b.singleOrNull{it.id==ref.id}?.archivedAt;AssetKind.DEVICE->devices.singleOrNull{it.id==ref.id}?.archivedAt}!=null
         AlertDialog(onDismissRequest={detail=null},title={Text(catalog.name(ref))},text={
@@ -129,6 +130,7 @@ private fun AssetCatalog.status(ref:AssetRef):String=when(ref.kind){
                 if(!archived){
                     OutlinedButton({edit=ref;detail=null},enabled=editable,modifier=Modifier.fillMaxWidth()){Text("编辑档案")}
                     TextButton({request("归档该资产？历史仍可查看。",AssetCommand.Archive(ref));detail=null},enabled=editable){Text("归档")}
+                    if(ref in catalog.emptyDeletable)TextButton({request("删除从未使用的空档案？不存在历史或关联；身份将保留删除标记，不会重复使用。",AssetCommand.DeleteEmpty(ref));detail=null},enabled=editable){Text("删除空档案",color=MaterialTheme.colorScheme.error)}
                 }else OutlinedButton({request("恢复该资产档案？",AssetCommand.Restore(ref));detail=null},enabled=editable){Text("恢复档案")}
             }
         },confirmButton={TextButton({detail=null}){Text("关闭")}})
@@ -156,7 +158,7 @@ private fun AssetCatalog.status(ref:AssetRef):String=when(ref.kind){
     confirm?.let{(message,command)->AlertDialog(onDismissRequest={confirm=null},title={Text("确认资产操作")},text={Text(message)},
         confirmButton={TextButton({confirm=null;onCommand(command)},enabled=editable){Text("确认")}},dismissButton={TextButton({confirm=null}){Text("取消")}})}
 }
-@Composable private fun AssetEditor(kind:AssetKind,catalog:AssetCatalog,ref:AssetRef?,onDismiss:()->Unit,onSave:(AssetCommand)->Unit){
+@Composable private fun AssetEditor(kind:AssetKind,catalog:AssetCatalog,ref:AssetRef?,discovered:List<AssetDiscoveredDevice>,onDismiss:()->Unit,onSave:(AssetCommand)->Unit){
     val vehicle=catalog.vehicles.firstOrNull{it.id==ref?.id}
     val battery=catalog.batteries.firstOrNull{it.id==ref?.id}
     val device=catalog.devices.firstOrNull{it.id==ref?.id}
@@ -166,17 +168,25 @@ private fun AssetCatalog.status(ref:AssetRef):String=when(ref.kind){
     var voltage by remember{mutableStateOf((vehicle?.nominalMv?:battery?.nominalMv)?.let{(it/1000.0).toString()}?:"")}
     var capacity by remember{mutableStateOf(battery?.ratedMah?.let{(it/1000.0).toString()}?:"")}
     var chemistry by remember{mutableStateOf(battery?.chemistry?:"")}
+    var nominalEnergy by remember{mutableStateOf(battery?.nominalWh?.let{(it/1000.0).toString()}?:"")}
+    var parallel by remember{mutableStateOf(battery?.parallel?.toString()?:"")}
+    var odometer by remember{mutableStateOf(vehicle?.odometerBaselineMeters?.let{(it/1000.0).toString()}?:"")}
+    fun dateText(t:Long?)=t?.let{java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString()}?:""
+    var manufactured by remember{mutableStateOf(dateText(battery?.manufacturedAt))}
+    var enabledAt by remember{mutableStateOf(dateText(battery?.enabledAt))}
     var series by remember{mutableStateOf(battery?.series?.toString()?:"")}
     var hardware by remember{mutableStateOf(device?.kind?:HardwareKind.BMS)}
     var protocol by remember{mutableStateOf(device?.protocol?:"")}
     var address by remember{mutableStateOf(device?.bluetoothAddress?:"")}
     var error by remember{mutableStateOf<String?>(null)}
     fun scaled(raw:String)=raw.trim().takeIf{it.isNotEmpty()}?.let{val n=it.toDouble();require(n.isFinite()&&n>0&&n<1000000);(n*1000).toInt()}
+    fun date(raw:String)=raw.trim().takeIf{it.isNotEmpty()}?.let{java.time.LocalDate.parse(it).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()}
+    fun odometerMeters()=odometer.trim().takeIf{it.isNotEmpty()}?.let{val n=it.toDouble();require(n.isFinite()&&n>=0&&n<=10000000);(n*1000).toLong()}
     fun command():AssetCommand{
         val now=System.currentTimeMillis();val n=AssetRules.name(name)
         return when(kind){
-            AssetKind.VEHICLE->if(vehicle==null)AssetCommand.AddVehicle(VehicleAsset(name=n,brand=brand,model=model,nominalMv=scaled(voltage),createdAt=now))else AssetCommand.EditVehicle(vehicle.copy(name=n,brand=brand,model=model,nominalMv=scaled(voltage)))
-            AssetKind.BATTERY->if(battery==null)AssetCommand.AddBattery(BatteryAsset(name=n,brand=brand,model=model,chemistry=chemistry,nominalMv=scaled(voltage),ratedMah=scaled(capacity),series=series.trim().takeIf{it.isNotEmpty()}?.toInt(),createdAt=now))else AssetCommand.EditBattery(battery.copy(name=n,brand=brand,model=model,chemistry=chemistry,nominalMv=scaled(voltage),ratedMah=scaled(capacity),series=series.trim().takeIf{it.isNotEmpty()}?.toInt()))
+            AssetKind.VEHICLE->if(vehicle==null)AssetCommand.AddVehicle(VehicleAsset(name=n,brand=brand,model=model,nominalMv=scaled(voltage),odometerBaselineMeters=odometerMeters(),createdAt=now))else AssetCommand.EditVehicle(vehicle.copy(name=n,brand=brand,model=model,nominalMv=scaled(voltage)))
+            AssetKind.BATTERY->if(battery==null)AssetCommand.AddBattery(BatteryAsset(name=n,brand=brand,model=model,chemistry=chemistry,nominalMv=scaled(voltage),ratedMah=scaled(capacity),nominalWh=scaled(nominalEnergy),series=series.trim().takeIf{it.isNotEmpty()}?.toInt(),parallel=parallel.trim().takeIf{it.isNotEmpty()}?.toInt(),manufacturedAt=date(manufactured),enabledAt=date(enabledAt),createdAt=now))else AssetCommand.EditBattery(battery.copy(name=n,brand=brand,model=model,chemistry=chemistry,nominalMv=scaled(voltage),ratedMah=scaled(capacity),nominalWh=scaled(nominalEnergy),series=series.trim().takeIf{it.isNotEmpty()}?.toInt(),parallel=parallel.trim().takeIf{it.isNotEmpty()}?.toInt(),manufacturedAt=date(manufactured),enabledAt=date(enabledAt)))
             AssetKind.DEVICE->if(device==null)AssetCommand.AddDevice(DeviceAsset(kind=hardware,name=n,protocol=protocol,bluetoothAddress=address.trim().takeIf{it.isNotEmpty()},createdAt=now))else AssetCommand.EditDevice(device.copy(name=n,protocol=protocol))
         }
     }
@@ -187,13 +197,23 @@ private fun AssetCatalog.status(ref:AssetRef):String=when(ref.kind){
                 OutlinedTextField(brand,{brand=it},label={Text("品牌（可选）")},singleLine=true)
                 OutlinedTextField(model,{model=it},label={Text("型号（可选）")},singleLine=true)
                 OutlinedTextField(voltage,{voltage=it},label={Text("标称电压 V")},singleLine=true)
+                if(kind==AssetKind.VEHICLE)OutlinedTextField(odometer,{odometer=it},label={Text("已有累计里程 km")},singleLine=true,enabled=vehicle==null)
             }
             if(kind==AssetKind.BATTERY){
                 OutlinedTextField(capacity,{capacity=it},label={Text("标称容量 Ah")},singleLine=true)
                 OutlinedTextField(series,{series=it},label={Text("串数")},singleLine=true)
+                OutlinedTextField(parallel,{parallel=it},label={Text("并数")},singleLine=true)
                 OutlinedTextField(chemistry,{chemistry=it},label={Text("电芯类型")},singleLine=true)
+                OutlinedTextField(nominalEnergy,{nominalEnergy=it},label={Text("标称能量 kWh")},singleLine=true)
+                OutlinedTextField(manufactured,{manufactured=it},label={Text("生产日期 YYYY-MM-DD")},singleLine=true)
+                OutlinedTextField(enabledAt,{enabledAt=it},label={Text("启用日期 YYYY-MM-DD")},singleLine=true)
             }
             if(kind==AssetKind.DEVICE){
+                if(device==null&&discovered.isNotEmpty())DeviceDisclosure("从已扫描设备填写","请确认自己的硬件"){
+                    discovered.distinctBy{it.kind to it.address}.forEach{candidate->DeviceLink(candidate.name,candidate.kind.label()+" · "+candidate.address.takeLast(5)){
+                        hardware=candidate.kind;name=candidate.name;address=candidate.address
+                    }}
+                }
                 if(device==null)HardwareKind.entries.forEach{h->Row(verticalAlignment=Alignment.CenterVertically){RadioButton(hardware==h,{hardware=h});Text(h.label())}}
                 else Text(device.kind.label())
                 OutlinedTextField(protocol,{protocol=it},label={Text("协议说明（可选）")},singleLine=true)

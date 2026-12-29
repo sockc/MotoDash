@@ -10,9 +10,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 /** UI-facing snapshot. Never substitutes a viewed battery for the active connection. */
 internal data class AssetCatalog(
     val vehicles:List<VehicleAsset>,val batteries:List<BatteryAsset>,val devices:List<DeviceAsset>,
-    val installations:List<BatteryInstallation>,val bindings:List<DeviceBinding>,val selection:AssetSelection
+    val installations:List<BatteryInstallation>,val bindings:List<DeviceBinding>,val selection:AssetSelection,
+    val emptyDeletable:Set<AssetRef> = emptySet()
 ){
-    val revision:String get()=MessageDigest.getInstance("SHA-256").digest(toString().toByteArray(Charsets.UTF_8))
+    val revision:String get()=MessageDigest.getInstance("SHA-256").digest(copy(emptyDeletable=emptySet()).toString().toByteArray(Charsets.UTF_8))
         .joinToString(""){"%02x".format(it.toInt() and 255)}
     fun installed(vehicle:AssetId)=installations.singleOrNull{it.vehicle==vehicle&&it.slot=="main"&&it.until==null}
     fun installedOn(battery:AssetId)=installations.singleOrNull{it.battery==battery&&it.until==null}
@@ -23,7 +24,11 @@ internal data class AssetCatalog(
         AssetKind.DEVICE->devices.firstOrNull{it.id==ref.id}?.name
     }?:"未知资产"
     companion object{
-        fun read(repo:AssetRepository)=AssetCatalog(repo.vehicles(),repo.batteries(),repo.devices(),repo.installations(),repo.bindings(),repo.selection())
+        fun read(repo:AssetRepository):AssetCatalog{
+            val vehicles=repo.vehicles();val batteries=repo.batteries();val devices=repo.devices()
+            val refs=vehicles.map{AssetRef(AssetKind.VEHICLE,it.id)}+batteries.map{AssetRef(AssetKind.BATTERY,it.id)}+devices.map{AssetRef(AssetKind.DEVICE,it.id)}
+            return AssetCatalog(vehicles,batteries,devices,repo.installations(),repo.bindings(),repo.selection(),refs.filter(repo::canDeleteEmpty).toSet())
+        }
     }
 }
 internal sealed interface AssetCommand{
@@ -41,6 +46,7 @@ internal sealed interface AssetCommand{
     data class Detach(val relation:AssetId):AssetCommand
     data class Bind(val device:AssetId,val owner:AssetRef,val replace:AssetId?=null):AssetCommand
     data class Unbind(val relation:AssetId):AssetCommand
+    data class DeleteEmpty(val ref:AssetRef):AssetCommand
     data class Archive(val ref:AssetRef):AssetCommand
     data class Restore(val ref:AssetRef):AssetCommand
 }
@@ -111,6 +117,7 @@ internal object AssetCatalogTransaction{
                     else repo.replaceDevice(old.id,d.id,at)
                 }
                 is AssetCommand.Unbind->repo.unbind(command.relation,at)
+                is AssetCommand.DeleteEmpty->repo.deleteEmpty(command.ref,at)
                 is AssetCommand.Archive->{
                     // Archived history may still be viewed; active installations
                     // and bindings require explicit removal, not silent detach.

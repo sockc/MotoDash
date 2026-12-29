@@ -9,13 +9,19 @@ import android.database.sqlite.SQLiteDatabase
  */
 internal object AssetSchema{
     const val VERSION=1
-    val tables=listOf("asset_meta","asset_vehicles","asset_batteries","asset_devices","asset_installations","asset_bindings","asset_selection","asset_events","asset_legacy_pack_aliases","asset_record_owners")
+    val tables=listOf("asset_meta","asset_vehicles","asset_batteries","asset_devices","asset_installations","asset_bindings","asset_selection","asset_events","asset_legacy_pack_aliases","asset_record_owners","asset_empty_tombstones")
     fun prepare(db:SQLiteDatabase){
         check(!db.inTransaction())
         db.setForeignKeyConstraintsEnabled(true)
         db.beginTransaction()
         try{
             ddl.forEach{db.execSQL(it)}
+            // Replace only the asset-row guard, not immutable relation/event guards.
+            for((table,kind) in listOf("asset_vehicles" to "VEHICLE","asset_batteries" to "BATTERY","asset_devices" to "DEVICE")){
+                db.execSQL("DROP TRIGGER IF EXISTS "+table+"_no_delete")
+                db.execSQL("CREATE TRIGGER IF NOT EXISTS "+table+"_no_delete BEFORE DELETE ON "+table+" WHEN NOT EXISTS(SELECT 1 FROM asset_empty_tombstones WHERE asset_id=OLD.id AND asset_kind='"+kind+"') BEGIN SELECT RAISE(ABORT,'asset history cannot be deleted'); END")
+                db.execSQL("CREATE TRIGGER IF NOT EXISTS "+table+"_deleted_id_guard BEFORE INSERT ON "+table+" WHEN EXISTS(SELECT 1 FROM asset_empty_tombstones WHERE asset_id=NEW.id) BEGIN SELECT RAISE(ABORT,'deleted identity cannot be reused'); END")
+            }
             db.execSQL("INSERT OR IGNORE INTO asset_meta(id,schema_version) VALUES(1,1)")
             db.execSQL("INSERT OR IGNORE INTO asset_selection(id) VALUES(1)")
             db.rawQuery("SELECT schema_version FROM asset_meta WHERE id=1",null).use{check(it.moveToFirst()&&it.getInt(0)==VERSION)}
@@ -47,6 +53,15 @@ internal object AssetSchema{
         """CREATE TABLE IF NOT EXISTS asset_record_owners(record_type TEXT NOT NULL,original_key TEXT NOT NULL,vehicle_id TEXT REFERENCES asset_vehicles(id),battery_id TEXT REFERENCES asset_batteries(id),device_id TEXT REFERENCES asset_devices(id),confidence TEXT NOT NULL CHECK(confidence IN ('CONFIRMED','LEGACY_UNCONFIRMED','UNKNOWN')),observed_ms INTEGER NOT NULL CHECK(observed_ms>0),PRIMARY KEY(record_type,original_key),CHECK(confidence!='CONFIRMED' OR (vehicle_id IS NOT NULL OR battery_id IS NOT NULL OR device_id IS NOT NULL)))""",
         """CREATE INDEX IF NOT EXISTS asset_record_vehicle ON asset_record_owners(vehicle_id,observed_ms)""",
         """CREATE INDEX IF NOT EXISTS asset_record_battery ON asset_record_owners(battery_id,observed_ms)""",
+        """CREATE TABLE IF NOT EXISTS asset_empty_tombstones(asset_id TEXT PRIMARY KEY NOT NULL,asset_kind TEXT NOT NULL CHECK(asset_kind IN ('VEHICLE','BATTERY','DEVICE')),deleted_ms INTEGER NOT NULL CHECK(deleted_ms>0))""",
+        """CREATE TRIGGER IF NOT EXISTS asset_empty_tombstone_guard BEFORE INSERT ON asset_empty_tombstones BEGIN
+            SELECT CASE WHEN EXISTS(SELECT 1 FROM asset_vehicles WHERE id=NEW.asset_id) OR EXISTS(SELECT 1 FROM asset_batteries WHERE id=NEW.asset_id) OR EXISTS(SELECT 1 FROM asset_devices WHERE id=NEW.asset_id)
+                THEN CASE WHEN (SELECT COUNT(*) FROM asset_events WHERE asset_id=NEW.asset_id OR related_id=NEW.asset_id)!=1 OR NOT EXISTS(SELECT 1 FROM asset_events WHERE asset_id=NEW.asset_id AND asset_kind=NEW.asset_kind AND kind='CREATE') THEN RAISE(ABORT,'not an empty asset') END
+                ELSE CASE WHEN (SELECT COUNT(*) FROM asset_events WHERE asset_id=NEW.asset_id OR related_id=NEW.asset_id)!=2 OR NOT EXISTS(SELECT 1 FROM asset_events WHERE asset_id=NEW.asset_id AND asset_kind=NEW.asset_kind AND kind='CREATE') OR NOT EXISTS(SELECT 1 FROM asset_events WHERE asset_id=NEW.asset_id AND asset_kind=NEW.asset_kind AND kind='DELETE_EMPTY' AND at_ms=NEW.deleted_ms) THEN RAISE(ABORT,'invalid empty tombstone') END
+            END;
+        END""",
+        """CREATE TRIGGER IF NOT EXISTS asset_empty_tombstone_no_update BEFORE UPDATE ON asset_empty_tombstones BEGIN SELECT RAISE(ABORT,'immutable empty tombstone'); END""",
+        """CREATE TRIGGER IF NOT EXISTS asset_empty_tombstone_no_delete BEFORE DELETE ON asset_empty_tombstones BEGIN SELECT RAISE(ABORT,'immutable empty tombstone'); END""",
         // Half-open [from,until) intervals: no historical overlap, including completed records.
         """CREATE TRIGGER IF NOT EXISTS asset_install_guard BEFORE INSERT ON asset_installations BEGIN
             SELECT CASE WHEN (SELECT archived_ms FROM asset_vehicles WHERE id=NEW.vehicle_id) IS NOT NULL OR (SELECT archived_ms FROM asset_batteries WHERE id=NEW.battery_id) IS NOT NULL THEN RAISE(ABORT,'archived asset') END;

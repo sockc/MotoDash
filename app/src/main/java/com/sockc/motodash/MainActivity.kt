@@ -818,7 +818,8 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     val assets=rememberAssetCatalog()
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)){
         if(assets!=null){
-            AssetManagementLive(assets,!d.active&&!vehicle.active,onViewBattery)
+            AssetManagementLive(assets,!d.active&&!vehicle.active,onViewBattery,
+                d.devices.map{AssetDiscoveredDevice(HardwareKind.BMS,it.name,it.address)}+vehicle.devices.map{AssetDiscoveredDevice(HardwareKind.VEHICLE_BLE,it.name,it.address)})
             DeviceDisclosure("当前连接操作","BMS / 原车"){VehiclePanel(vehicle,onVehicle);ConnectionPanel(d,live,onScan,onConnect,onStop)}
         }else{
             VehiclePanel(vehicle,onVehicle)

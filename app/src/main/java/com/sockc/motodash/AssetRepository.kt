@@ -176,6 +176,35 @@ internal class AssetRepository(private val db:SQLiteDatabase,private val insideM
         v.viewedBattery?.let{require(exists(AssetRef(AssetKind.BATTERY,it)))}
         check(db.update("asset_selection",values("vehicle_id" to v.vehicle,"monitored_battery_id" to v.monitoredBattery,"viewed_battery_id" to v.viewedBattery),"id=1",null)==1)
     }
+    /** Empty means no recorded lifecycle except creation, no current selection
+     * and no reference of any kind. Historical assets are archive-only. */
+    fun canDeleteEmpty(ref:AssetRef):Boolean{
+        if(!exists(ref,true))return false
+        val id=ref.id.value
+        val events=db.rawQuery("SELECT kind,asset_kind,asset_id FROM asset_events WHERE asset_id=? OR related_id=?",arrayOf(id,id)).use{q->
+            q.moveToFirst()&&q.getString(0)=="CREATE"&&q.getString(1)==ref.kind.name&&q.getString(2)==id&&!q.moveToNext()
+        }
+        if(!events)return false
+        val refs=mapOf(
+            "asset_selection" to listOf("vehicle_id","monitored_battery_id","viewed_battery_id"),
+            "asset_installations" to listOf("vehicle_id","battery_id"),
+            "asset_bindings" to listOf("vehicle_id","battery_id","device_id"),
+            "asset_legacy_pack_aliases" to listOf("battery_id","device_id"),
+            "asset_record_owners" to listOf("vehicle_id","battery_id","device_id"),
+            "asset_capture_scopes" to listOf("vehicle_id","battery_id","device_id"),
+            "asset_migration_refs" to listOf("vehicle_id","battery_id","device_id"),
+            "asset_migration_packs" to listOf("device_id"),
+            "asset_migration_run" to listOf("vehicle_id","battery_id","vehicle_device_id","battery_device_id"),
+            "asset_vehicle_profiles" to listOf("vehicle_id"))
+        return refs.none{(table,cols)->AssetHistoryIndex.exists(db,table)&&db.rawQuery("SELECT 1 FROM "+table+" WHERE "+cols.joinToString(" OR "){"$it=?"}+" LIMIT 1",Array(cols.size){id}).use{it.moveToFirst()}}
+    }
+    fun deleteEmpty(ref:AssetRef,at:Long)=tx{
+        require(canDeleteEmpty(ref)){"已有历史、配置或关联；只能归档"}
+        requireAfterLifecycle(ref,at)
+        insert("asset_empty_tombstones",values("asset_id" to ref.id,"asset_kind" to ref.kind.name,"deleted_ms" to AssetRules.time(at)))
+        check(db.delete(table(ref.kind),"id=?",arrayOf(ref.id.value))==1)
+        event("DELETE_EMPTY",ref,at)
+    }
     fun archive(ref:AssetRef,at:Long)=tx{
         requireLive(ref);requireAfterLifecycle(ref,at)
         check(db.update(table(ref.kind),values("archived_ms" to AssetRules.time(at)),"id=? AND archived_ms IS NULL",arrayOf(ref.id.value))==1)
@@ -211,7 +240,7 @@ internal class AssetRepository(private val db:SQLiteDatabase,private val insideM
     fun ownership(type:AssetRecordType,key:String):RecordOwnership?=read("SELECT * FROM asset_record_owners WHERE record_type=? AND original_key=?",arrayOf(type.name,key),::owned).singleOrNull()
     /** Exactly-once attachment of attribution; repeated identical replay is harmless, conflicting replay fails closed. */
     fun rememberOwnership(v:RecordOwnership)=tx{
-        require(v.originalKey.isNotBlank()&&v.originalKey.length<=512);AssetRules.time(v.observedAt)
+        require(v.originalKey.isNotBlank()&&v.originalKey.length<=8192);AssetRules.time(v.observedAt)
         val prior=ownership(v.type,v.originalKey)
         if(prior!=null){require(prior==v){"Conflicting historical attribution"};return@tx}
         if(v.confidence==OwnershipConfidence.CONFIRMED)when(v.type){

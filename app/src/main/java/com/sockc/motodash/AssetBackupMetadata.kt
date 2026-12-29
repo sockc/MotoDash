@@ -20,6 +20,7 @@ internal object AssetBackupMetadata{
         s("asset_installations","id vehicle_id battery_id slot from_ms until_ms","id","SSSSII"),
         s("asset_bindings","id device_id vehicle_id battery_id kind slot from_ms until_ms","id","SSSSSSII"),
         s("asset_events","id kind asset_kind asset_id related_id relation_id at_ms","id","SSSSSSI"),
+        s("asset_empty_tombstones","asset_id asset_kind deleted_ms","asset_id","SSI"),
         s("asset_legacy_pack_aliases","id legacy_pack battery_id device_id from_ms until_ms confidence evidence","id","SSSSIISS"),
         s("asset_record_owners","record_type original_key vehicle_id battery_id device_id confidence observed_ms","record_type original_key","SSSSSSI"),
         s("asset_capture_scopes","storage_key source vehicle_id battery_id device_id binding_id installation_id created_ms","storage_key","SSSSSSSI"),
@@ -54,7 +55,7 @@ internal object AssetBackupMetadata{
         when(t.name){
             "asset_devices"->{HardwareKind.valueOf(v.getAsString("kind"));require(AssetRules.validAddress(v.getAsString("bluetooth_address")))}
             "asset_record_owners"->{AssetRecordType.valueOf(v.getAsString("record_type"));OwnershipConfidence.valueOf(v.getAsString("confidence"))}
-            "asset_events"->AssetKind.valueOf(v.getAsString("asset_kind"))
+            "asset_events","asset_empty_tombstones"->AssetKind.valueOf(v.getAsString("asset_kind"))
             "asset_vehicle_profiles"->AssetVehicleProfiles.decode(v.getAsString("payload"))
             "asset_capture_scopes"->{
                 val scope=CaptureScope(CaptureSource.valueOf(v.getAsString("source")),v.getAsString("vehicle_id")?.let{AssetId.parse(it)},
@@ -128,8 +129,13 @@ internal object AssetBackupMetadata{
         // asset owner. A transferred historical scope must retain its exact IDs.
         val catalog=AssetCatalog.read(AssetRepository(db))
         val ids=(catalog.vehicles.map{AssetRef(AssetKind.VEHICLE,it.id)}+catalog.batteries.map{AssetRef(AssetKind.BATTERY,it.id)}+catalog.devices.map{AssetRef(AssetKind.DEVICE,it.id)}).toSet()
-        db.rawQuery("SELECT asset_kind,asset_id FROM asset_events",null).use{q->
-            while(q.moveToNext())require(AssetRef(AssetKind.valueOf(q.getString(0)),AssetId.parse(q.getString(1))) in ids)
+        val tombstones=mutableSetOf<AssetRef>()
+        db.rawQuery("SELECT asset_kind,asset_id FROM asset_empty_tombstones",null).use{q->while(q.moveToNext())tombstones+=AssetRef(AssetKind.valueOf(q.getString(0)),AssetId.parse(q.getString(1)))}
+        db.rawQuery("SELECT asset_kind,asset_id,kind FROM asset_events",null).use{q->
+            while(q.moveToNext()){
+                val ref=AssetRef(AssetKind.valueOf(q.getString(0)),AssetId.parse(q.getString(1)))
+                require(ref in ids||ref in tombstones&&q.getString(2) in setOf("CREATE","DELETE_EMPTY"))
+            }
         }
         require(fingerprint{export(db,false,it)}==expected){"资产备份回读校验失败"}
     }
