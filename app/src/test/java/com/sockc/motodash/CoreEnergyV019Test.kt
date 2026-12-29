@@ -23,7 +23,9 @@ class CoreEnergyV019Test {
         assertEquals(first.chargeAh,update.record.chargeAh,1e-8)
         assertEquals(first.seconds,update.record.seconds,0.0)
         val proof=update.record.evidence!!.chargeProof!!
-        assertEquals(5.0,proof.recoveredAh,1e-8)
+        assertEquals(0.0,proof.recoveredAh,1e-8)
+        assertEquals(5.0,proof.referenceAh,1e-8)
+        assertEquals(1,proof.unknownGaps)
         assertEquals(gap.toDouble(),proof.offlineSeconds,0.0)
         assertEquals(600L,proof.gapChargeSeconds)
         assertTrue(proof.inferred)
@@ -33,7 +35,8 @@ class CoreEnergyV019Test {
         val final=restored.detach()!!.record
         assertEquals(first.chargeAh+30.0/3600,final.chargeAh,1e-8)
         val d=ChargeContinuity.breakdown(final,listOf(final))
-        assertEquals(5.0,d.recoveredAh!!,1e-8)
+        assertEquals(0.0,d.recoveredAh!!,1e-8)
+        assertEquals(5.0,d.referenceAh!!,1e-8)
         assertEquals(1,d.gapCount)
     }
     @Test fun onlinePauseResumeAndMovementBoundary(){

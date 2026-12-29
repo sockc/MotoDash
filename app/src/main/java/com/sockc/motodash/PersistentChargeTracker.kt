@@ -11,6 +11,10 @@ data class ChargeProof(
 ){
     val open get()=phase==ChargePhase.CHARGING||phase==ChargePhase.PAUSED
 }
+/** Qualification is sampled with the actual physical endpoint, not read later from an
+ * unrelated engine checkpoint. Source is the bound acquisition scope (legacy device key
+ * when asset capture is dormant); it is never persisted or inferred from a name/RSSI. */
+internal data class ChargeCounterObservation(val source:String,val boot:Long?,val qualified:Boolean)
 internal data class ChargeUpdate(val record:SessionRecord,val point:SessionPoint?)
 /** Separate from the ride tracker. SQLite summary and optional actual sample are written atomically.
  * Rehydrated records never reuse the old sample as an integration baseline. */
@@ -19,12 +23,19 @@ internal class PersistentChargeTracker(private val ids:()->String={UUID.randomUU
     private var previous:SessionSample?=null
     private var lastSaved=0L
     private var persisted=false
+    private data class Endpoint(val session:String,val sample:SessionSample,val observation:ChargeCounterObservation)
+    private var endpoint:Endpoint?=null
+    private fun remember(s:SessionSample,observation:ChargeCounterObservation?){
+        endpoint=record?.let{r->observation?.let{Endpoint(r.id,s,it)}}
+    }
+    /** A conflicting physical interval has no qualified endpoint even if the session stays open. */
+    fun invalidateInterval():ChargeUpdate?=detach().also{endpoint=null}
     internal val captureRecord get()=record // Includes the unqualified initial interval for asset switch protection.
     val active get()=record?.takeIf{it.qualified&&previous!=null&&it.evidence?.chargeProof?.phase==ChargePhase.CHARGING}
     val present get()=record?.takeIf{it.qualified&&previous!=null&&it.evidence?.chargeProof?.open==true}
     fun restore(r:SessionRecord?){
         record=r?.takeIf{it.kind==SessionKind.CHARGE&&it.evidence?.chargeProof?.open==true}
-        previous=null;persisted=record!=null;lastSaved=record?.end?:0
+        previous=null;endpoint=null;persisted=record!=null;lastSaved=record?.end?:0
     }
     fun detach():ChargeUpdate?{
         val r=record;val p=previous;previous=null
@@ -34,20 +45,20 @@ internal class PersistentChargeTracker(private val ids:()->String={UUID.randomUU
     private fun strong(s:SessionSample)=s.power< -100&&s.current< -1
     private fun charging(s:SessionSample)=s.power< -10&&s.current< -.1
     private fun idle(s:SessionSample)=abs(s.current)<=.2&&abs(s.power)<=20
-    private fun start(s:SessionSample){
+    private fun start(s:SessionSample,observation:ChargeCounterObservation?){
         record=SessionRecord(ids(),s.pack,SessionKind.CHARGE,s.wall,s.wall,startSoc=s.soc,maxDelta=s.delta,maxTemp=s.temperature,
             dischargeAh=0.0,startIn=s.cumIn,endIn=s.cumIn,startOut=s.cumOut,endOut=s.cumOut,gapEnd=true,
             evidence=SessionEvidence.start(s.copy(fix=null)).copy(chargeProof=ChargeProof(),centeredBins=false))
-        previous=s;lastSaved=0L;persisted=false
+        previous=s;lastSaved=0L;persisted=false;remember(s,observation)
     }
     private fun close(phase:ChargePhase):ChargeUpdate?{
-        val r=record;val p=previous;record=null;previous=null
+        val r=record;val p=previous;record=null;previous=null;endpoint=null
         return r?.takeIf{it.qualified||persisted}?.let{
             val closed=it.copy(gapEnd=phase==ChargePhase.REVIEW,evidence=it.evidence?.let{e->e.copy(chargeProof=e.chargeProof?.copy(phase=phase))})
             ChargeUpdate(closed,p?.let{sample->point(closed,sample)})
         }
     }
-    fun step(s:SessionSample?,riding:Boolean,verifiedCounters:Boolean,billed:Set<String> = emptySet()):List<ChargeUpdate>{
+    fun step(s:SessionSample?,riding:Boolean,verifiedCounters:Boolean,billed:Set<String> = emptySet(),observation:ChargeCounterObservation?=null):List<ChargeUpdate>{
         if(s==null)return listOfNotNull(detach())
         val out=mutableListOf<ChargeUpdate>()
         if(!s.power.isFinite()||!s.current.isFinite()||s.wall<=0)return out
@@ -59,18 +70,22 @@ internal class PersistentChargeTracker(private val ids:()->String={UUID.randomUU
             close(if(r!=null&&(previous==null||s.wall-r.end>2500))ChargePhase.REVIEW else ChargePhase.COMPLETE)?.let(out::add);return out
         }
         if(r==null){
-            if(strong(s))start(s)
+            if(strong(s))start(s,observation)
             return out
         }
         val p=previous
         if(p!=null&&s.elapsed==p.elapsed)return out
         val dt=s.elapsed-(p?.elapsed?:s.elapsed)
         val wall=s.wall-r.end
-        val adjacent=p!=null&&dt in 1..2500&&wall>0&&abs(wall-dt)<=2000
+        val prior=endpoint
+        val sourceChanged=prior!=null&&observation!=null&&prior.observation.source!=observation.source
+        val priorBoot=prior?.observation?.boot;val currentBoot=observation?.boot
+        val changedBoot=priorBoot!=null&&currentBoot!=null&&priorBoot!=currentBoot
+        val adjacent=p!=null&&dt in 1..2500&&wall>0&&abs(wall-dt)<=2000&&!sourceChanged&&!changedBoot
         if(adjacent&&p!=null&&(listOf(p.cumIn to s.cumIn,p.cumOut to s.cumOut).any{(a,b)->a!=null&&b!=null&&b<a}||
             p.chargeCounterSeconds?.let{a->s.chargeCounterSeconds?.let{it<a}}==true)){
             close(ChargePhase.REVIEW)?.let(out::add)
-            if(strong(s))start(s)
+            if(strong(s))start(s,observation)
             return out
         }
         var proof=checkNotNull(r.evidence?.chargeProof)
@@ -81,16 +96,25 @@ internal class PersistentChargeTracker(private val ids:()->String={UUID.randomUU
             val counterTime=if(a!=null&&b!=null&&(b-a) in 0..(wall.coerceAtLeast(0)/1000+5))b-a else null
             // A long gap alone is not a boundary; contradictory/absent evidence is.
             // No discharge evidence does not prove a single external charge: mark inference.
-            if(delta==null||delta.output>.02||a!=null&&b!=null&&counterTime==null){
+            if(sourceChanged||delta==null||delta.output>.02||a!=null&&b!=null&&counterTime==null){
                 close(ChargePhase.REVIEW)?.let(out::add)
-                if(strong(s))start(s)
+                if(strong(s))start(s,observation)
                 return out
             }
+            // The saved session wall/counters must be EXACTLY the live physical endpoint.
+            // A restored record has no in-process endpoint and remains reference-only;
+            // an old engine qualification flag alone cannot reclassify a reboot/clock change.
+            val verifiedGap=verifiedCounters&&prior!=null&&observation!=null&&prior.session==r.id&&
+                prior.sample.pack==r.pack&&prior.sample.wall==r.end&&prior.sample.cumIn==r.endIn&&prior.sample.cumOut==r.endOut&&
+                prior.observation.source.isNotBlank()&&prior.observation.source==observation.source&&
+                prior.observation.qualified&&observation.qualified&&counterTime!=null&&
+                (delta.input<=.001000001||counterTime>0L&&charging(prior.sample)&&charging(s))&&
+                EngineGapClock.proven(prior.sample.wall,prior.sample.elapsed,prior.observation.boot,s.wall,s.elapsed,observation.boot,true)
             proof=proof.copy(offlineSeconds=proof.offlineSeconds+wall/1000.0,gaps=proof.gaps+1,
-                recoveredAh=proof.recoveredAh+if(verifiedCounters)delta.input else 0.0,
-                referenceAh=proof.referenceAh+if(verifiedCounters)0.0 else delta.input,
+                recoveredAh=proof.recoveredAh+if(verifiedGap)delta.input else 0.0,
+                referenceAh=proof.referenceAh+if(verifiedGap)0.0 else delta.input,
                 gapChargeSeconds=proof.gapChargeSeconds+(counterTime?:0),
-                unknownGaps=proof.unknownGaps+if(!verifiedCounters||counterTime==null)1 else 0,inferred=true)
+                unknownGaps=proof.unknownGaps+if(!verifiedGap||counterTime==null)1 else 0,inferred=true)
         }else if(p!=null){
             val hours=dt/3600000.0
             if(charging(p)&&charging(s)){
@@ -106,7 +130,7 @@ internal class PersistentChargeTracker(private val ids:()->String={UUID.randomUU
         val updated=r.copy(end=s.wall,seconds=r.seconds+measured.seconds,chargeAh=r.chargeAh+measured.inAh,chargeWh=r.chargeWh+measured.inWh,
             dischargeAh=(r.dischargeAh?:0.0)+measured.outAh,dischargeWh=r.dischargeWh+measured.outWh,endSoc=s.soc,endIn=s.cumIn,endOut=s.cumOut,
             maxDelta=maxOf(r.maxDelta,s.delta),maxTemp=maxOf(r.maxTemp,s.temperature),evidence=evidence)
-        record=updated;previous=s
+        record=updated;previous=s;remember(s,observation)
         if(updated.qualified&&(!persisted||s.wall-lastSaved>=15000||!adjacent||oldPhase!=proof.phase)){
             persisted=true;lastSaved=s.wall;out+=ChargeUpdate(updated,point(updated,s))
         }

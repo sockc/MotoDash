@@ -25,7 +25,9 @@ class EnergyPersistence019Test {
             SessionStore.save(c,u.record,u.point)
             val after=SessionStore.all(c).single{it.id==id}
             assertEquals(.25,after.chargeAh,1e-8)
-            assertEquals(.25,after.evidence!!.chargeProof!!.recoveredAh,1e-8)
+            assertEquals(0.0,after.evidence!!.chargeProof!!.recoveredAh,1e-8)
+            assertEquals(.25,after.evidence!!.chargeProof!!.referenceAh,1e-8)
+            assertEquals(1,after.evidence!!.chargeProof!!.unknownGaps)
             assertEquals(2,SessionStore.points(c,id).size)
             assertEquals(1,SessionStore.all(c).count{it.pack==pack})
             // Summary-only state changes cannot overwrite the recorded curve point.

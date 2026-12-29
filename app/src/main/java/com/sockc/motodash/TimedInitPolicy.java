@@ -27,6 +27,36 @@ final class TimedInitPolicy {
     // may continue beyond the initial six checks. New demand can reset the backoff.
     static long manualDelay(int checks){return Math.min(900000L,60000L*(1L<<Math.min(4,Math.max(0,checks-1))));}
     static boolean manualReviewAllowed(int checks,boolean aa,boolean wanted){return wanted&&(checks<6||aa);}
+    /** Separate process ownership from telemetry. Bound read-only observation even on AA.
+     * Genuine new demand may rearm after a minimum interval; repeated lock toggles
+     * must not create an unlimited Root poll loop. */
+    static final class ManualObservation {
+        static final int LIMIT=6;
+        static final long REARM_MS=60000L;
+        private int checks;
+        private long next=-1,lastEpisode=-1,pendingRearm=-1;
+        void enter(long now){checks=0;next=now+5000;lastEpisode=now;pendingRearm=-1;}
+        void clear(){checks=0;next=lastEpisode=pendingRearm=-1;}
+        void newDemand(long now){
+            if(checks<LIMIT||pendingRearm>=0)return;
+            pendingRearm=Math.max(now,lastEpisode+REARM_MS);
+        }
+        boolean due(long now,boolean wanted,boolean telemetryFresh){
+            if(!wanted)return false;
+            if(checks>=LIMIT&&pendingRearm>=0&&now>=pendingRearm){
+                enter(now);
+                next=now;
+            }
+            return checks<LIMIT&&next>=0&&now>=next&&!telemetryFresh;
+        }
+        void checked(long now){
+            checks++;
+            next=checks>=LIMIT?-1:now+(checks<=3?5000L:checks==4?15000L:30000L);
+        }
+        long nextAt(){return checks>=LIMIT?pendingRearm:next;}
+        int checks(){return checks;}
+        boolean sleeping(){return checks>=LIMIT&&pendingRearm<0;}
+    }
     static long runDeadline(long bornMs,int seconds){return bornMs+seconds(seconds)*1000L;}
     boolean exhausted(long now){return episode>=0&&(now-episode>=WINDOW_MS||attempts>=MAX_ATTEMPTS);}
     /** Continue a live AA session after a quiet budget window, even when no initial frame ever arrived. */

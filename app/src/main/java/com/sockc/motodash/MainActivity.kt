@@ -2402,11 +2402,13 @@ class DemoActivity:ComponentActivity(){
         Metric("BMS 原始剩余",fmt(raw?.remaining,3)+" Ah",Modifier.weight(1f))
     }
     Text("当前仪表："+selected.source+" · "+selected.confidence.label+(if(!live)" · 离线快照"else ""),fontSize=12.sp,color=muted)
+    if(s?.referenceOnly==true)
+        Text("Dash 独立参考：仅供趋势对照，不是已校准容量。选择 Dash 才会采用该参考；融合仍遵循安全优先。",fontSize=12.sp,color=amber)
+    if(raw?.protection?.let{p->p!=0L}==true||raw?.soc?.let{v->v<=10}==true)
+        Text("BMS 安全信息优先 · 原始电量/保护状态不由 Dash 估算替代",fontSize=12.sp,color=amber)
     s?.let{
         Text("Dash "+it.basis.label+" · "+it.confidence.label+" · 最后有效 "+formatBatteryTime(it.last.wall),fontSize=11.sp,color=muted)
-        Text("满充基准 "+(if(it.sinceFull)"有效" else "待重新确认")+" · 最近 "+(it.latestFull?.let{t->formatBatteryTime(t)}?:"—")+" · 固定预留 "+fmt(selected.reserveCapacity(prefs)?.times(prefs.reserve/100.0),2)+" Ah",fontSize=12.sp)
-        if(raw?.protection?.let{p->p!=0L}==true||raw?.soc?.let{v->v<=10}==true)
-            Text("BMS 安全信息优先 · 原始电量/保护状态不由 Dash 估算替代",fontSize=12.sp,color=amber)
+        Text("满充基准 "+(if(it.anchoredEstimate)"有效" else "待重新确认")+" · 最近 "+(it.latestFull?.let{t->formatBatteryTime(t)}?:"—")+" · 固定预留 "+fmt(selected.reserveCapacity(prefs)?.times(prefs.reserve/100.0),2)+" Ah",fontSize=12.sp)
         it.witness?.let{w->
             val counter=CounterReconciliation.between(w.start.wall,it.last.wall,w.start.inAh,w.start.outAh,it.last.inAh,it.last.outAh)
             Text("当前计数对账差 充/放 "+fmt(counter?.input?.minus(w.totals.input),3)+" / "+fmt(counter?.output?.minus(w.totals.output),3)+" Ah",fontSize=12.sp)
@@ -2430,7 +2432,7 @@ class DemoActivity:ComponentActivity(){
         }
         Text("累计实测 充/放 "+fmt(it.measured.input,3)+" / "+fmt(it.measured.output,3)+" Ah · "+fmt(it.measured.inWh/1000,3)+" / "+fmt(it.measured.outWh/1000,3)+" kWh",fontSize=12.sp)
         Text("计数恢复 充/放 "+fmt(it.recovered.input,3)+" / "+fmt(it.recovered.output,3)+" Ah · 待验证 "+fmt(it.reference.input,3)+" / "+fmt(it.reference.output,3)+" Ah",fontSize=12.sp)
-        Text("累计计数对账：充 "+(if(it.verifiedIn)"通过"else "待足量样本")+" · 放 "+(if(it.verifiedOut)"通过"else "待足量样本"),fontSize=11.sp,color=muted)
+        Text("当前计数资格（每次缺口仍需核验）：充 "+(if(it.verifiedIn)"通过"else "待足量样本")+" · 放 "+(if(it.verifiedOut)"通过"else "待足量样本"),fontSize=11.sp,color=muted)
         Text("静置模型 "+it.restEvidence.size+" 点（新核验 "+it.qualifiedRestCycles+" 个独立周期） · "+if(it.qualifiedRestCycles>=2)"需电压/温度匹配且多周期一致" else "样本积累中",fontSize=11.sp,color=muted)
         DetailDisclosure("容量校准与学习"){
             Text("仅正常使用。独立满充／正常使用下限需由你依据电池厂家或充电器确认；不要求放到底，不改变任何保护参数。",fontSize=12.sp,color=amber)

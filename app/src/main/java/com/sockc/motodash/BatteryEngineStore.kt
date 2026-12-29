@@ -49,6 +49,17 @@ object BatteryEngineStore {
         activePack?.let{k->state.value[k]?.let{persist(c,k,it)}}
         activePack=null
     }
+    /** A rejected/conflicting physical sample breaks the current estimation interval.
+     * No raw capacity or counters from that sample enter this checkpoint. */
+    @Synchronized fun invalidateInterval(c:Context,pack:String?){
+        if(!valid(pack))return
+        val k=pack!!
+        if(activePack==k)activePack=null
+        val previous=load(c,k)?:return
+        val next=BatteryEngine.invalidateInterval(previous)
+        state.value=state.value+(k to next)
+        persist(c,k,next)
+    }
     @Synchronized fun sample(c:Context,pack:String?,sample:EngineSample,rated:Double){
         if(!valid(pack)||!sample.valid)return
         val k=pack!!
@@ -123,7 +134,7 @@ object BatteryEngineCodec {
         EngineJumpKind.valueOf(j.getString("kind")),EngineJumpClass.valueOf(j.getString("classification")),EngineContext.valueOf(j.getString("context")),
         j.d("integratedAh"),j.d("counterNet"),j.d("independentBefore"),j.d("independentAfter"),j.getBoolean("voltageStable"),j.b("deltaStable"),j.b("temperatureStable"))
     private fun <T> array(items:List<T>,f:(T)->Any)=JSONArray().also{a->items.forEach{a.put(f(it))}}
-    fun encode(s:EngineState)=JSONObject().put("v",1).put("last",sample(s.last)).put("rated",s.rated).n("remaining",s.remaining)
+    fun encode(s:EngineState)=JSONObject().put("v",1).put("gapProofPolicy",87).put("last",sample(s.last)).put("rated",s.rated).n("remaining",s.remaining)
         .put("basis",s.basis.name).put("confidence",s.confidence.name).put("measured",amount(s.measured)).put("recovered",amount(s.recovered)).put("reference",amount(s.reference))
         .put("verifiedIn",s.verifiedIn).put("verifiedOut",s.verifiedOut).put("unknownGaps",s.unknownGaps).put("sinceFull",s.sinceFull)
         .put("lastFullAt",nullable(s.lastFullAt)).put("correctionSteps",s.correctionSteps).put("correctionNetAh",s.correctionNetAh)
@@ -144,9 +155,15 @@ object BatteryEngineCodec {
                 (!it.qualified||it.capacity!=null&&it.restMs?.let{t->t>=300000}==true))
         }}
         val events=items("events",120){a,i->val x=a.getJSONObject(i);EngineEvent(x.getLong("at"),x.getString("kind"),x.getString("reason"),x.d("before"),x.d("after"),x.d("input"),x.d("output"),if(x.isNull("previousAt"))null else x.getLong("previousAt"),x.optJSONObject("jump")?.let(::jump)).also{require(it.at>0&&it.kind.length<=80&&it.reason.length<=240)}}
+        // Legacy v1 checkpoints can retain flags across an unproved earlier gap.
+        // Preserve all recorded quantities, anchor, models and events, but requalify counters.
+        val currentGapPolicy=j.optInt("gapProofPolicy",0)==87
+        val priorIn=j.getBoolean("verifiedIn")
+        val priorOut=j.getBoolean("verifiedOut")
+        val priorWitness=j.optJSONObject("witness")?.let{CounterWitness(sample(it.getJSONObject("start")),amount(it.getJSONArray("totals")))}
         val s=EngineState(sample(j.getJSONObject("last")),rated,j.d("remaining"),BatteryBasis.valueOf(j.getString("basis")),BatteryConfidence.valueOf(j.getString("confidence")),
-            amount(j.getJSONArray("measured")),amount(j.getJSONArray("recovered")),amount(j.getJSONArray("reference")),j.getBoolean("verifiedIn"),j.getBoolean("verifiedOut"),
-            j.optJSONObject("witness")?.let{CounterWitness(sample(it.getJSONObject("start")),amount(it.getJSONArray("totals")))},
+            amount(j.getJSONArray("measured")),amount(j.getJSONArray("recovered")),amount(j.getJSONArray("reference")),currentGapPolicy&&priorIn,currentGapPolicy&&priorOut,
+            priorWitness.takeIf{currentGapPolicy},
             j.optJSONObject("cycle")?.let{EngineCycle(it.getLong("start"),amount(it.getJSONArray("measured")),amount(it.getJSONArray("recovered")),it.getBoolean("invalid"),it.getInt("gaps"))},
             ce,j.optJSONArray("rest")?.let{EngineRest(it.getLong(0),it.getDouble(1),it.getInt(2),it.optionalLong(3),it.optionalInt(4))},re,events,j.getInt("unknownGaps"),j.getBoolean("sinceFull"),
             j.l("lastFullAt"),j.optLong("correctionSteps",0L),j.d("correctionNetAh")?:0.0)

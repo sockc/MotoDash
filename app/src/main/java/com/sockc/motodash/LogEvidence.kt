@@ -3,6 +3,8 @@ package com.sockc.motodash
 /** Two labels may describe one physical sample. Missing optional evidence can be filled by
  * an identical measurement, but conflicting observed numbers are never reconciled. */
 internal object PhysicalSample {
+    const val CONFLICT_PREFIX="采样冲突"
+    fun conflict(p:BatteryLogPoint)=p.event.startsWith(CONFLICT_PREFIX)
     fun legacyReferenceOnly(p:BatteryLogPoint)=p.event=="自定义低续航提醒"&&p.ahChange==null&&p.integratedAh==null&&p.speed==null&&p.source.isBlank()
     private fun core(p:BatteryLogPoint)=p.copy(event="",speed=null,source="",cumIn=null,cumOut=null,ahChange=null,integratedAh=null)
     fun merge(a:BatteryLogPoint,b:BatteryLogPoint):BatteryLogPoint?{
@@ -39,6 +41,7 @@ internal class CanonicalLogStream(private val emit:(CanonicalLogSample)->Unit){
             val merged=PhysicalSample.merge(point!!,p)
             if(merged==null)conflict=true else point=merged
         }
+        conflict=conflict||PhysicalSample.conflict(p)
         reconnect=reconnect||p.event=="连接/恢复"
         reset=reset||p.event.startsWith("BMS 累计计数器重置")||CounterGapClassifier.clockBreak(p.event)
     }

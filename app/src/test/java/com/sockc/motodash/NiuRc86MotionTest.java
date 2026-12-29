@@ -45,6 +45,26 @@ public class NiuRc86MotionTest {
         assertFalse(t.needsObservation(50000,false));
         assertTrue(t.needsObservation(50000,true));
     }
+    @Test public void manualObservationIsIndependentAndBounded(){
+        TimedInitPolicy.ManualObservation m=new TimedInitPolicy.ManualObservation();
+        m.enter(10000);
+        assertFalse(m.due(15000,true,true));
+        assertFalse(m.due(15000,false,false));
+        for(int i=0;i<6;i++){
+            long at=m.nextAt();
+            assertTrue(m.due(at,true,false));
+            m.checked(at);
+        }
+        assertTrue(m.sleeping());
+        assertFalse(m.due(300000,true,false));
+        m.newDemand(300000);
+        assertFalse(m.due(299999,true,false));
+        assertTrue(m.due(300000,true,false));
+        m.checked(300000);
+        assertEquals(1,m.checks());
+        m.clear();
+        assertFalse(m.due(500000,true,false));
+    }
     @Test public void stopStatesDistinguishResidualAndUnverifiedFlag(){
         RootOps.State s=RootOps.parseVerifiedStopped(new RootOps.Result("fixture",43,"stopped=false\nprocesses=1\nmain=0 pushcore=1 child=0\n",""));
         assertFalse(s.verified);assertFalse(s.processesGone);assertEquals("PUSHCORE_ONLY",s.classification);

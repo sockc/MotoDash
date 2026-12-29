@@ -125,7 +125,7 @@ final class RootOps {
         // A focused-app fallback is only available inside a dark-screen guard,
         // never accepted as the current task while the phone is interactive.
         return (lockedFocus?darkPowerScript()+" || exit 63; ":"")+
-            "front=$(dumpsys activity activities | awk '"+
+            "activities=$(dumpsys activity activities) || exit 66; front=$(printf '%s\\n' \"$activities\" | awk '"+
             "/^[[:space:]]*Display #[0-9]+/ {d=$2} "+
             "d==\"#0\" && /(topResumedActivity|mResumedActivity)=ActivityRecord/ {seen++; for(i=1;i<NF;i++) if($i==\"u0\"){p=$(i+1); t=$(i+2); sub(/^t/, \"\", t); sub(/}.*/, \"\", t); if(p ~ /^[A-Za-z0-9_.]+\\/[A-Za-z_$.][A-Za-z0-9_$.]*$/ && t ~ /^[0-9]+$/){v=p \":\" t; "+(lockedFocus?"if(p !~ /^(android|com\\.android\\.systemui|com\\.android\\.keyguard)\\//){if(!found[v]++) {n++; result=v}}":"if(!found[v]++) {n++; result=v}")+" valid++}}} "+
             (lockedFocus?"d==\"#0\" && /mFocusedApp=ActivityRecord/ {fs++; for(i=1;i<NF;i++) if($i==\"u0\"){p=$(i+1); t=$(i+2); sub(/^t/, \"\", t); sub(/}.*/, \"\", t); if(p ~ /^[A-Za-z0-9_.]+\\/[A-Za-z_$.][A-Za-z0-9_$.]*$/ && t ~ /^[0-9]+$/){v=p \":\" t; if(p !~ /^(android|com\\.android\\.systemui|com\\.android\\.keyguard)\\// && !focus[v]++){fn++; fr=v} fv++}}} ":"")+
@@ -133,18 +133,40 @@ final class RootOps {
             (lockedFocus?"else if(fn==1 && fv==fs) print fr; ":"")+
             "else exit 1}') || exit 61; ";
     }
+    /** Force-stop proof must distinguish a recognized empty physical display
+     * from absent, ambiguous, malformed or failed dumpsys. Neither an omitted
+     * task line nor a second parse failure proves no user task. */
+    static String guardedForegroundScript(boolean lockedFocus){
+        return (lockedFocus?darkPowerScript()+" || exit 63; ":"")+
+            "activities=$(dumpsys activity activities) || exit 66; "+
+            "front=$(printf '%s\\n' \"$activities\" | awk '"+
+            "/^[[:space:]]*Display #[0-9]+/ {d=$2; if(d==\"#0\") physical++; next} "+
+            "d==\"#0\" && /(topResumedActivity|mResumedActivity|mFocusedApp)=/ {"+
+            "focus=($0 ~ /mFocusedApp=/); "+
+            "if(focus) fs++; else rs++; "+
+            "if($0 ~ /(topResumedActivity|mResumedActivity|mFocusedApp)=null[[:space:]]*$/){if(focus) fnil++; else rnil++; next} "+
+            "ok=0; for(i=1;i<NF;i++) if($i==\"u0\"){p=$(i+1); t=$(i+2); sub(/^t/,\"\",t);sub(/}.*/,\"\",t); "+
+            "if(p ~ /^[A-Za-z0-9_.]+\\/[A-Za-z_$.][A-Za-z0-9_$.]*$/ && t ~ /^[0-9]+$/){ok++; v=p \":\" t; "+
+            "if(p ~ /^(android|com\\.android\\.systemui|com\\.android\\.keyguard)\\//){if(focus) fkey++; else rkey++} "+
+            "else if(focus){if(!fseen[v]++){fc++; fr=v}} else if(!rseen[v]++){rc++; rr=v}}} "+
+            "if(ok!=1) bad++; } "+
+            "END{if(physical!=1 || bad || rc>1 || fc>1) exit 61; "+
+            "if(rc==1){if(fc==1 && fr!=rr) exit 61; print rr; exit 0} "+
+            (lockedFocus?"if(fc==1){print fr; exit 0} if(rs>0 && fs>0 && rs==rnil+rkey && fs==fnil+fkey && fnil==fs) exit 65; ":"if(rs>0 && rs==rnil) exit 65; ")+
+            "exit 61}') || exit $?; ";
+    }
     Task foreground(){return parseTask(run(foregroundScript()+"printf 'front=%s\\n' \"$front\"",5));}
     static final class TaskCheck {
         final Task task;final String reason;
         TaskCheck(Task t,String r){task=t;reason=r;}
     }
     TaskCheck foregroundTimedCheck(){
-        Result r=run(foregroundScript()+"printf 'front=%s\\n' \"$front\"",2);
+        Result r=run(guardedForegroundScript(false)+"printf 'front=%s\\n' \"$front\"",2);
         Task task=parseTask(r);
-        return new TaskCheck(task,task!=null?"EXACT_PHYSICAL_TASK":r.code==61?"NO_UNIQUE_PHYSICAL_TASK":"ROOT_OR_PARSE_"+r.code);
+        return new TaskCheck(task,task!=null?"EXACT_PHYSICAL_TASK":r.code==65?"KNOWN_NO_PHYSICAL_TASK":r.code==61?"AMBIGUOUS_OR_UNRECOGNIZED_PHYSICAL_TASK":"ROOT_OR_PARSE_"+r.code);
     }
     Task foregroundTimed(){return foregroundTimedCheck().task;}
-    Task lockedFocusTimed(){return parseTask(run(foregroundScript(true)+"printf 'front=%s\\n' \"$front\"",2));}
+    Task lockedFocusTimed(){return parseTask(run(guardedForegroundScript(true)+"printf 'front=%s\\n' \"$front\"",2));}
     static String timedLauncherCommand(String component,String category,Task previous){return timedLauncherCommand(component,category,previous,false);}
     static String timedLauncherCommand(String component,String category,Task previous,boolean lockedFocus){
         String base=launcherCommand(component,category);
@@ -468,14 +490,16 @@ final class RootOps {
     static String stopTimedCohortGuardedCommand(String cohort,int uid,boolean locked,Task owned){
         String proof=timedCohortCommand(uid);
         if(proof==null||!validCohort(cohort)||owned!=null&&(!owned.valid()||!owned.niu()))return null;
-        String normal="("+foregroundScript()+"case \"$front\" in "+PKG+"/*) exit 63;; *) exit 0;; esac)";
+        String normal="("+guardedForegroundScript(false)+"case \"$front\" in "+PKG+"/*) exit 63;; *) exit 0;; esac)";
         String guard=normal+" || exit 63; ";
         if(locked){
             String exact=owned==null?"":"'"+owned.token()+"') exit 0;; ";
-            String focused="("+foregroundScript(true)+"case \"$front\" in "+exact+PKG+"/*) exit 63;; *) exit 0;; esac)";
-            guard=normal+"; first=$?; if [ $first -ne 0 ]; then "+darkPowerScript()+" || exit 63; "+
-                focused+"; second=$?; [ $second -eq 0 ] || { [ $first -eq 61 ] && [ $second -eq 61 ]; } || exit 63; "+
-                darkPowerScript()+" || exit 63; fi; ";
+            String focused="("+guardedForegroundScript(true)+"case \"$front\" in "+exact+PKG+"/*) exit 63;; *) exit 0;; esac)";
+            // No permissive double-parse-failure path. Even when a normal
+            // foreground is visible, verify the dark physical focus before
+            // stopping; a keyguard can obscure the user's official task.
+            guard=focused+"; second=$?; [ $second -eq 0 ] || [ $second -eq 65 ] || exit 63; "+
+                darkPowerScript()+" || exit 63; ";
         }
         return proof+"[ \"$cohort\" = '"+cohort+"' ] || exit 57; "+guard+"am force-stop --user 0 "+PKG;
     }

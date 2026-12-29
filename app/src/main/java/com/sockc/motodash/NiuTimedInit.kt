@@ -38,8 +38,8 @@ internal class NiuTimedInit(
     private var running=false
     private var manualEnded=false
     private var lastAa=false
-    private var nextManualCheck=0L
-    private var manualChecks=0
+    private val manualObservation=TimedInitPolicy.ManualObservation()
+    private var wasDemand=false
     private var wasDark=false
     private var wasMoving=false
     private var postAt=-1L
@@ -72,7 +72,7 @@ internal class NiuTimedInit(
     }
     fun attach(){
         detach()
-        attached=true;manualEnded=false;lastAa=false;nextManualCheck=0;manualChecks=0;wasDark=false;wasMoving=false;lastData=-1;lastSpeedAt=-1;nextReviewAt=0;preflightChecks=0;postAt=-1;postSpeed=0;postOther=0
+        attached=true;manualEnded=false;lastAa=false;manualObservation.clear();wasDemand=false;wasDark=false;wasMoving=false;lastData=-1;lastSpeedAt=-1;nextReviewAt=0;preflightChecks=0;postAt=-1;postSpeed=0;postOther=0
         policy.attach(now());policy.demand(true,now());admissionWakeUsed=false;prepareLockAdmission()
         if(!NiuAutoSession.rootBusy.get()&&demand())NiuAutoSession.holdUntil(now()+30000)
         h.post(tick)
@@ -115,38 +115,35 @@ internal class NiuTimedInit(
                 postState=when{postSpeed>=3->"SPEED_CONFIRMED";postOther>=3->"TELEMETRY_CONFIRMED";now()-postAt>=15000->"WAITING_FOR_RIDE";else->"WAITING_SILENT"})
         }
     }
-    private fun review(){
+    fun reviewExternal(t:Long,motion:VehicleMotionPolicy.Decision){
+        h.removeCallbacks(tick)
+        review(t,motion)
+    }
+    private fun review(t:Long=now(),motion:VehicleMotionPolicy.Decision=VehicleMotion.assess(t)){
         val g=currentGrant()?:return
         if(!attached)return
-        if(!eligible()){h.postDelayed(tick,2000);return}
-        val t=now()
+        if(!eligible())return
         prepareLockAdmission()
         val wanted=demand()
         val darkNow=locked()&&dark()
-        val motion=VehicleMotion.assess(t)
         val movingNow=motion.moving()
-        val keyguard=c.getSystemService(KeyguardManager::class.java)
-        val screen=c.getSystemService(PowerManager::class.java)?.isInteractive
-        val due=if(manualEnded)nextManualCheck else nextReviewAt
-        val u=NiuAutoSession.ui.value
-        val rootDue=if(!running&&wanted&&due>0&&policy.needsObservation(t,movingNow)) (due-t).coerceAtLeast(0) else -1L
-        val updated=u.copy(movement=motion.state.name,movementEvidence=motion.reason,screenInteractive=screen,
-            keyguardLocked=keyguard?.isKeyguardLocked,deviceLocked=keyguard?.isDeviceLocked,nextReviewMs=rootDue)
-        if(updated!=u)NiuAutoSession.ui.value=updated
-        if(manualEnded&&((darkNow&&!wasDark)||(movingNow&&!wasMoving&&aa()))&&manualChecks>=6){
-            manualChecks=0;nextManualCheck=t
-        }
-        wasDark=darkNow;wasMoving=movingNow
         val activeAa=aa()
-        if(activeAa&&!lastAa){
-            if(manualEnded){manualChecks=0;nextManualCheck=t}
-            else policy.resume(t)
+        if(manualEnded&&((darkNow&&!wasDark)||(movingNow&&!wasMoving&&wanted)||(activeAa&&!lastAa)||(wanted&&!wasDemand))){
+            manualObservation.newDemand(t)
         }
+        wasDark=darkNow;wasMoving=movingNow;wasDemand=wanted
+        if(activeAa&&!lastAa&&!manualEnded)policy.resume(t)
         lastAa=activeAa
-        if(manualEnded&&!running&&t>=nextManualCheck&&wanted&&policy.needsObservation(t,movingNow)&&
-            (lastSpeedAt<0||t-lastSpeedAt>=TimedInitPolicy.LOSS_MS)&&NiuAutoSession.rootBusy.compareAndSet(false,true)){
+        val evidenceAt=if(movingNow)lastSpeedAt else lastData
+        val telemetryFresh=evidenceAt>=0&&t-evidenceAt in 0L until TimedInitPolicy.LOSS_MS
+        val manualDue=manualEnded&&manualObservation.due(t,wanted,telemetryFresh)
+        val next=if(manualEnded)manualObservation.nextAt() else nextReviewAt
+        val rootDue=if(!running&&wanted&&next>0&&(manualEnded&&!telemetryFresh||!manualEnded&&policy.needsObservation(t,movingNow))) (next-t).coerceAtLeast(0) else -1L
+        val u=NiuAutoSession.ui.value
+        if(u.nextReviewMs!=rootDue)NiuAutoSession.ui.value=u.copy(nextReviewMs=rootDue)
+        if(manualDue&&!running&&NiuAutoSession.rootBusy.compareAndSet(false,true)){
             val gen=generation
-            manualChecks=(manualChecks+1).coerceAtMost(20);nextManualCheck=t+TimedInitPolicy.reviewDelay(manualChecks,true)
+            manualObservation.checked(t)
             Thread({
                 val state=runCatching{OfficialLaunch.resolve(c).takeIf{it.valid()}?.let{RootOps(c.cacheDir).verifyTimed(it.uid)}}.getOrNull()
                 h.post{
@@ -154,22 +151,24 @@ internal class NiuTimedInit(
                     if(attached&&gen==generation&&currentGrant()===g){
                         NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(rootState=state?.classification?:"ROOT_UNAVAILABLE")
                         if(state?.verified==true){
-                            manualEnded=false;manualChecks=0;preflightChecks=0;nextReviewAt=now();policy.resume(now())
+                            manualEnded=false;manualObservation.clear();preflightChecks=0;nextReviewAt=now();policy.resume(now())
                             log("官方已由用户停止 · 恢复按需监听")
-                        }else if(manualChecks<=2||manualChecks%5==0){
-                            log("官方保留用户使用 · 只读复核 "+(state?.diagnostic?:"核验不可用")+" · 下次 ${((nextManualCheck-now()).coerceAtLeast(0))/1000}s")
+                        }else if(manualObservation.sleeping()){
+                            log("官方保留用户使用或状态未知 · 有界复核结束，等待新的车机/移动/锁屏需求")
+                        }else if(manualObservation.checks()<=2||manualObservation.checks()%5==0){
+                            log("官方保留用户使用 · 只读复核 "+(state?.diagnostic?:"核验不可用")+" · 下次 ${((manualObservation.nextAt()-now()).coerceAtLeast(0))/1000}s")
                         }
                     }
                 }
             },"niu-manual-review").start()
         }
-        if(wanted&&!manualEnded&&!running&&activeAa&&policy.canRenewAa(t,moving(t)))policy.resume(t)
+        if(wanted&&!manualEnded&&!running&&activeAa&&policy.canRenewAa(t,movingNow))policy.resume(t)
         if(postAt>=0&&t-postAt>=15000&&postSpeed<3&&postOther<3&&NiuAutoSession.ui.value.postState=="WAITING_SILENT")
             NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(postState=if(lastData<postAt)"WAITING_NO_VALID_DATA" else "WAITING_FOR_RIDE")
-        if(!running&&!manualEnded&&wanted&&t>=nextReviewAt&&admitted(t)&&policy.shouldLaunch(t,moving(t),activeAa)&&
+        if(!running&&!manualEnded&&wanted&&t>=nextReviewAt&&admitted(t)&&policy.shouldLaunch(t,movingNow,activeAa)&&
             !NiuAutoSession.rootBusy.get()){
             // A recent valid notification suppresses a launch unless speed is missing during evidence of motion.
-            if((lastSpeedAt<0||t-lastSpeedAt>=TimedInitPolicy.LOSS_MS)&&(lastData<0||t-lastData>=TimedInitPolicy.LOSS_MS||moving(t))){
+            if((lastSpeedAt<0||t-lastSpeedAt>=TimedInitPolicy.LOSS_MS)&&(lastData<0||t-lastData >=TimedInitPolicy.LOSS_MS||movingNow))){
                 val seconds=NiuAutoSettings.stopSeconds(c)
                 if(NiuAutoSession.deadline(g)-t>=seconds*1000L+40000&&
                     NiuAutoSession.rootBusy.compareAndSet(false,true)){
@@ -183,10 +182,11 @@ internal class NiuTimedInit(
                 }
             }
         }
-        if(attached&&currentGrant()!=null){
-            val next=if(manualEnded)nextManualCheck else nextReviewAt
-            val delay=if(!running&&wanted&&next>t&&next-t<=3000L) (next-t).coerceIn(250L,1000L) else 2000L
-            h.postDelayed(tick,delay)
+        // VehicleProbeService owns the periodic link/motion/recovery loop.
+        // Keep only near-deadline expedited review on this handler.
+        if(attached&&currentGrant()!=null&&!running&&wanted){
+            val due=if(manualEnded)manualObservation.nextAt() else nextReviewAt
+            if(due>t&&due-t<=3000L&&(!manualEnded||!telemetryFresh))h.postDelayed(tick,(due-t).coerceIn(250L,1000L))
         }
     }
     fun requestNow(){
@@ -195,7 +195,7 @@ internal class NiuTimedInit(
         if(lastData>=0&&now()-lastData<TimedInitPolicy.LOSS_MS){log("已有有效原车数据 · 无需启动");return}
         if(!NiuAutoSession.rootBusy.compareAndSet(false,true)){log("已有 Root 操作");return}
         if(NiuAutoSettings.timedRemaining(c)>0){NiuAutoSession.rootBusy.set(false);log("启动频率保护 · 稍后重试");return}
-        manualEnded=false;runAttempt(g,NiuAutoSettings.stopSeconds(c),true)
+        manualEnded=false;manualObservation.clear();runAttempt(g,NiuAutoSettings.stopSeconds(c),true)
     }
     private fun runAttempt(g:NiuAutoSession.Grant,seconds:Int,manualRequest:Boolean=false){
         running=true
@@ -453,13 +453,13 @@ internal class NiuTimedInit(
                     if(actualRequest||uncertainRequest)policy.launch(launchRequestedAt.coerceAtLeast(started))
                     if(actualRequest||uncertainRequest)preflightChecks=0 else preflightChecks=(preflightChecks+1).coerceAtMost(20)
                     nextReviewAt=now()+(if(actualRequest||uncertainRequest)TimedInitPolicy.COOLDOWN_MS else TimedInitPolicy.reviewDelay(preflightChecks,false))
-                    if(manual){manualEnded=true;manualChecks=0;nextManualCheck=now()+5000;policy.abandon()}
+                    if(manual){manualEnded=true;manualObservation.enter(now());policy.abandon()}
                     val old=NiuAutoSession.ui.value
                     NiuAutoSession.ui.value=old.copy(launches=old.launches+(if(actualLaunch)1 else 0),
                         launchRequests=old.launchRequests+(if(actualRequest)1 else 0),
                         launchFailures=old.launchFailures+(if(actualRequest&&!actualLaunch)1 else 0),
                         launchUncertain=old.launchUncertain+(if(uncertainRequest)1 else 0),
-                        nextReviewMs=(if(manual)nextManualCheck else nextReviewAt)-now(),
+                        nextReviewMs=(if(manual)manualObservation.nextAt() else nextReviewAt)-now(),
                         preflightReason=preflightReason,proofDetail=proofDetail,rootState=rootState)
                     if(verified){
                         postAt=stoppedAt;postSpeed=0;postOther=0;postUiAt=-1

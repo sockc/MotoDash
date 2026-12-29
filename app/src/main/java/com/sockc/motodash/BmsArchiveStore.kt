@@ -198,10 +198,10 @@ object BmsArchiveStore{
     }
     fun chargeCounterCheck(context:Context,r:SessionRecord):Double?{
         val d=db(context).readableDatabase
-        fun nearest(at:Long):Pair<Double,Long>?=d.rawQuery("SELECT cum_in,at FROM telemetry WHERE pack=? AND cum_in IS NOT NULL AND at BETWEEN ? AND ? ORDER BY ABS(at-?) LIMIT 1",arrayOf(r.pack,(at-5000).toString(),(at+5000).toString(),at.toString())).use{c->if(c.moveToFirst())c.getDouble(0) to c.getLong(1) else null}
+        fun nearest(at:Long):Pair<Double,Long>?=d.rawQuery("SELECT t.cum_in,t.at FROM telemetry t WHERE t.pack=? AND t.cum_in IS NOT NULL AND t.at BETWEEN ? AND ? AND NOT EXISTS (SELECT 1 FROM telemetry c WHERE c.pack=t.pack AND c.at=t.at AND c.event LIKE '采样冲突%') ORDER BY ABS(t.at-?) LIMIT 1",arrayOf(r.pack,(at-5000).toString(),(at+5000).toString(),at.toString())).use{c->if(c.moveToFirst())c.getDouble(0) to c.getLong(1) else null}
         val a=nearest(r.start)?:return null;val b=nearest(r.end)?:return null
         if(b.second<=a.second)return null
-        val reset=d.rawQuery("SELECT 1 FROM telemetry WHERE pack=? AND at BETWEEN ? AND ? AND event LIKE 'BMS 累计计数器重置%' LIMIT 1",arrayOf(r.pack,a.second.toString(),b.second.toString())).use{it.moveToFirst()}
+        val reset=d.rawQuery("SELECT 1 FROM telemetry WHERE pack=? AND at BETWEEN ? AND ? AND (event LIKE 'BMS 累计计数器重置%' OR event LIKE '采样冲突%' OR event='采样基准变化 · 不跨段核算') LIMIT 1",arrayOf(r.pack,a.second.toString(),b.second.toString())).use{it.moveToFirst()}
         return if(reset)null else AdvancedMeasure.delta(a.first,b.first)
     }
     fun saveLog(context:Context,pack:String,log:AntLog,at:Long){

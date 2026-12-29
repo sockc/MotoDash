@@ -89,11 +89,12 @@ class CounterGapRc85Test{
         val tracker=PersistentChargeTracker{"charge-1"}
         fun sample(t:Long)=SessionSample(pack,t,at+t,0.0,-958.375,-12.5,66,6,16,cumIn=100.0+12.5*t/3600000,cumOut=213.09,
             voltage=76.67,remaining=88.996,chargeCounterSeconds=1000+t/1000)
-        (0L..31L).forEach{tracker.step(sample(it*1000),false,true)}
+        val observed=ChargeCounterObservation("same-scope",10L,true)
+        (0L..31L).forEach{tracker.step(sample(it*1000),false,true,observation=observed)}
         val prior=tracker.captureRecord!!
         val a=p(prior.end,prior.endIn!!)
         val t=38400L
-        tracker.step(sample(t),false,true)
+        tracker.step(sample(t),false,true,observation=observed)
         val after=tracker.captureRecord!!
         val b=p(after.end,after.endIn!!)
         val d=CounterGapClassifier.classify(pack,a,b,CounterGapContext(BatteryLogRecoveryReason.SAMPLE_GAP,CounterGapCharge.from(prior,after),CounterGapClock(a.at,7400)))!!
@@ -101,7 +102,7 @@ class CounterGapRc85Test{
         assertEquals(prior.chargeAh,after.chargeAh,1e-9)
         assertEquals(prior.chargeWh,after.chargeWh,1e-9)
         assertEquals(12.5*7400/3600000.0,after.evidence!!.chargeProof!!.recoveredAh,1e-9)
-        tracker.step(sample(t+1000),false,true)
+        tracker.step(sample(t+1000),false,true,observation=observed)
         val next=tracker.captureRecord!!
         assertEquals(prior.chargeAh+12.5/3600.0,next.chargeAh,1e-9)
         assertEquals(after.evidence!!.chargeProof!!.recoveredAh,next.evidence!!.chargeProof!!.recoveredAh,1e-9)

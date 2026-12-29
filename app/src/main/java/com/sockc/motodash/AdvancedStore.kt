@@ -11,9 +11,11 @@ data class AdvancedState(val run:CapacityRun?=null,val reports:List<CapacityRun>
 object AdvancedStore{
     val state=MutableStateFlow<Map<String,AdvancedState>>(emptyMap())
     private val last=mutableMapOf<String,MeasureSample>()
+    private data class Endpoint(val sample:MeasureSample,val observation:ChargeCounterObservation)
+    private val endpoints=mutableMapOf<String,Endpoint>()
     private val persisted=mutableMapOf<String,Long>()
     private var activePack:String?=null
-    @Synchronized fun invalidate(){state.value=emptyMap();last.clear();persisted.clear();activePack=null}
+    @Synchronized fun invalidate(){state.value=emptyMap();last.clear();endpoints.clear();persisted.clear();activePack=null}
     private fun prefs(c:Context)=c.getSharedPreferences("motodash_advanced_v1",Context.MODE_PRIVATE)
     private fun JSONObject.n(k:String)=if(isNull(k))null else optDouble(k).takeIf{it.isFinite()}
     private fun runJson(r:CapacityRun)=JSONObject().apply{
@@ -73,16 +75,26 @@ object AdvancedStore{
     @Synchronized fun pause(c:Context){
         activePack?.let{k->state.value[k]?.let{save(c,k,it)};last.remove(k)};activePack=null
     }
-    @Synchronized fun sample(c:Context,k:String,p:MeasureSample){
+    @Synchronized internal fun invalidateInterval(c:Context,k:String){pause(c);endpoints.remove(k)}
+    @Synchronized internal fun invalidateAllIntervals(c:Context){pause(c);endpoints.clear()}
+    @Synchronized internal fun sample(c:Context,k:String,p:MeasureSample,observation:ChargeCounterObservation?=null){
         if(activePack!=k){pause(c);activePack=k}
         val s=load(c,k);if(s.error!=null)return
         val old=last[k];if(old!=null&&p.at==old.at)return
+        val prior=endpoints[k]
+        val sourceChanged=prior!=null&&observation!=null&&prior.observation.source!=observation.source
+        val priorBoot=prior?.observation?.boot;val currentBoot=observation?.boot
+        val changedBoot=priorBoot!=null&&currentBoot!=null&&priorBoot!=currentBoot
         last[k]=p
-        val m=AdvancedMeasure.between(old,p)
+        if(observation==null)endpoints.remove(k)else endpoints[k]=Endpoint(p,observation)
+        val m=if(sourceChanged||changedBoot)null else AdvancedMeasure.between(old,p)
         var r=s.run
         if(r!=null&&p.wall>=r.end){
-            val engine=BatteryEngineStore.load(c,k)
-            val verified=engine?.let{it.verifiedIn&&it.verifiedOut}==true
+            val verified=prior!=null&&observation!=null&&prior.sample.wall==r.end&&
+                prior.sample.battery.counters.chargeAh==r.endIn&&prior.sample.battery.counters.dischargeAh==r.endOut&&
+                prior.observation.source.isNotBlank()&&prior.observation.source==observation.source&&
+                prior.observation.qualified&&observation.qualified&&EngineGapClock.proven(prior.sample.wall,prior.sample.at,prior.observation.boot,
+                    p.wall,p.at,observation.boot,true)
             r=r.advance(p,m,verified)
         }
         var bins=s.bins

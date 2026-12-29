@@ -153,6 +153,7 @@ internal class NiuAutoInit(private val c:Context,private val h:Handler,private v
     }
     // A lock/unlock broadcast changes launch admission, never revokes in-flight ownership.
     fun screenChanged(userPresent:Boolean=false){timed.screenChanged(userPresent)}
+    fun reviewTimed(at:Long,motion:VehicleMotionPolicy.Decision){if(link!=null&&NiuAutoSession.grant?.timedEnabled==true)timed.reviewExternal(at,motion)}
     fun frame(l:BluetoothGatt,value:ByteArray,speed:Boolean,at:Long){
         if(link!==l)return
         val oldOther=frameStats.qualifiedOther;frameStats.receive(value,at-subscribedAt)

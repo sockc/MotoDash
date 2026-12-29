@@ -22,6 +22,16 @@ data class EngineSample(val wall:Long,val at:Long,val current:Double,val voltage
         deltaMv?.let{it>=0}!=false&&minMv?.let{it in 0..10000}!=false&&maxMv?.let{it in 0..10000}!=false&&bootCount?.let{it>=0}!=false
     val hasCounters get()=inAh?.let{it.isFinite()&&it>=0}==true&&outAh?.let{it.isFinite()&&it>=0}==true
 }
+/** Proof applies to these exact endpoints, not to a previous counter-calibration flag.
+ * Unknown boot identity is acceptable only when the caller has uninterrupted live provenance. */
+object EngineGapClock {
+    fun proven(beforeWall:Long,beforeElapsed:Long,beforeBoot:Long?,afterWall:Long,afterElapsed:Long,afterBoot:Long?,continuous:Boolean):Boolean {
+        if(beforeWall<=0||afterWall<=beforeWall||beforeElapsed<0||afterElapsed<=beforeElapsed)return false
+        if(beforeBoot!=null&&afterBoot!=null&&beforeBoot!=afterBoot)return false
+        val sameBoot=beforeBoot!=null&&beforeBoot==afterBoot
+        return (continuous||sameBoot)&&abs((afterWall-beforeWall)-(afterElapsed-beforeElapsed))<=2000
+    }
+}
 data class EngineAmounts(val input:Double=0.0,val output:Double=0.0,val inWh:Double=0.0,val outWh:Double=0.0){
     val net get()=input-output
     operator fun plus(o:EngineAmounts)=EngineAmounts(input+o.input,output+o.output,inWh+o.inWh,outWh+o.outWh)
@@ -59,6 +69,10 @@ data class EngineState(val last:EngineSample,val rated:Double,val remaining:Doub
     val capacityEvidence:List<CapacityEvidence> = emptyList(),val rest:EngineRest?=null,val restEvidence:List<RestEvidence> = emptyList(),
     val events:List<EngineEvent> = emptyList(),val unknownGaps:Int=0,val sinceFull:Boolean=false,
     val lastFullAt:Long?=null,val correctionSteps:Long=0,val correctionNetAh:Double=0.0){
+    // Being numerically available is not proof that a reference is a calibrated estimate.
+    val anchoredEstimate get()=remaining!=null&&sinceFull&&confidence in setOf(BatteryConfidence.MEDIUM,BatteryConfidence.HIGH)&&
+        basis in setOf(BatteryBasis.FULL,BatteryBasis.INTEGRAL,BatteryBasis.COUNTER)
+    val referenceOnly get()=remaining!=null&&!anchoredEstimate
     val qualifiedRestCycles get()=restEvidence.filter{it.qualified}.map{it.cycle}.distinct().size
     val latestFull get()=lastFullAt?:events.lastOrNull{it.kind=="确认满充锚点"}?.at?:cycle?.start
     val learnedCapacity:Double? get(){
@@ -73,6 +87,7 @@ data class EngineState(val last:EngineSample,val rated:Double,val remaining:Doub
 }
 data class BatteryDisplay(val remaining:Double?,val capacity:Double?,val soc:Double?,val at:Long?,val source:String,val estimated:Boolean,
     val confidence:BatteryConfidence,val offline:Boolean,val learnedCapacity:Double?=null,val fallbackReason:String?=null,val calibrated:Boolean=false){
+    val independentReference get()=estimated&&remaining!=null&&(!calibrated||confidence !in setOf(BatteryConfidence.MEDIUM,BatteryConfidence.HIGH))
     val roundedSoc get()=soc?.roundToInt()?.coerceIn(0,100)
     fun reserveCapacity(p:RidePreferences)=RangeReserve.capacity(p.ratedAh,learnedCapacity)
     fun usableWh(p:RidePreferences)=RangeReserve.usableWh(remaining,reserveCapacity(p),p.nominalV,p.reserve)
@@ -159,10 +174,9 @@ object BatteryEngine{
         val a=old.last
         val sameBoot=a.bootCount!=null&&sample.bootCount!=null&&a.bootCount==sample.bootCount
         val differentBoot=a.bootCount!=null&&sample.bootCount!=null&&a.bootCount!=sample.bootCount
-        if(sample==a||continuous&&!differentBoot&&sample.at<=a.at)return old
-        // Equal physical endpoints on process restart are replay, not an offline energy interval.
-        if(sample.wall==a.wall&&sample.at==a.at&&sample.current==a.current&&sample.voltage==a.voltage&&
-            sample.remaining==a.remaining&&sample.soc==a.soc&&sample.inAh==a.inAh&&sample.outAh==a.outAh&&sample.cells==a.cells&&sample.protection==a.protection&&!differentBoot)return old
+        if(sample==a||!differentBoot&&(continuous||sameBoot)&&sample.at<=a.at)return old
+        // Equal clocks with different values cannot establish a new interval, even for legacy checkpoints.
+        if(!differentBoot&&sample.wall==a.wall&&sample.at==a.at)return old
         // A changed cell count or configured capacity is a new estimation baseline, not a capacity measurement.
         if(a.cells!=sample.cells||abs(old.rated-r)>.01){
             val next=initial(sample,r)
@@ -181,7 +195,7 @@ object BatteryEngine{
         // A legacy / unavailable boot count is not proof of a shared monotonic epoch
         // across a process restart. Preserve older checkpoints, but restore only a bounded
         // low-confidence reference unless the service remained continuous or boot matches.
-        val provenGapClock=!differentBoot&&clocksAgree&&(continuous||sameBoot)
+        val provenGapClock=EngineGapClock.proven(a.wall,a.at,a.bootCount,sample.wall,sample.at,sample.bootCount,continuous)
         val delta=if(timeConsistent)counters(a,sample)else null
         val reset=a.hasCounters&&sample.hasCounters&&(sample.inAh!!<a.inAh!!||sample.outAh!!<a.outAh!!)
         var s=old.copy(last=sample)
@@ -194,7 +208,8 @@ object BatteryEngine{
                 basis=if(known)BatteryBasis.COUNTER else if(accepted)BatteryBasis.COUNTER_REFERENCE else BatteryBasis.UNKNOWN,
                 confidence=if(known&&old.sinceFull&&old.confidence in setOf(BatteryConfidence.MEDIUM,BatteryConfidence.HIGH))BatteryConfidence.MEDIUM else if(accepted)BatteryConfidence.LOW else BatteryConfidence.UNKNOWN,
                 recovered=if(known)old.recovered+delta!! else old.recovered,reference=if(accepted&&!known)old.reference+delta!! else old.reference,
-                verifiedIn=old.verifiedIn&&!reset&&delta!=null,verifiedOut=old.verifiedOut&&!reset&&delta!=null,
+                // Historical counter qualification must not survive an unproved interval.
+                verifiedIn=old.verifiedIn&&provenGapClock&&!reset&&delta!=null,verifiedOut=old.verifiedOut&&provenGapClock&&!reset&&delta!=null,
                 cycle=old.cycle?.let{if(known)it.copy(recovered=it.recovered+delta!!,recoveredGaps=it.recoveredGaps+1)else it.copy(invalid=true)},
                 sinceFull=old.sinceFull&&known,rest=null,witness=if(sample.hasCounters)CounterWitness(sample)else null,
                 unknownGaps=old.unknownGaps+if(known)0 else 1)
@@ -301,6 +316,10 @@ object BatteryEngine{
             remaining=0.0,basis=BatteryBasis.INTEGRAL,confidence=BatteryConfidence.MEDIUM)
         return event(next,EngineEvent(s.last.wall,"确认正常使用下限","本次可用容量 "+net+" Ah；用户确认端点，不等于化学满容量",s.remaining,0.0))
     }
+    /** Preserve the last admitted state while invalidating the interval's proof.
+     * The next accepted observation is a new gap, never continuous integration. */
+    fun invalidateInterval(s:EngineState):EngineState=s.copy(verifiedIn=false,verifiedOut=false,witness=null,rest=null,
+        cycle=s.cycle?.copy(invalid=true))
     fun display(s:EngineState?,raw:Battery?,rawAt:Long?,mode:BatterySource,live:Boolean):BatteryDisplay{
         val freshState=s?.takeIf{!live||rawAt!=null&&abs(rawAt-it.last.wall)<=5000}
         val dash=freshState?.takeIf{it.remaining!=null}
@@ -315,13 +334,17 @@ object BatteryEngine{
             freshState==null->"独立采样过期"
             dash==null->"独立容量未知"
             !dash.sinceFull->"尚未校准满充"
-            dash.confidence !in setOf(BatteryConfidence.MEDIUM,BatteryConfidence.HIGH)->"独立可信度不足"
+            !dash.anchoredEstimate->"独立可信度不足"
             else->null
         }
         val useDash=(mode==BatterySource.DASH&&safety==null)||mode==BatterySource.FUSION&&fallback==null
         val learned=s?.learnedCapacity
         if(useDash)return BatteryDisplay(dash?.remaining,dash?.capacity,dash?.soc,dash?.last?.wall,
-            if(mode==BatterySource.FUSION)"融合 · "+(dash?.basis?.label?:"无数据") else "Dash · "+(dash?.basis?.label?:"无数据"),true,dash?.confidence?:BatteryConfidence.UNKNOWN,!live,learned,null,dash?.sinceFull==true)
-        return BatteryDisplay(raw?.remaining,raw?.capacity,raw?.soc?.toDouble(),rawAt,if(mode==BatterySource.FUSION)"融合 · BMS 参考"+(fallback?.let{" · "+it}?:"") else if(mode==BatterySource.DASH&&safety!=null)"BMS 安全优先 · "+safety else "BMS 原始",false,BatteryConfidence.LOW,!live,learned,fallback,dash?.sinceFull==true)
+            if(mode==BatterySource.FUSION)"融合 · "+(dash?.basis?.label?:"无数据") else when{
+                dash==null->"Dash · 无有效估算"
+                dash.referenceOnly->"Dash 独立参考 · "+dash.basis.label
+                else->"Dash · "+dash.basis.label
+            },true,dash?.let{if(it.referenceOnly)BatteryConfidence.LOW else it.confidence}?:BatteryConfidence.UNKNOWN,!live,learned,null,dash?.anchoredEstimate==true)
+        return BatteryDisplay(raw?.remaining,raw?.capacity,raw?.soc?.toDouble(),rawAt,if(mode==BatterySource.FUSION)"融合 · BMS 参考"+(fallback?.let{" · "+it}?:"") else if(mode==BatterySource.DASH&&safety!=null)"BMS 安全优先 · "+safety else "BMS 原始",false,BatteryConfidence.LOW,!live,learned,fallback,dash?.anchoredEstimate==true)
     }
 }

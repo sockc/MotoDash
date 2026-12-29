@@ -69,16 +69,25 @@ class VehicleProbeService:Service(){
     private val aaRecovery=VehicleAaRecoveryPolicy()
     private var lastSpeedAt=-1L
     private val reviewLink=object:Runnable{override fun run(){
-        smartInit.updateLinkPhase()
-        val motion=VehicleMotion.assess(now())
+        val at=now()
+        smartInit.updateLinkPhase(at)
+        val motion=VehicleMotion.assess(at)
         val kg=getSystemService(KeyguardManager::class.java)
         val u=NiuAutoSession.ui.value
         val current=u.copy(movement=motion.state.name,movementEvidence=motion.reason,screenInteractive=getSystemService(PowerManager::class.java)?.isInteractive,
             deviceLocked=kg?.isDeviceLocked,keyguardLocked=kg?.isKeyguardLocked)
         if(current!=u)NiuAutoSession.ui.value=current
-        recoverAa()
-        handler.postDelayed(this,2000L)
+        smartInit.reviewTimed(at,motion)
+        recoverAa(at,motion)
+        val d=MonitorService.data.value
+        val aa=d.active&&(d.aaConnected||AutoWake.carVisible.value)
+        val waiting=smartInitPending()
+        handler.postDelayed(this,if(aa||motion.possibleMotion()||waiting)2000L else 5000L)
     }}
+    private fun smartInitPending():Boolean{
+        val u=NiuAutoSession.ui.value
+        return NiuAutoSession.rootBusy.get()||u.authorized&&u.linkPhase in setOf("SUBSCRIBED_NO_FRAME","NOTIFICATION_STALE","RAW_FRAME_ONLY")&&u.nextReviewMs>=0
+    }
     private val prefs get()=getSharedPreferences("motodash",MODE_PRIVATE)
     private fun event(message:String){state.update{it.copy(events=(it.events+"+${(now()-it.startedAt).coerceAtLeast(0)} ms $message").takeLast(64))}}
     private fun now()=SystemClock.elapsedRealtime()
@@ -254,8 +263,7 @@ class VehicleProbeService:Service(){
     }
     /** Transport-only recovery while moving. Stationary silence never causes
      * reconnect; root owner and pending descriptor operations are not interrupted. */
-    private fun recoverAa(){
-        val t=now()
+    private fun recoverAa(t:Long,motion:VehicleMotionPolicy.Decision){
         val d=MonitorService.data.value
         val aa=d.active&&(d.aaConnected||AutoWake.carVisible.value)
         if(!aa||paused||!autoSubscribe||!managed.value){
@@ -271,7 +279,6 @@ class VehicleProbeService:Service(){
         val target=prefs.getString(SAVED_ADDRESS,null)
         if(target==null||target!=state.value.selectedAddress||target!=g.device.address||
             !runCatching{g.device.bondState==BluetoothDevice.BOND_BONDED}.getOrDefault(false))return
-        val motion=VehicleMotion.assess(t)
         val fresh=lastSpeedAt>=0&&t-lastSpeedAt in 0L..2999L
         val speedChannel=subscriptions.values.firstOrNull{NiuSpeedCandidate.matches(it.service.uuid.toString(),it.uuid.toString())}
         if(speedChannel==null)return // explicit unsubscribe is never undone.

@@ -64,6 +64,7 @@ internal object CounterGapClassifier{
         var result:BatteryLogPoint?=null
         for(p in bucket){
             if(PhysicalSample.legacyReferenceOnly(p))continue
+            if(PhysicalSample.conflict(p))return null
             result=if(result==null)p else PhysicalSample.merge(result,p)?:return null
         }
         return result

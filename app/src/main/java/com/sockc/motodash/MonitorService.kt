@@ -54,6 +54,16 @@ class MonitorService:Service(){
     private var lastPhysicalSpeed:SpeedReading?=null
     private var lastPhysicalWall=0L
     private var lastPhysicalClockConflict=false
+    private var lastPhysicalChargeObservation:ChargeCounterObservation?=null
+    private data class PhysicalFrame(val battery:Battery,val frame:ByteArray,val wall:Long,val speed:SpeedReading?)
+    private val admission=PhysicalAdmission<PhysicalFrame>({a,b->a.battery==b.battery},::commitPhysical)
+    // One callback per open acquisition bucket; guard queued work at disconnect/switch.
+    private val flushAdmission=object:Runnable{
+        override fun run(){
+            admission.flush(now())
+            if(admission.pending)handler.postDelayed(this,1L)
+        }
+    }
     /** Capture only actual decoded BLE data and the exact receive wall/monotonic pair.
      * These references are on the same handler as pack ownership and history sampling. */
     private fun latestPhysicalGapBaseline():CounterGapBaseline?{
@@ -146,7 +156,9 @@ class MonitorService:Service(){
             if(!foreground)return
             val t=now()
             val d=data.value
-            val b=d.battery?.takeIf{LiveHistory.fresh(t,d.batteryAt)}
+            // Hold the last valid displayed snapshot, but never use it for a new
+            // integration interval while the acquisition boundary is unresolved.
+            val b=d.battery?.takeIf{LiveHistory.fresh(t,d.batteryAt)&&!lastPhysicalClockConflict}
             if(b!=null)missingSince=null else if(missingSince==null)missingSince=t
             val mode=gpsMode()
             val manual=manualWake()
@@ -174,7 +186,8 @@ class MonitorService:Service(){
             val wall=System.currentTimeMillis()
             // Recording modes affect rides only; charge and battery health remain independent.
             val historySpeed=speed?.takeIf{it.source!=SpeedSource.VEHICLE||t-it.at<=1500}
-            if(b!=null&&k!=null)AdvancedStore.sample(this@MonitorService,k,MeasureSample(d.batteryAt,wall-(t-d.batteryAt),b,historySpeed,allow))else AdvancedStore.pause(this@MonitorService)
+            val observed=lastPhysicalChargeObservation?.takeIf{b!=null&&d.batteryAt==lastBatteryAt}
+            if(b!=null&&k!=null&&lastPhysicalWall>0L&&d.batteryAt==lastBatteryAt)AdvancedStore.sample(this@MonitorService,k,MeasureSample(d.batteryAt,lastPhysicalWall,b,historySpeed,allow),observed)else AdvancedStore.pause(this@MonitorService)
             val sample=if(b!=null&&k!=null)SessionSample(k,t,wall,historySpeed?.kmh,b.power.toDouble(),b.current,b.soc,b.delta,(b.temperatures+listOf(b.mos,b.balanceTemp)).maxOrNull()?:b.mos,historySpeed?.source,b.counters.chargeAh,b.counters.dischargeAh,b.voltage,b.remaining,routeFix?.takeIf{routeEnabled&&allow&&t-routeFixElapsed in 0..2999},b.counters.chargeSeconds,historySpeed?.takeIf{kotlin.math.abs(it.at-d.batteryAt)<=1500}?.let{d.batteryAt}) else null
             val logPoints=if(b!=null&&k!=null&&lastBatteryAt==d.batteryAt&&lastBattery==b&&lastPhysicalWall>0L&&!lastPhysicalClockConflict)
                 batteryLog.step(k,d.batteryAt,lastPhysicalWall,b,lastPhysicalSpeed,allow)
@@ -190,9 +203,9 @@ class MonitorService:Service(){
                 PersistentChargeTracker().apply{restore(latest?.takeIf{it.id !in ChargeBills.state.value})}
             }else null
             val modelPack=if(AssetCaptureRuntime.ENABLED)AssetModelKeys.engine(assetBms?.scope)else k
-            val verified=modelPack?.let{BatteryEngineStore.load(this@MonitorService,it)}?.let{it.verifiedIn&&it.verifiedOut}==true
             val priorCharge=charges?.captureRecord
-            charges?.step(sample?.copy(elapsed=d.batteryAt,wall=wall-(t-d.batteryAt)),allow&&tracker.liveRide!=null,verified,ChargeBills.state.value.keys)?.forEach(::saveCharge)
+            charges?.step(sample?.takeIf{lastPhysicalWall>0L&&d.batteryAt==lastBatteryAt}?.copy(elapsed=d.batteryAt,wall=lastPhysicalWall),
+                allow&&tracker.liveRide!=null,observed?.qualified==true,ChargeBills.state.value.keys,observed)?.forEach(::saveCharge)
             if(k!=null&&logPoints.isNotEmpty())BmsArchiveStore.saveTelemetry(this@MonitorService,k,logPoints,deliverNotices=true,
                 gapContext=CounterGapContext(batteryLog.recoveryReason,CounterGapCharge.from(priorCharge,charges?.captureRecord),
                      batteryLog.recoveryClock,batteryLog.recoveryBaseline,requirePhysicalClock=true))
@@ -256,7 +269,7 @@ class MonitorService:Service(){
                 }
             }
             val extended=LiveDetailPoint(t,wall,speed?.kmh,b?.power?.toDouble()?.div(1000),b?.voltage,b?.current,b?.soc?.toDouble(),b?.remaining,b?.delta?.toDouble(),b?.let{(it.temperatures+listOf(it.mos,it.balanceTemp)).maxOrNull()?.toDouble()},b?.mos?.toDouble())
-            data.update{v->v.copy(extendedHistory=LiveDetail.append(if(v.pack==k)v.extendedHistory else emptyList(),extended),history=LiveHistory.append(v.history,LiveHistory.sample(v,t)),session=charges?.present?:tracker.active,tripLive=tracker.liveRide,pack=k,reminders=warning.active)}
+            data.update{v->v.copy(extendedHistory=LiveDetail.append(if(v.pack==k)v.extendedHistory else emptyList(),extended),history=LiveHistory.append(v.history,LiveHistory.sample(if(lastPhysicalClockConflict)v.copy(battery=null,batteryAt=0)else v,t)),session=charges?.present?:tracker.active,tripLive=tracker.liveRide,pack=k,reminders=warning.active)}
             if(data.value.overlay)overlay.render(data.value,t)
             handler.postDelayed(this,1000L)
         }
@@ -333,7 +346,7 @@ class MonitorService:Service(){
     }
     private fun selectAddress(target:String,channel:String?){
         if(!AssetSwitchCoordinator.bmsAllowed(this,target)){status("BMS 必须先绑定到当前监控电池");return}
-        if(address!=target)finishSession("连接目标变更")
+        if(address!=target){chargeTrackers.values.forEach{it.invalidateInterval()?.let(::saveCharge)};AdvancedStore.invalidateAllIntervals(this);finishSession("连接目标变更")}
         address=target;hasConnectionTarget.value=true;retry=0;profileIndex=0;snapshotAt=0L;reconnectSleeping=false;transportFailures=0;protocolFailures=0;sleepingStop=false;gpsPolicy.reset();missingSince=null
         val pack=SessionStore.pack(target)
         antChannel=AntChannel.parse(channel?:prefs.getString("ant_channel_"+pack,null))
@@ -343,6 +356,7 @@ class MonitorService:Service(){
         connect()
     }
     private fun scan(){
+        chargeTrackers.values.forEach{it.invalidateInterval()?.let(::saveCharge)};AdvancedStore.invalidateAllIntervals(this)
         address=null;hasConnectionTarget.value=false;reconnectSleeping=false;gpsPolicy.reset();closeLink();stopScan();data.update{it.copy(pack=null,devices=emptyList(),battery=null,batteryAt=0,status="扫描中…",logs=AntLogPage())}
         val scanner=runCatching{adapter.bluetoothLeScanner}.getOrNull()
         if(scanner==null){status("请开启蓝牙");return}
@@ -372,6 +386,7 @@ class MonitorService:Service(){
         data.update{it.copy(session=null,tripLive=null,recording=false,reminders=emptySet(),rideEndReason=if(wasRide)reason else it.rideEndReason)}
     }
     private fun closeLink(allowRideResume:Boolean=false){
+        handler.removeCallbacks(flushAdmission);admission.finish()
         pauseCharge();AdvancedStore.pause(this);resetBatteryLog(if(gatt!=null)BatteryLogRecoveryReason.TRANSPORT_CLOSED else BatteryLogRecoveryReason.SAMPLE_UNAVAILABLE);BatteryEngineStore.pause(this)
         flushSnapshot();generation++;pendingAt=0L;waitingMtu=false;profile=null;route=null;notifyCharacteristic=null;infoPending=false;linkRx=0;linkWrites=0
         val resume=allowRideResume&&rideGate.admitted&&tracker.liveRide!=null&&(if(AssetCaptureRuntime.ENABLED)tracker.liveRide?.pack==packKey else address?.let{SessionStore.pack(it)}==packKey)
@@ -380,7 +395,7 @@ class MonitorService:Service(){
             lastEnergy=null;RangeLearningStore.step(this,null,System.currentTimeMillis());reminders.reset()
             data.update{it.copy(session=tracker.active,tripLive=tracker.liveRide,reminders=emptySet())}
         }else finishSession(if(allowRideResume)"连接中断" else "监控停止或切换设备")
-        stopLogs("连接断开，保留已读取记录");ready=false;pending=false;lastWriteWasLog=false;characteristic=null;assembler.clear();lastBattery=null;lastBatteryAt=0;lastPhysicalSpeed=null;lastPhysicalWall=0L;lastPhysicalClockConflict=false
+        stopLogs("连接断开，保留已读取记录");ready=false;pending=false;lastWriteWasLog=false;characteristic=null;assembler.clear();lastBattery=null;lastBatteryAt=0;lastPhysicalSpeed=null;lastPhysicalWall=0L;lastPhysicalClockConflict=false;lastPhysicalChargeObservation=null
         AssetCaptureRuntime.close(assetBms);assetBms=null
         val old=gatt;gatt=null;runCatching{old?.disconnect();old?.close()};data.update{it.copy(battery=null,batteryAt=0)}
     }
@@ -527,48 +542,76 @@ class MonitorService:Service(){
                 continue
             }
             val b=AntProtocol.decode(frame)?:run{diag{it.copy(rejected=it.rejected+1)};null}?:continue
-            if(lastBatteryAt==0L){
-                AutoWake.stage("BMS 已收到有效实时数据")
-                val selected=route
-                val key=packKey
-                if(selected!=null&&key!=null){
-                    preferredRoute=selected.key;profileIndex=0
-                    prefs.edit().putString("ant_route_"+key+"_"+antChannel.name,selected.key).apply()
-                    diag{it.copy(events=(it.events+"有效实时帧: "+selected.label).takeLast(40))}
-                }
-            }
-            diag{it.copy(valid=it.valid+1,stage="LIVE")}
             val t=now()
-            val receivedWall=System.currentTimeMillis()
-            val duplicateTimestamp=lastBatteryAt>0L&&t==lastBatteryAt
-            val duplicateConflict=duplicateTimestamp&&(lastPhysicalClockConflict||lastBattery!=b)
-            if(duplicateConflict&&!lastPhysicalClockConflict){
-                lastPhysicalClockConflict=true
-                resetBatteryLog(BatteryLogRecoveryReason.CLOCK_RESET)
-            }
-            if(!duplicateTimestamp){
-                // Real acquisition gap can precede the slower history scheduler.
-                if(lastBatteryAt>0L&&lastPhysicalWall>0L){
-                    val clockChanged=t<lastBatteryAt||receivedWall<=lastPhysicalWall||
-                        kotlin.math.abs((receivedWall-lastPhysicalWall).toDouble()-(t-lastBatteryAt).toDouble())>2000
-                    if(clockChanged||t-lastBatteryAt>2500L)
-                        resetBatteryLog(if(clockChanged)BatteryLogRecoveryReason.CLOCK_RESET else BatteryLogRecoveryReason.SAMPLE_GAP)
-                }
-                lastPhysicalWall=receivedWall
-                lastPhysicalSpeed=selectedSpeed(t)?.takeIf{kotlin.math.abs(it.at-t)<=1500}
-            }
-            lastPhysicalClockConflict=duplicateConflict
-            lastBattery=b;lastBatteryAt=t;retry=0;transportFailures=0;protocolFailures=0
-            // Preserve existing snapshot/engine wall time semantics independently of log acquisition proof.
-            snapshotFrame=frame.copyOf();snapshotWall=receivedWall
-            val engineSample=EngineSample.from(snapshotWall,t,b,selectedSpeed(t)?.takeIf{t-it.at in 0..1500}?.kmh,rideGate.admitted,packKey?.let{chargeTrackers[it]?.active}!=null,BatteryEngineStore.bootIdentity(this))
-            val rated=AssetBatteryPreferences.read(this,packKey).ratedAh
-            if(AssetCaptureRuntime.ENABLED)assetBms?.scope?.takeIf{sc->AssetProjectionCache.current()?.catalog?.batteries?.any{it.id==sc.battery&&it.ratedMah!=null}==true}?.let{BatteryEngineStore.sampleAsset(this,it,engineSample,rated)}
-            else BatteryEngineStore.sample(this,packKey,engineSample,rated)
-            if(snapshotAt==0L||t-snapshotAt>=10000L){flushSnapshot();snapshotAt=t}
-            data.update{it.copy(battery=b,batteryAt=t,status="BMS 已连接")}
+            admission.offer(t,PhysicalFrame(b,frame.copyOf(),System.currentTimeMillis(),selectedSpeed(t)?.takeIf{abs(it.at-t)<=1500}))
+            handler.removeCallbacks(flushAdmission)
+            handler.postDelayed(flushAdmission,1L)
         }
     }}
+    private fun commitPhysical(t:Long,frames:List<PhysicalFrame>){
+        val first=frames.firstOrNull()?:return
+        if(!AssetCaptureRuntime.accepts(assetBms,first.wall))return
+        val key=packKey?:return
+        val modelPack=if(AssetCaptureRuntime.ENABLED)AssetModelKeys.engine(assetBms?.scope)else key
+        if(frames.size>1||t<=lastBatteryAt&&lastBatteryAt!=0L){
+            // No bucket member was used by the engine/snapshot/history yet. Make the
+            // interval unavailable to every accumulator, keep the last display snapshot,
+            // and preserve all conflicting evidence as explicitly NON-accounting rows.
+            lastPhysicalClockConflict=true;lastPhysicalChargeObservation=null
+            resetBatteryLog(BatteryLogRecoveryReason.CLOCK_RESET)
+            chargeTrackers[key]?.invalidateInterval()?.let(::saveCharge)
+            AdvancedStore.invalidateInterval(this,key)
+            tracker.step(null,keepRide=true,trackCharge=false).forEach{saveCaptured(it.record,it.point)}
+            lastEnergy=null;RangeLearningStore.step(this,null,first.wall)
+            BatteryEngineStore.invalidateInterval(this,modelPack)
+            val evidence=frames.flatMapIndexed{index,f->
+                val point=BatteryLogPoint.from(first.wall,f.battery,speed=f.speed)
+                listOf(point.copy(event=PhysicalSample.CONFLICT_PREFIX+" · 单调 "+t+" ms · 原始时间 "+f.wall+" · #"+(index+1)))+
+                    // A real reported BMS flag is still evidence; ambiguous numeric
+                    // readings may not resolve a previous protection or fuel gauge.
+                    UnifiedBatteryStatus.reported(f.battery).map{point.copy(event="BMS 首次观察 "+it)}
+            }
+            BmsArchiveStore.saveTelemetry(this,key,evidence,deliverNotices=true)
+            frames.firstOrNull{UnifiedBatteryStatus.low(it.battery)}?.let{f->
+                val at=first.wall;val lowKey=NoticeProjection.LOW_KEY
+                val event=evidence.firstOrNull{it.event.startsWith(PhysicalSample.CONFLICT_PREFIX)&&it.soc==f.battery.soc}?.event
+                if(NoticeCenter.state.value.rows.none{it.pack==key&&it.activeKey==lowKey&&it.open})
+                    NoticeCenter.record(this,NoticeEntry.of(key,at,NoticeKind.SOC_LOW,"低电量提示","BMS 原始电量 "+f.battery.soc+"% · 冲突采样，保留安全提醒",event=event,activeKey=lowKey))
+            }
+            diag{it.copy(rejected=it.rejected+frames.size,events=(it.events+"同一采样时点冲突 · 拒绝进入计算").takeLast(40))}
+            return
+        }
+        val b=first.battery;val receivedWall=first.wall
+        if(lastBatteryAt==0L){
+            AutoWake.stage("BMS 已收到有效实时数据")
+            val selected=route
+            if(selected!=null){
+                preferredRoute=selected.key;profileIndex=0
+                prefs.edit().putString("ant_route_"+key+"_"+antChannel.name,selected.key).apply()
+                diag{it.copy(events=(it.events+"有效实时帧: "+selected.label).takeLast(40))}
+            }
+        }
+        diag{it.copy(valid=it.valid+1,stage="LIVE")}
+        if(lastBatteryAt>0L&&lastPhysicalWall>0L){
+            val clockChanged=t<lastBatteryAt||receivedWall<=lastPhysicalWall||
+                abs((receivedWall-lastPhysicalWall).toDouble()-(t-lastBatteryAt).toDouble())>2000
+            if(clockChanged||t-lastBatteryAt>2500L)
+                resetBatteryLog(if(clockChanged)BatteryLogRecoveryReason.CLOCK_RESET else BatteryLogRecoveryReason.SAMPLE_GAP)
+        }
+        lastPhysicalWall=receivedWall;lastPhysicalSpeed=first.speed;lastPhysicalClockConflict=false
+        lastBattery=b;lastBatteryAt=t;retry=0;transportFailures=0;protocolFailures=0
+        snapshotFrame=first.frame;snapshotWall=receivedWall
+        val boot=BatteryEngineStore.bootIdentity(this)
+        val engineSample=EngineSample.from(receivedWall,t,b,first.speed?.kmh,rideGate.admitted,chargeTrackers[key]?.active!=null,boot)
+        val rated=AssetBatteryPreferences.read(this,key).ratedAh
+        if(AssetCaptureRuntime.ENABLED)assetBms?.scope?.takeIf{sc->AssetProjectionCache.current()?.catalog?.batteries?.any{it.id==sc.battery&&it.ratedMah!=null}==true}?.let{BatteryEngineStore.sampleAsset(this,it,engineSample,rated)}
+        else BatteryEngineStore.sample(this,key,engineSample,rated)
+        val source=if(AssetCaptureRuntime.ENABLED)assetBms?.scope?.storageKey else address?.let(SessionStore::pack)
+        val qualified=modelPack?.let{BatteryEngineStore.load(this,it)}?.let{it.verifiedIn&&it.verifiedOut&&it.last==engineSample}==true
+        lastPhysicalChargeObservation=source?.let{ChargeCounterObservation(it,boot,qualified)}
+        if(snapshotAt==0L||t-snapshotAt>=10000L){flushSnapshot();snapshotAt=t}
+        data.update{it.copy(battery=b,batteryAt=t,status="BMS 已连接")}
+    }
     private val listener=LocationListener{l->
         val now=now();val t=l.elapsedRealtimeNanos/1000000
         if(!gpsRunning||!gpsDemand.enabled||t<lastGpsAttempt)return@LocationListener
