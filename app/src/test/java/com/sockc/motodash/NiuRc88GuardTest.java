@@ -35,7 +35,7 @@ public class NiuRc88GuardTest {
             script(d,"ps","printf 'PID NAME\\n'");
             script(d,"cat","case \"$1\" in /proc/uptime) echo '104.12 1.00';; */stat) pid=${1#/proc/}; pid=${pid%%/*}; printf '%s (sh) S' \"$pid\"; i=0; while [ $i -lt 18 ]; do printf ' 0'; i=$((i+1)); done; printf ' 10395 0\\n';; *) /bin/cat \"$@\";; esac");
             script(d,"am","echo launched > \"$LOG\"; printf 'Status: ok\\nLaunchState: COLD\\n'");
-            script(d,"dumpsys","if [ \"$1\" = power ]; then n=0; [ ! -f \"$COUNT\" ] || n=$(/bin/cat \"$COUNT\"); n=$((n+1)); echo \"$n\" > \"$COUNT\"; "+
+            script(d,"dumpsys","if [ \"$1\" = power ]; then if [ -n \"${POWER_DUMP:-}\" ]; then printf '%s\\n' \"$POWER_DUMP\"; exit; fi; n=0; [ ! -f \"$COUNT\" ] || n=$(/bin/cat \"$COUNT\"); n=$((n+1)); echo \"$n\" > \"$COUNT\"; "+
                 "wake=${WAKE:-Awake}; if [ \"$n\" -ge \"${TRANSITION_AT:-99}\" ]; then wake=${NEXT_WAKE:-Awake}; fi; "+
                 "case \"$wake\" in UNKNOWN) echo unrelated;; CONFLICT) printf 'mWakefulness=Awake\\nmWakefulness=Asleep\\n';; ERROR) exit 1;; *) printf '  mWakefulness = %s  \\n' \"$wake\";; esac; exit; fi; "+
                 "n=0; [ ! -f \"$FRONT_COUNT\" ] || n=$(/bin/cat \"$FRONT_COUNT\"); n=$((n+1)); echo \"$n\" > \"$FRONT_COUNT\"; "+
@@ -46,6 +46,23 @@ public class NiuRc88GuardTest {
                 "FOCUS) printf ' topResumedActivity=ActivityRecord{a u0 com.android.systemui/.Keyguard t1}\\n mFocusedApp=ActivityRecord{b u0 com.termux/.Main t123}\\n';; "+
                 "CONFLICT) printf ' topResumedActivity=ActivityRecord{a u0 com.termux/.Main t123}\\n mFocusedApp=ActivityRecord{b u0 com.niu.cloud/.Main t124}\\n';; esac; "+
                 "echo 'Display #101 (activities from top to bottom):'; echo ' topResumedActivity=ActivityRecord{a u0 test.car/.Virtual t999}'");
+            // Captured OnePlus OxygenOS 16 shape, including AA power group 25.
+            String oneplus="  mWakefulness=Awake\n  mWakefulnessChanging=false\n  mHalInteractiveModeEnabled=true\n"+
+                "Display Power: com.android.server.power.PowerManagerService$1@8fdfafb\nWakefulness Session Observer:\n"+
+                "  Wakefulness Session Power Group powerGroupId: 0\n    current wakefulness: 1\n    mIsInteractive: true\n"+
+                "  Wakefulness Session Power Group powerGroupId: 25\n    current wakefulness: 0\n    mIsInteractive: false";
+            assertEquals(0,fixture(d,ORIGINAL,false,Map.of("POWER_DUMP",oneplus)).code);
+            assertEquals(0,fixture(d,ORIGINAL,false,Map.of("POWER_DUMP",oneplus.replace("  mWakefulness=Awake\n",""))).code);
+            assertEquals(0,fixture(d,ORIGINAL,false,Map.of("POWER_DUMP",oneplus+"\n    mWakefulness=Asleep")).code);
+            RootOps.Result powerConflict=fixture(d,ORIGINAL,false,Map.of("POWER_DUMP",oneplus.replace("mHalInteractiveModeEnabled=true","mHalInteractiveModeEnabled=false")));
+            assertEquals(67,powerConflict.code);
+            assertEquals("HAL_MODE_CONFLICT",RootOps.powerDiagnostic(powerConflict));
+            assertEquals(67,fixture(d,ORIGINAL,false,Map.of("POWER_DUMP",oneplus.replace("mWakefulnessChanging=false","mWakefulnessChanging=true"))).code);
+            assertEquals(67,fixture(d,ORIGINAL,false,Map.of("POWER_DUMP",oneplus.replace("current wakefulness: 1","current wakefulness: 0"))).code);
+            assertEquals(67,fixture(d,ORIGINAL,false,Map.of("POWER_DUMP",oneplus.replace("  mWakefulness=Awake\n","").replace("powerGroupId: 0","powerGroupId: 23"))).code);
+            String dark=oneplus.replace("mWakefulness=Awake","mWakefulness=Dozing").replace("mHalInteractiveModeEnabled=true","mHalInteractiveModeEnabled=false").replace("current wakefulness: 1","current wakefulness: 3").replace("mIsInteractive: true","mIsInteractive: false");
+            assertEquals(0,fixture(d,ORIGINAL,true,Map.of("POWER_DUMP",dark)).code);
+            assertEquals(63,fixture(d,ORIGINAL,false,Map.of("POWER_DUMP",dark)).code);
             assertEquals(0,fixture(d,ORIGINAL,false,Map.of()).code);
             assertEquals(0,fixture(d,ORIGINAL,true,Map.of("WAKE","Asleep","FRONT","FOCUS")).code);
             assertEquals(0,fixture(d,null,true,Map.of("WAKE","Dozing","FRONT","EMPTY")).code);
@@ -77,3 +94,4 @@ public class NiuRc88GuardTest {
         assertEquals(300000,TimedInitPolicy.preflightDelay(20,"GUARD_67_PRESENTATION"));
     }
 }
+
