@@ -3555,6 +3555,7 @@ private fun writeChargeCosts(w:java.io.Writer,rows:List<SessionRecord>,bills:Map
 @Composable private fun BatteryReportPanel(pack:String?,b:Battery?,live:Boolean,capturedAt:Long?,prefs:RidePreferences,controls:PanelControls){
     val context=LocalContext.current
     val advanced by AdvancedStore.state.collectAsState()
+    LaunchedEffect(pack){if(pack!=null)AdvancedStore.load(context,pack)}
     var report by remember(pack){mutableStateOf<String?>(null)}
     fun generate(){
         if(pack==null)return
