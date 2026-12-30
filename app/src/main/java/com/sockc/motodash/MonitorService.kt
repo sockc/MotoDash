@@ -99,7 +99,7 @@ class MonitorService:Service(){
     private var presenceDiagnosticGeneration=""
     private var lastNotificationState=""
     private fun presenceRetry(t:Long)=PresenceWindowPolicy.within(t,presenceStarted,presenceVehicleUntil)&&
-        SmartPresence.windowValid(this,presenceGeneration)
+        SmartPresence.warmupValid(this,presenceGeneration)
     private fun sleepForFailures(t:Long,aa:Boolean)=!presenceRetry(t)&&!rideGate.canWaitForBms(t)&&
         ReconnectPolicy.shouldSleep(aa,transportFailures,protocolFailures)
     private fun cancelPresenceWindow(){
@@ -206,7 +206,7 @@ class MonitorService:Service(){
             // fresh native motion is available, expiry alone is not a reason to end its GATT.
             val presenceRide=presenceVehicleUntil>0&&(rideGate.admitted||motion?.kmh?.let{it>=2}==true)
             if(presenceVehicleUntil>0){
-                val valid=SmartPresence.windowValid(this@MonitorService,presenceGeneration)
+                val valid=SmartPresence.warmupValid(this@MonitorService,presenceGeneration)
                 // Revocation ends the extra warmup, not an already admitted ride on the same target.
                 val retainRide=rideGate.admitted&&PresenceVisitGate.sameBms(address,AutoWake.saved(this@MonitorService))
                 if((!valid&&!retainRide)||(t>=presenceVehicleUntil&&!presenceRide)){
@@ -319,8 +319,13 @@ class MonitorService:Service(){
             if(presenceDiagnosticGeneration.isNotEmpty()){
                 val v=VehicleProbeService.state.value
                 val connected=v.connected&&!v.discovering&&v.selectedAddress!=null&&v.selectedAddress==prefs.getString(VehicleProbeService.SAVED_ADDRESS,null)
+                val rxAt=v.frames.lastOrNull()?.let{v.startedAt+it.elapsedMs}?:-1L
                 SmartPresence.monitorEvidence(this@MonitorService,presenceDiagnosticGeneration,t,connected,connected&&v.received>0,
-                    connected&&verifiedVehicleSpeed.value?.fresh(t)==true,b!=null,d.aaConnected,tracker.liveRide!=null)
+                    connected&&PresenceWindowPolicy.freshRx(t,rxAt),
+                    verifiedVehicleSpeed.value?.takeIf{connected&&it.fresh(t)}?.kmh,
+                    gpsReading?.takeIf{it.fresh(t)}?.kmh,b!=null,
+                    if(ready&&gatt!=null)"READY" else if(gatt!=null)"CONNECTING" else "DISCONNECTED",
+                    d.aaConnected,tracker.liveRide!=null)
             }
             updateConnectionNotification(t,b!=null,d.aaConnected)
             if(data.value.overlay)overlay.render(data.value,t)
@@ -403,7 +408,14 @@ class MonitorService:Service(){
                 presenceStarted=now();presenceVehicleUntil=presenceStarted+SmartPresence.VEHICLE_WINDOW_MS
                 presenceGeneration=intent.getStringExtra(SmartPresence.GENERATION).orEmpty()
                 presenceDiagnosticGeneration=presenceGeneration
-                SmartPresence.startWindow(this,presenceGeneration,intent.getStringExtra(SmartPresence.TARGET).orEmpty(),presenceStarted)
+                val v=VehicleProbeService.state.value
+                val connected=v.connected&&!v.discovering&&v.selectedAddress==intent.getStringExtra(SmartPresence.TARGET)
+                val rxAt=v.frames.lastOrNull()?.let{v.startedAt+it.elapsedMs}?:-1L
+                val d=data.value
+                SmartPresence.startWindow(this,presenceGeneration,intent.getStringExtra(SmartPresence.TARGET).orEmpty(),presenceStarted,
+                    alreadyForeground,connected,connected&&PresenceWindowPolicy.freshRx(presenceStarted,rxAt),
+                    connected&&verifiedVehicleSpeed.value?.fresh(presenceStarted)==true,
+                    d.battery!=null&&LiveHistory.fresh(presenceStarted,d.batteryAt)&&!lastPhysicalClockConflict,d.aaConnected,tracker.liveRide!=null)
             }
             if((!isPresence||!alreadyForeground)&&AutoWakePolicy.shouldConnect(target,address,scanning)){
                 selectAddress(target,null)
@@ -511,6 +523,7 @@ class MonitorService:Service(){
         if(sleepingStop)return
         sleepingStop=true;reconnectSleeping=true
         AutoWake.markPhoneSleep()
+        SmartPresence.monitorEnded(this,presenceDiagnosticGeneration,"AWAY_SLEEP transport=$transportFailures protocol=$protocolFailures")
         cancelPresenceWindow()
         AutoWake.stage("离车休眠 · 等待车机或再次靠近")
         status("离车休眠")
@@ -758,8 +771,9 @@ class MonitorService:Service(){
         data.update{it.copy(gpsStatus=if(gpsRunning)"GPS 定位中" else "GPS 不可用",speed=selected?.kmh,gpsAt=selected?.at?:0L,speedSource=selected?.source)}
     }
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);if(data.value.overlay)overlay.clamp()}
-    override fun onDestroy(){cancelPresenceWindow();DashboardWeb.stop();if(data.value.overlay)overlay.hide();foreground=false;manualRide.value=false;manageVehicle(now(),false);verifiedVehicleSpeed.value=null;aaConnection?.removeObserver(aaObserver);aaConnection=null;address=null;hasConnectionTarget.value=false;stopScan();closeLink();handler.removeCallbacksAndMessages(null);stopGps();gpsPolicy.reset();gpsPromoted=false;monitorNotification=null;AutoWake.gpsPromoted(false);data.update{it.copy(active=false,status=if(sleepingStop)"离车休眠" else "已停止",speed=null,gpsAt=0,gpsStatus=if(sleepingStop)"离车休眠" else "已停止",aaConnected=false,recording=false,speedSource=null,diagnostics=it.diagnostics.copy(capture=false))};super.onDestroy()}
+    override fun onDestroy(){SmartPresence.monitorEnded(this,presenceDiagnosticGeneration,"SERVICE_DESTROYED");cancelPresenceWindow();DashboardWeb.stop();if(data.value.overlay)overlay.hide();foreground=false;manualRide.value=false;manageVehicle(now(),false);verifiedVehicleSpeed.value=null;aaConnection?.removeObserver(aaObserver);aaConnection=null;address=null;hasConnectionTarget.value=false;stopScan();closeLink();handler.removeCallbacksAndMessages(null);stopGps();gpsPolicy.reset();gpsPromoted=false;monitorNotification=null;AutoWake.gpsPromoted(false);data.update{it.copy(active=false,status=if(sleepingStop)"离车休眠" else "已停止",speed=null,gpsAt=0,gpsStatus=if(sleepingStop)"离车休眠" else "已停止",aaConnected=false,recording=false,speedSource=null,diagnostics=it.diagnostics.copy(capture=false))};super.onDestroy()}
 }
+
 
 
 

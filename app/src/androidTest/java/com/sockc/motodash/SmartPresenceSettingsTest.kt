@@ -48,4 +48,21 @@ class SmartPresenceSettingsTest {
         assertEquals(-1L,p.getLong("request_at",0))
         assertEquals(-1L,p.getLong("absent",0))
     }
+    @Test fun repeatedRadioOffPreservesVisitAndLogsOnce(){
+        if(Build.VERSION.SDK_INT<31)return
+        p.edit().putBoolean("enabled",true).putBoolean("scan_registered",true)
+            .putBoolean("cdm_observing",true).putString("visit_state","COMPLETED")
+            .putInt("requests",1).putLong("absent",1000).putLong("returned",32000).commit()
+        SmartPresence.radioOff(c)
+        val events=p.getString("events","")
+        SmartPresence.radioOff(c)
+        assertEquals(events,p.getString("events",""))
+        assertEquals("COMPLETED",p.getString("visit_state",null))
+        assertEquals(1,p.getInt("requests",0))
+        assertEquals(-1L,p.getLong("absent",0))
+        assertEquals(-1L,p.getLong("returned",0))
+        assertFalse(p.getBoolean("scan_registered",true))
+        assertFalse(p.getBoolean("cdm_observing",true))
+    }
 }
+
