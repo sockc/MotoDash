@@ -29,11 +29,16 @@ object AutoWakePolicy {
         else->WakeDecision.START
     }
     fun shouldConnect(target:String?,current:String?,scanning:Boolean)=target!=null&&current==null&&!scanning
+    // Phone UI is an observer when Presence owns automatic wake. Explicit user and AA actions remain independent.
+    fun phoneDefersToPresence(source:WakeSource,explicit:Boolean,presenceEnabled:Boolean)=
+        source==WakeSource.PHONE&&!explicit&&presenceEnabled
+    fun reuseBms(target:String,current:String?,channel:AntChannel,currentChannel:AntChannel,hasGatt:Boolean,retryPending:Boolean)=
+        current!=null&&target.equals(current,true)&&channel==currentChannel&&(hasGatt||retryPending)
     fun locationEligible(api:Int,foregroundGrant:Boolean,phoneVisible:Boolean,backgroundGrant:Boolean,promoted:Boolean)=
         foregroundGrant&&(api<29||phoneVisible||backgroundGrant||promoted)
 }
-data class WakeDiagnostic(val source:String="—",val stage:String="等待打开车机/手机",val attempts:Int=0,val failures:Int=0,val failure:String="—",val gpsType:Boolean=false){
-    fun report()="MotoDash Auto Wake V0.14.1\nsource=$source stage=$stage attempts=$attempts failures=$failures\nlastFailure=$failure gpsForeground=$gpsType"
+data class WakeDiagnostic(val source:String="—",val stage:String="等待打开车机/手机",val attempts:Int=0,val failures:Int=0,val failure:String="—",val gpsType:Boolean=false,val phonePresenceDeferrals:Int=0,val activeReuses:Int=0){
+    fun report()="MotoDash Auto Wake V0.14.1\nsource=$source stage=$stage attempts=$attempts failures=$failures\nlastFailure=$failure gpsForeground=$gpsType\nphonePresenceDeferrals=$phonePresenceDeferrals activeReuses=$activeReuses"
 }
 object AutoWake {
     val diagnostics=MutableStateFlow(WakeDiagnostic())
@@ -62,9 +67,14 @@ object AutoWake {
     internal fun requestPresence(c:Context,generation:String,id:String,address:String,bms:String):PresenceWakeResult =
         requestInternal(c,WakeSource.PRESENCE,false,arrayOf(generation,id,address,bms))
     private fun requestInternal(context:Context,source:WakeSource,explicit:Boolean,presence:Array<String>?):PresenceWakeResult{
-        if(source==WakeSource.PHONE)SmartPresence.recoverScan(context.applicationContext)
-        if(source==WakeSource.PHONE&&!explicit&&ReconnectPolicy.phoneCooling(SystemClock.elapsedRealtime(),phoneSleepAt)){stage("离车休眠 · 可手动连接");return PresenceWakeResult.DENIED}
         val c=context.applicationContext
+        if(source==WakeSource.PHONE)SmartPresence.recoverScan(c)
+        if(AutoWakePolicy.phoneDefersToPresence(source,explicit,SmartPresence.supported()&&SmartPresence.settings(c).enabled)){
+            val active=MonitorService.data.value.active
+            diagnostics.update{it.copy(source=source.name,stage=if(active)"打开界面 · 保留当前采集" else "智能唤醒已开启 · 等待靠近或手动连接",phonePresenceDeferrals=it.phonePresenceDeferrals+1)}
+            return if(active)PresenceWakeResult.ALREADY_ACTIVE else PresenceWakeResult.DENIED
+        }
+        if(source==WakeSource.PHONE&&!explicit&&ReconnectPolicy.phoneCooling(SystemClock.elapsedRealtime(),phoneSleepAt)){stage("离车休眠 · 可手动连接");return PresenceWakeResult.DENIED}
         val p=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
         val enabled=if(source==WakeSource.PRESENCE)presence!=null&&SmartPresence.settings(c).enabled else explicit||p.getBoolean(if(source==WakeSource.CAR)"aa_auto_wake" else "auto_connect",true)
         val allowed=bluetoothPermission(c)
@@ -81,7 +91,7 @@ object AutoWake {
         when(decision){
             WakeDecision.DISABLED->stage("自动连接已关闭")
             WakeDecision.BACKUP->stage("备份恢复中 · 暂不连接")
-            WakeDecision.ALREADY_ACTIVE->{stage("采集服务已运行 · 保留当前连接");return PresenceWakeResult.ALREADY_ACTIVE}
+            WakeDecision.ALREADY_ACTIVE->{diagnostics.update{it.copy(stage="采集服务已运行 · 保留当前连接",activeReuses=it.activeReuses+1)};return PresenceWakeResult.ALREADY_ACTIVE}
             WakeDecision.NO_DEVICE->stage("请先在手机保存 BMS")
             WakeDecision.NO_PERMISSION->stage("需要手机蓝牙权限")
             WakeDecision.BLUETOOTH_OFF->stage("请开启手机蓝牙")

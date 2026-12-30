@@ -44,6 +44,7 @@ class MonitorService:Service(){
     private var address:String?=null
     private var scanning=false; private var scanSession:ScanCallback?=null; private var ready=false; private var pending=false; private var retry=0
     private var generation=0L;private var pendingAt=0L
+    private var bmsRetryPending=false
     private var assetBms:CaptureToken?=null
     private var assetGps:CaptureToken?=null
     private var waitingMtu=false;private var profileIndex=0;private var profile:AntLinkProfile?=null
@@ -409,8 +410,10 @@ class MonitorService:Service(){
             val source=intent.getStringExtra("wake_source")
             val isCar=source==WakeSource.CAR.name
             val isPresence=source==WakeSource.PRESENCE.name
+            val explicit=intent.getBooleanExtra("wake_explicit",false)
+            val phoneDeferred=source==WakeSource.PHONE.name&&AutoWakePolicy.phoneDefersToPresence(WakeSource.PHONE,explicit,SmartPresence.supported()&&SmartPresence.settings(this).enabled)
             val allowed=if(isPresence)SmartPresence.settings(this).enabled
-                else intent.getBooleanExtra("wake_explicit",false)||prefs.getBoolean(if(isCar)"aa_auto_wake" else "auto_connect",true)
+                else !phoneDeferred&&(explicit||prefs.getBoolean(if(isCar)"aa_auto_wake" else "auto_connect",true))
             val target=AutoWake.saved(this)
             if(!allowed||target==null||LocalBackup.state.value.busy||ConfigBackup.state.value.busy||
                 (isPresence&&!SmartPresence.beginDelivery(this,intent))){
@@ -447,9 +450,12 @@ class MonitorService:Service(){
                     d.battery!=null&&LiveHistory.fresh(presenceStarted,d.batteryAt)&&!lastPhysicalClockConflict,d.aaConnected,tracker.liveRide!=null)
             }
             if((!isPresence||!alreadyForeground)&&AutoWakePolicy.shouldConnect(target,address,scanning)){
-                selectAddress(target,null)
+                selectAddress(target,null,source.orEmpty().ifEmpty{"AUTO"})
                 AutoWake.stage("已唤醒 · 正在连接已保存 BMS")
-            }else AutoWake.stage("已唤醒 · 保留原连接/扫描")
+            }else {
+                bmsRequestEvent(source.orEmpty().ifEmpty{"AUTO"},"REUSE_AUTO")
+                AutoWake.stage("已唤醒 · 保留原连接/扫描")
+            }
             if(isPresence)SmartPresence.finishDelivery(this,intent,true)
             return START_NOT_STICKY
         }
@@ -457,17 +463,28 @@ class MonitorService:Service(){
         if(intent?.action==SCAN||intent?.action==CONNECT)presenceOwned=false
         when(intent?.action){
             SCAN -> scan()
-            CONNECT -> intent.getStringExtra("address")?.let{selectAddress(it,intent.getStringExtra("ant_channel"))}
+            CONNECT -> intent.getStringExtra("address")?.let{selectAddress(it,intent.getStringExtra("ant_channel"),"MANUAL")}
         }
         return START_NOT_STICKY
     }
-    private fun selectAddress(target:String,channel:String?){
+    private fun bmsRequestEvent(source:String,result:String){
+        diag{it.copy(events=(it.events+"BMS_REQUEST source=$source result=$result generation=$generation").takeLast(40))}
+        collectorLog("BMS_REQUEST source=$source result=$result generation=$generation")
+    }
+    private fun selectAddress(target:String,channel:String?,source:String){
         if(!AssetSwitchCoordinator.bmsAllowed(this,target)){status("BMS 必须先绑定到当前监控电池");return}
-        if(address!=null&&address!=target){cancelPresenceWindow();presenceDiagnosticGeneration=""}
-        if(address!=target){chargeTrackers.values.forEach{it.invalidateInterval()?.let(::saveCharge)};AdvancedStore.invalidateAllIntervals(this);finishSession("连接目标变更")}
-        address=target;hasConnectionTarget.value=true;retry=0;profileIndex=0;snapshotAt=0L;reconnectSleeping=false;transportFailures=0;protocolFailures=0;sleepingStop=false;gpsPolicy.reset();missingSince=null
         val pack=SessionStore.pack(target)
-        antChannel=AntChannel.parse(channel?:prefs.getString("ant_channel_"+pack,null))
+        val selectedChannel=AntChannel.parse(channel?:prefs.getString("ant_channel_"+pack,null))
+        if(AutoWakePolicy.reuseBms(target,address,selectedChannel,antChannel,gatt!=null,bmsRetryPending)){
+            bmsRequestEvent(source,if(bmsRetryPending)"REUSE_BACKOFF" else if(lastBatteryAt>0)"REUSE_LINK" else "REUSE_INITIALIZING")
+            return
+        }
+        val sameTarget=address?.equals(target,true)==true
+        bmsRequestEvent(source,if(sameTarget&&selectedChannel!=antChannel)"CHANGE_CHANNEL" else "START")
+        if(address!=null&&!sameTarget){cancelPresenceWindow();presenceDiagnosticGeneration=""}
+        if(!sameTarget){chargeTrackers.values.forEach{it.invalidateInterval()?.let(::saveCharge)};AdvancedStore.invalidateAllIntervals(this);finishSession("连接目标变更")}
+        address=target;hasConnectionTarget.value=true;retry=0;profileIndex=0;snapshotAt=0L;reconnectSleeping=false;transportFailures=0;protocolFailures=0;sleepingStop=false;gpsPolicy.reset();missingSince=null
+        antChannel=selectedChannel
         preferredRoute=prefs.getString("ant_route_"+pack+"_"+antChannel.name,null)
         data.update{d->d.copy(logs=AntLogPage(),chosen=target,antChannel=antChannel)}
         prefs.edit().putString("address",target).putString("ant_channel_"+pack,antChannel.name).apply()
@@ -505,6 +522,7 @@ class MonitorService:Service(){
         data.update{it.copy(session=null,tripLive=null,recording=false,reminders=emptySet(),rideEndReason=if(wasRide)reason else it.rideEndReason)}
     }
     private fun closeLink(allowRideResume:Boolean=false){
+        bmsRetryPending=false
         handler.removeCallbacks(flushAdmission);admission.finish()
         pauseCharge();AdvancedStore.pause(this);resetBatteryLog(if(gatt!=null)BatteryLogRecoveryReason.TRANSPORT_CLOSED else BatteryLogRecoveryReason.SAMPLE_UNAVAILABLE);BatteryEngineStore.pause(this)
         flushSnapshot();generation++;pendingAt=0L;waitingMtu=false;profile=null;route=null;notifyCharacteristic=null;infoPending=false;linkRx=0;linkWrites=0
@@ -542,12 +560,16 @@ class MonitorService:Service(){
         if(probe)protocolFailures++ else transportFailures++
         val aa=data.value.aaConnected||AutoWake.carVisible.value
         if(sleepForFailures(t,aa)){sleepAway();return}
+        val delay=if(presenceRetry(t))PresenceWindowPolicy.retryDelay(ordinary) else ordinary
+        bmsRetryPending=true
+        bmsRequestEvent("RECOVERY","BACKOFF_${delay}ms")
         handler.postDelayed({
-            if(generation==token&&address==target&&gatt==null&&foreground){
+            if(generation==token&&address==target&&gatt==null&&foreground&&bmsRetryPending){
+                bmsRetryPending=false
                 if(sleepForFailures(now(),data.value.aaConnected||AutoWake.carVisible.value))sleepAway()
-                else connect()
+                else {bmsRequestEvent("RECOVERY","START");connect()}
             }
-        },if(presenceRetry(t))PresenceWindowPolicy.retryDelay(ordinary) else ordinary)
+        },delay)
     }
     private fun sleepAway(reason:String="RECONNECT_LIMIT"){
         if(sleepingStop)return
