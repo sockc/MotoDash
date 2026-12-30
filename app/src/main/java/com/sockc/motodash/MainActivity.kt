@@ -37,6 +37,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,6 +57,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -494,36 +496,23 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
 }
 @Composable private fun TrendChart(title:String,unit:String,points:List<LivePoint>,value:(LivePoint)->Double?,color:Color,now:Long){
     val start=(now-LiveHistory.WINDOW_MS).coerceAtLeast(0)
-    val data=points.filter{it.at in start..now}
-    val vals=data.mapNotNull(value)
-    val lowest=vals.minOrNull()
-    val highest=vals.maxOrNull()
-    Card(colors=CardDefaults.cardColors(containerColor=panel)){
-        Column(Modifier.fillMaxWidth().padding(12.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
-                Text(title,fontWeight=FontWeight.SemiBold)
-                Text(fmt(data.lastOrNull()?.let(value),2)+" "+unit,color=color)
+    val trace=remember(points,start,now,title){
+        var previous:Long?=null
+        var missing=false
+        var gaps=0
+        val dots=points.filter{it.at in start..now}.mapNotNull{p->
+            val v=value(p)?.takeIf{it.isFinite()}
+            if(v==null){missing=true;null}else{
+                val gap=previous?.let{p.at-it>2500L||missing}==true
+                if(gap)gaps++
+                previous=p.at;missing=false
+                HistoryDot(p.at,v,gap)
             }
-            if(lowest==null||highest==null){Box(Modifier.fillMaxWidth().height(90.dp),contentAlignment=Alignment.Center){Text("等待实时数据",color=muted)}}
-            else {
-                val span=(highest-lowest).coerceAtLeast(0.1)
-                val lo=lowest-span*0.10
-                val hi=highest+span*0.10
-                Text(fmt(highest,2)+" "+unit,color=muted,fontSize=11.sp)
-                Canvas(Modifier.fillMaxWidth().height(90.dp)){
-                    repeat(4){i->val y=size.height*i/3f;drawLine(Color(0xff34434d),Offset(0f,y),Offset(size.width,y),1.dp.toPx())}
-                    fun xy(p:LivePoint,v:Double)=Offset(((p.at-start).toDouble()/LiveHistory.WINDOW_MS*size.width).toFloat(),((hi-v)/(hi-lo)*size.height).toFloat())
-                    for(i in 1 until data.size){
-                        val a=data[i-1];val b=data[i];val av=value(a);val bv=value(b)
-                        if(av!=null&&bv!=null&&b.at-a.at<=2500L)drawLine(color,xy(a,av),xy(b,bv),2.dp.toPx(),cap=StrokeCap.Round)
-                    }
-                    data.lastOrNull()?.let{p->value(p)?.let{drawCircle(color,3.dp.toPx(),xy(p,it))}}
-                }
-                Text(fmt(lowest,2)+" "+unit,color=muted,fontSize=11.sp)
-            }
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text("2 分钟前",fontSize=10.sp,color=muted);Text("现在",fontSize=10.sp,color=muted)}
         }
+        HistoryTrace(dots,dots.size,gaps)
     }
+    var selected by remember{mutableStateOf<Long?>(null)}
+    HistoryChart(title,unit,2,trace,HistoryWindow(start,now.coerceAtLeast(start+1)),selected,{selected=it},maxSnapMs=2500L,relativeTime=true)
 }
 @Composable private fun Trends(d:Dashboard,now:Long,wide:Boolean,retainedPause:MutableState<List<LiveDetailPoint>?>?=null){
     var windowMinutes by rememberSaveable{mutableIntStateOf(2)}
@@ -979,6 +968,8 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     val chargeHistoryFilter=rememberSaveable(saver=HistoryFilterState.Saver){HistoryFilterState(HistoryDateSelection.day(java.time.LocalDate.now()))}
     var statsAssetVehicle by rememberSaveable{mutableStateOf<String?>(null)}
     var statsAssetBattery by rememberSaveable{mutableStateOf<String?>(null)}
+    var statsTab by rememberSaveable{mutableIntStateOf(0)}
+    val statsScrolls=List(4){rememberScrollState()}
     var statsSettings by remember(tab){mutableStateOf(false)}
     var logTab by rememberSaveable(pack){mutableIntStateOf(0)}
     val mainScrolls=key(pack){List(4){rememberScrollState()}}
@@ -1136,7 +1127,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                         }
                     }
                 }
-            }else Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal=10.dp,vertical=6.dp).verticalScroll(scroll),verticalArrangement=Arrangement.spacedBy(6.dp)){
+            }else Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal=10.dp,vertical=6.dp).then(if(tab==2)Modifier else Modifier.verticalScroll(scroll)),verticalArrangement=Arrangement.spacedBy(6.dp)){
                 if(tab==0&&homeMonitor!=HomeMonitorPage.OVERVIEW)
                     HomeMonitorHeader(homeMonitor,DevicePresentation.bms(d,b!=null),{homeMonitor=HomeMonitorPage.OVERVIEW},{homeMonitor=it})
                 else if(tab!=0&&tab!=3&&(tab!=4||settingsPage.isEmpty()))Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
@@ -1172,13 +1163,14 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                             onAlarms={batteryTab=4;logTab=1;tab=1},onInstrument={homeMonitor=HomeMonitorPage.INSTRUMENT},onOverlay=onOverlay,onNotices={noticeOpen=true},onDeviceFocus=::openDevice,onCurves={homeMonitor=HomeMonitorPage.CURVES})
                         }
                     }
-                    2->Column(Modifier.fillMaxWidth().testTag("statistics-history-content"),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                    2->Column(Modifier.fillMaxWidth().weight(1f).testTag("statistics-history-content"),verticalArrangement=Arrangement.spacedBy(6.dp)){
                         if(statsSettings)AlertDialog(onDismissRequest={statsSettings=false},title={Text("定位与行程记录")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(5.dp)){Rc4RideSettings()}},confirmButton={TextButton({statsSettings=false}){Text("关闭")}})
-                        if(assetCatalog==null)SessionPanel(sessions,combined,d.session,pack,controls=pageControls,dateFilter=rideHistoryFilter)
+                        StatsSectionTabs(listOf("概览","行程","能耗","趋势"),statsTab,"stats"){statsTab=it}
+                        if(assetCatalog==null)Column(Modifier.weight(1f).verticalScroll(statsScrolls[statsTab]),verticalArrangement=Arrangement.spacedBy(6.dp)){SessionPanel(sessions,combined,d.session,pack,controls=pageControls,dateFilter=rideHistoryFilter,rideTab=statsTab,onRideTab={statsTab=it})}
                         else if(assetHistory!=null){
                             val filter=AssetHistoryFilter(assetCatalog.vehicles.firstOrNull{it.id.value==statsAssetVehicle}?.id,assetCatalog.batteries.firstOrNull{it.id.value==statsAssetBattery}?.id)
                             AssetHistoryFilters(assetCatalog,filter){next->statsAssetVehicle=next.vehicle?.value;statsAssetBattery=next.battery?.value;rideHistoryFilter.resetPage()}
-                            SessionPanel(sessions,assetHistory.records,d.session,null,false,assetHistory,filter,pageControls,rideHistoryFilter)
+                            Column(Modifier.weight(1f).verticalScroll(statsScrolls[statsTab]),verticalArrangement=Arrangement.spacedBy(6.dp)){SessionPanel(sessions,assetHistory.records,d.session,null,false,assetHistory,filter,pageControls,rideHistoryFilter,statsTab,{statsTab=it})}
                         }
                         else Text("正在读取资产历史…")
                     }
@@ -1311,7 +1303,101 @@ private fun historyMenu(controls:PanelControls,charge:Boolean):List<PanelMenuIte
     }
 }
 
-@Composable private fun SessionPanel(history:SessionHistory,all:List<SessionRecord>,active:SessionRecord?,pack:String?,chargeOnly:Boolean=false,assetHistory:AssetHistorySnapshot?=null,assetFilter:AssetHistoryFilter=AssetHistoryFilter(),controls:PanelControls,dateFilter:HistoryFilterState){
+@Composable internal fun StatsSectionTabs(labels:List<String>,selected:Int,tag:String,onSelect:(Int)->Unit){
+    val selectedIndex=selected
+    Row(Modifier.fillMaxWidth().testTag("$tag-tabs").background(panel,RoundedCornerShape(10.dp)).padding(3.dp),horizontalArrangement=Arrangement.spacedBy(3.dp)){
+        labels.forEachIndexed{i,label->
+            Box(Modifier.weight(1f).heightIn(min=40.dp).background(if(i==selected)mint.copy(alpha=.15f)else Color.Transparent,RoundedCornerShape(8.dp))
+                .testTag("$tag-tab-$i").semantics{this.selected=i==selectedIndex}.clickable{onSelect(i)},contentAlignment=Alignment.Center){
+                Text(label,fontSize=13.sp,fontWeight=if(i==selected)FontWeight.SemiBold else FontWeight.Normal,color=if(i==selected)mint else muted)
+            }
+        }
+    }
+}
+@Composable internal fun RideDetailsDialog(record:SessionRecord,raw:List<SessionRecord>,close:()->Unit){
+    var section by rememberSaveable(record.id){mutableIntStateOf(0)}
+    val scrolls=List(4){rememberScrollState()}
+    androidx.compose.ui.window.Dialog(onDismissRequest=close,properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false)){
+        Surface(Modifier.fillMaxSize().testTag("ride-detail"),color=bg){
+            Column(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                Row(verticalAlignment=Alignment.CenterVertically){
+                    TextButton(close,modifier=Modifier.testTag("ride-detail-back")){Text("‹ 返回")}
+                    Text("骑行详情",fontSize=18.sp,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
+                }
+                Text(formatBatteryTime(record.start)+" → "+formatBatteryTime(record.end),fontSize=11.sp,color=muted)
+                Text("电池 "+record.pack.takeLast(8),fontSize=11.sp,color=muted)
+                record.samplingLabel?.let{StatusLabel(it)}
+                Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                    StatsMetric("骑行里程",fmt(record.km,2)+" km",Modifier.weight(1f),mint)
+                    StatsMetric("净电耗",fmt(record.consumption,1)+" Wh/km",Modifier.weight(1f))
+                    StatsMetric("实测净耗",fmt(record.netAh,2)+" Ah",Modifier.weight(1f))
+                }
+                StatsSectionTabs(listOf("概况","能耗","曲线","事件"),section,"ride-detail"){section=it}
+                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scrolls[section]),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                    if(section==0){
+                        val t=RideStatistics.time(record)
+                        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            StatsMetric("平均车速",fmt(record.averageKmh,1)+" km/h",Modifier.weight(1f))
+                            StatsMetric("最高车速",fmt(record.maxSpeed,1)+" km/h",Modifier.weight(1f))
+                            StatsMetric("记录跨度",fmt(t.wall?.div(60),1)+" min",Modifier.weight(1f))
+                        }
+                        Text("行程时间",fontWeight=FontWeight.SemiBold)
+                        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            StatsMetric("配对移动",fmt(t.moving?.div(60),1)+" min",Modifier.weight(1f))
+                            StatsMetric("配对静止",fmt(t.stationary?.div(60),1)+" min",Modifier.weight(1f))
+                        }
+                        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            StatsMetric("速度未配对",fmt(t.unpaired?.div(60),1)+" min",Modifier.weight(1f))
+                            StatsMetric("BMS 未观测",fmt(t.bmsMissing?.div(60),1)+" min",Modifier.weight(1f))
+                        }
+                        Text("起止电池余量",fontWeight=FontWeight.SemiBold)
+                        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            StatsMetric("开始",record.startSoc.toString()+"% · "+fmt(record.evidence?.firstAh,2)+" Ah",Modifier.weight(1f))
+                            StatsMetric("结束",record.endSoc.toString()+"% · "+fmt(record.evidence?.lastAh,2)+" Ah",Modifier.weight(1f))
+                        }
+                        Text("停车稳定后数据尚未采集，不作补算。",fontSize=11.sp,color=muted)
+                        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            StatsMetric("最大压差",record.maxDelta.toString()+" mV",Modifier.weight(1f))
+                            StatsMetric("最高温度",record.maxTemp.toString()+" °C",Modifier.weight(1f))
+                            StatsMetric("最低总压",fmt(record.evidence?.minV,2)+" V",Modifier.weight(1f))
+                        }
+                        record.evidence?.let{e->
+                            Text("实时采集峰值",fontWeight=FontWeight.SemiBold)
+                            Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                                StatsMetric("放电功率",fmt(e.outW,0)+" W",Modifier.weight(1f))
+                                StatsMetric("放电电流",fmt(e.outA,2)+" A",Modifier.weight(1f))
+                            }
+                            Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                                StatsMetric("充入功率",fmt(e.inW,0)+" W",Modifier.weight(1f))
+                                StatsMetric("充入电流",fmt(e.inA,2)+" A",Modifier.weight(1f))
+                            }
+                        }
+                        Text("配对覆盖 "+fmt(record.speedCoverage?.times(100),1)+"% · BMS 覆盖 "+fmt(record.bmsCoverage?.times(100),1)+"%",fontSize=12.sp,color=muted)
+                    }else if(section==1){
+                        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            StatsMetric("放电",fmt(record.dischargeWh/1000,3)+" kWh",Modifier.weight(1f))
+                            StatsMetric("充入",fmt(record.chargeWh/1000,3)+" kWh",Modifier.weight(1f))
+                            StatsMetric("净耗",fmt(record.netWh/1000,3)+" kWh",Modifier.weight(1f))
+                        }
+                        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            StatsMetric("放电容量",fmt(record.dischargeAh,2)+" Ah",Modifier.weight(1f))
+                            StatsMetric("充入容量",fmt(record.chargeAh,2)+" Ah",Modifier.weight(1f))
+                            StatsMetric("净耗容量",fmt(record.netAh,2)+" Ah",Modifier.weight(1f))
+                        }
+                        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            StatsMetric("电效",fmt(record.kmPerAh,2)+" km/Ah",Modifier.weight(1f))
+                            StatsMetric("每公里",fmt(record.ahPerKm,3)+" Ah/km",Modifier.weight(1f))
+                        }
+                        if(record.dischargeAh==null)Text("旧记录未采集放电容量，不计算历史电效。",fontSize=11.sp,color=muted)
+                        SessionDetail(record,raw,1)
+                    }else SessionDetail(record,raw,section)
+                }
+            }
+        }
+    }
+}
+
+@Composable private fun SessionPanel(history:SessionHistory,all:List<SessionRecord>,active:SessionRecord?,pack:String?,chargeOnly:Boolean=false,assetHistory:AssetHistorySnapshot?=null,assetFilter:AssetHistoryFilter=AssetHistoryFilter(),controls:PanelControls,dateFilter:HistoryFilterState,rideTab:Int=0,onRideTab:(Int)->Unit={}){
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
     var page by dateFilter::page
@@ -1391,34 +1477,39 @@ private fun historyMenu(controls:PanelControls,charge:Boolean):List<PanelMenuIte
             }
         }
     }
-    if(!chargeOnly){
+    if(!chargeOnly&&rideTab==0){
         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
             StatsMetric("骑行里程",fmt(totals.km,2)+" km",Modifier.weight(1f))
             StatsMetric("高可信净电耗",fmt(totals.whPerKm,1)+" Wh/km",Modifier.weight(1f))
             StatsMetric("百公里净耗",fmt(totals.whPerKm?.div(10),2)+" kWh",Modifier.weight(1f))
         }
-        AdvancedStatsPanel(rows,if(dateFilter.showAll)null else pack,bills)
+        AdvancedStatsPanel(rows,if(dateFilter.showAll)null else pack,bills,overview=true)
         UiHelp("骑行里程由有效原车或定位速度积分估算；放电量不扣回充，净电耗扣除骑行期间充入（来源可能未知）。跨日记录按开始日期归类。","统计口径")
-    }else{
+    }else if(chargeOnly){
         ChargeTotals(rows,bills)
         val liveGroup=grouped.firstOrNull{r->r.kind==SessionKind.CHARGE&&active?.id?.let{it in ChargeContinuity.rawIds(r)}==true}
         liveGroup?.let{r->Text("本次会话（含恢复段） · 实测 "+chargeDuration(r.seconds)+" · "+fmt(r.chargeAh,3)+" Ah · "+fmt(r.chargeWh/1000,3)+" kWh",color=mint,fontSize=12.sp)}
         DetailDisclosure("充电趋势与统计报告"){ChargeTrends(rows,bills);CalendarReportPanel(packRows.filter{it.kind==SessionKind.CHARGE},rows,bills,true)}
     }
     if(chargeOnly)ChargeLedgerSummary(periodRows,bills,cycles)
-    else DetailDisclosure("骑行实际成本 · 已对账周期"){
+    else if(rideTab==2){
+        AdvancedStatsPanel(rows,if(dateFilter.showAll)null else pack,bills,overview=false)
+        DetailDisclosure("骑行实际成本 · 已对账周期"){
         val dateSet=periodRows.filter{it.kind==SessionKind.CHARGE}.map{it.id}.toSet()
         val costCycles=cycles.filter{it.endingId in dateSet&&it.actualCostPer100!=null}
         if(costCycles.isEmpty())Text("暂无合格已结束充电周期",color=muted,fontSize=12.sp)
         costCycles.forEach{c->Text(formatBatteryTime(c.end)+" · "+fmt(c.km,2)+" km · "+fmt(c.actualCostPer100,2)+" 元/100km",fontSize=12.sp)}
         Text("费用来源：电池页充电账单",fontSize=11.sp,color=muted)
+        }
     }
-    if(!chargeOnly)DetailDisclosure("骑行趋势与统计报告"){
+    if(!chargeOnly&&rideTab==3){
         CalendarReportPanel(packRows.filter{it.kind==SessionKind.RIDE},rows,emptyMap())
     }
-    if(filteredHistory.isEmpty())Text("暂无记录 · 骑行或充电后自动生成",fontSize=12.sp,color=muted)
+    if(chargeOnly||rideTab<=1){
+    if(!chargeOnly&&rideTab==0)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text("最近行程",Modifier.weight(1f),fontWeight=FontWeight.SemiBold);TextButton({onRideTab(1)}){Text("全部行程")}}
+    if((if(!chargeOnly&&rideTab==0)rows else filteredHistory).isEmpty())Text("暂无记录 · 骑行或充电后自动生成",fontSize=12.sp,color=muted)
     val dateFormat=remember{java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(java.time.ZoneId.systemDefault())}
-    filteredHistory.drop(currentPage*30).take(30).forEach{r->
+    (if(!chargeOnly&&rideTab==0)rows.sortedByDescending{it.start}.take(2) else filteredHistory.drop(currentPage*30).take(30)).forEach{r->
         Card(colors=CardDefaults.cardColors(containerColor=panel)){
             Column(Modifier.fillMaxWidth().padding(horizontal=9.dp,vertical=6.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
@@ -1437,18 +1528,20 @@ private fun historyMenu(controls:PanelControls,charge:Boolean):List<PanelMenuIte
                 }
                 if(r.segments.size>1)Text("合并 "+r.segments.size+" 段 · 未计入实测 "+chargeDuration(((r.end-r.start)/1000.0-r.seconds).coerceAtLeast(0.0)),fontSize=12.sp,color=amber)
                 TextButton(onClick={selected=if(selected==r.id)null else r.id}){Text(if(selected==r.id)"收起详情" else if(r.kind==SessionKind.CHARGE)"充电详情 / 曲线" else "行程详情 / 曲线")}
-                if(selected==r.id){Text("最大压差 "+r.maxDelta+" mV · 最高温度 "+r.maxTemp+" °C",fontSize=12.sp,color=muted);if(r.kind==SessionKind.RIDE){
+                if(chargeOnly&&selected==r.id){Text("最大压差 "+r.maxDelta+" mV · 最高温度 "+r.maxTemp+" °C",fontSize=12.sp,color=muted);if(r.kind==SessionKind.RIDE){
                     Text("放电 "+fmt(r.dischargeAh,2)+" Ah · 净耗 "+fmt(r.netWh/1000,3)+" kWh · 每公里 "+fmt(r.ahPerKm,3)+" Ah · 平均 "+fmt(r.averageKmh,1)+" km/h",fontSize=12.sp,color=muted)
                     if(r.dischargeAh==null)Text("旧记录未采集放电容量，不计算历史电效。",fontSize=11.sp,color=muted)
                 };if(r.kind==SessionKind.CHARGE){ChargeSessionEvidence(r,raw,r.id in bills,active?.id?.let{it in ChargeContinuity.rawIds(r)}==true);ChargeCounterPanel(r);if(active?.id?.let{it in ChargeContinuity.rawIds(r)}!=true){ChargeBillEditor(r,bills[r.id],cycles.firstOrNull{it.endingId==r.id});ChargeGroupEditor(r,raw,grouped,bills,links,active?.id)}};SessionDetail(r,raw)}
             }
         }
     }
-    if(pages>1)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
+    if((chargeOnly||rideTab==1)&&pages>1)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
         TextButton(onClick={page=currentPage-1},enabled=currentPage>0){Text("上一页")}
         Text("${currentPage+1} / $pages",fontSize=12.sp)
         TextButton(onClick={page=currentPage+1},enabled=currentPage+1<pages){Text("下一页")}
     }
+    }
+    if(!chargeOnly)rows.firstOrNull{it.id==selected}?.let{RideDetailsDialog(it,raw){selected=null}}
     if(chargeOnly)UiHelp("同电池断连后有连续计数证据才推定合并，最长6小时；支持手动合并和拆分。原始分段及曲线不删除。缺失时长、计数增量与实测独立；未确认来源不计为外部充电次数。","数据说明")
 }
 @Composable private fun NoticeSessionDialog(n:NoticeEntry,activeRows:List<SessionRecord>,bills:Map<String,ChargeBill>,links:Map<String,ChargeLink>,close:()->Unit){
@@ -1481,30 +1574,37 @@ private fun historyMenu(controls:PanelControls,charge:Boolean):List<PanelMenuIte
         }
     }
 }
-@Composable private fun SessionDetail(record:SessionRecord,raw:List<SessionRecord>){
+@Composable private fun SessionDetail(record:SessionRecord,raw:List<SessionRecord>,detailSection:Int?=null){
     val context=LocalContext.current
     val time=RideStatistics.time(record)
+    if(detailSection==null){
     Text(formatBatteryTime(record.start)+" → "+formatBatteryTime(record.end),fontSize=12.sp,color=muted)
     Text("记录跨度 "+fmt(time.wall?.div(60),1)+" min · BMS 未观测 "+fmt(time.bmsMissing?.div(60),1)+" min",fontSize=12.sp,color=muted)
     if(record.kind==SessionKind.RIDE){
         Text("配对移动 "+fmt(time.moving?.div(60),1)+" min · 静止 "+fmt(time.stationary?.div(60),1)+" min · 速度未配对 "+fmt(time.unpaired?.div(60),1)+" min",fontSize=12.sp,color=muted)
-        val net=RideStatistics.counterNet(record)
-        Text("计数净耗 "+fmt(net,3)+" Ah · 与积分差 "+fmt(net?.let{n->record.netAh?.let{n-it}},3)+" Ah",fontSize=12.sp,color=muted)
     }else{
         Text("平均充入电流 "+fmt(if(record.seconds>0)record.chargeAh*3600/record.seconds else null,2)+" A · 平均充入功率 "+fmt(if(record.seconds>0)record.chargeWh*3600/record.seconds else null,0)+" W",fontSize=12.sp,color=muted)
     }
-    record.evidence?.let{e->
+    }
+    if(record.kind==SessionKind.RIDE&&(detailSection==null||detailSection==1)){
+        val net=RideStatistics.counterNet(record)
+        Text("计数净耗 "+fmt(net,3)+" Ah · 与积分差 "+fmt(net?.let{n->record.netAh?.let{n-it}},3)+" Ah",fontSize=12.sp,color=muted)
+    }
+    if(detailSection==null)record.evidence?.let{e->
         Text("实时采集峰值",fontWeight=FontWeight.Bold,fontSize=12.sp)
         Text("放电 "+fmt(e.outW,0)+" W / "+fmt(e.outA,2)+" A · 回充/充入 "+fmt(e.inW,0)+" W / "+fmt(e.inA,2)+" A",fontSize=12.sp)
         Text("最低总压 "+fmt(e.minV,2)+" V · 起止余量 "+fmt(e.firstAh,2)+" → "+fmt(e.lastAh,2)+" Ah",fontSize=12.sp)
         Text("速度来源 "+e.sources.joinToString("/").ifEmpty{"—"}+" · 切换 "+e.sourceSwitches+" 次 · 连续采样 SOC 跳变 (>2百分点) "+e.socJumps+" 次",fontSize=11.sp,color=muted)
         if(record.kind==SessionKind.RIDE)DetailDisclosure("本次速度区间"){SpeedBinPanel(listOf(record))}
     }
-    if(record.kind==SessionKind.RIDE){
+    if(record.kind==SessionKind.RIDE&&(detailSection==null||detailSection==1)){
+        if(detailSection==1){Text("本次速度区间",fontWeight=FontWeight.SemiBold);SpeedBinPanel(listOf(record))}
         val moving=SharedEvidence.movingReturnWh(record)
         Text("移动时观测充入 "+fmt(moving?.div(1000),3)+" kWh · 其余未确认来源 "+fmt((record.chargeWh-(moving?:0.0)).coerceAtLeast(0.0)/1000,3)+" kWh",fontSize=12.sp,color=muted)
-        RoutePanel(record)
     }
+    if(record.kind==SessionKind.RIDE&&(detailSection==null||detailSection==2))RoutePanel(record)
+    if(detailSection==null||detailSection==3){
+    if(detailSection==3)record.evidence?.let{e->Text("速度来源 "+e.sources.joinToString("/").ifEmpty{"—"}+" · 切换 "+e.sourceSwitches+" 次 · SOC 跳变 (>2百分点) "+e.socJumps+" 次",fontSize=12.sp,color=muted)}
     if(record.start>=0&&record.end>record.start){
         val gaps=remember(record.id,record.segments,record.end,raw){LogEvidenceWindows.charge(record,raw)}
         LogEvidenceDisclosure(record.pack,record.start,record.end,gaps,record.kind==SessionKind.RIDE)
@@ -1516,6 +1616,8 @@ private fun historyMenu(controls:PanelControls,charge:Boolean):List<PanelMenuIte
     if(!relatedEvents.isNullOrEmpty())DetailDisclosure("关联原始事件（"+relatedEvents.orEmpty().size+" 组）"){
         relatedEvents.orEmpty().forEach{a->Text(formatBatteryTime(a.end)+" · "+a.point.event+" · "+SharedEvidence.ids(record.pack,a).joinToString(" / "),fontSize=11.sp)}
     }
+    }
+    if(detailSection!=null&&detailSection!=2)return
     var points by remember(record.id){mutableStateOf<List<SessionPoint>?>(null)}
     var failed by remember(record.id){mutableStateOf(false)}
     LaunchedEffect(record.id,record.segments,(record.end-record.start)/15000){
@@ -1564,7 +1666,7 @@ private fun historyMenu(controls:PanelControls,charge:Boolean):List<PanelMenuIte
     Row(Modifier.horizontalScroll(rememberScrollState())){metrics.forEachIndexed{i,m->FilterChip(selected=first==i,onClick={first=i},label={Text(m)})}}
     Text("对比指标",fontSize=11.sp,color=muted)
     Row(Modifier.horizontalScroll(rememberScrollState())){FilterChip(selected=second==-1,onClick={second=-1},label={Text("关闭")});metrics.forEachIndexed{i,m->if(i!=first)FilterChip(selected=second==i,onClick={second=i},label={Text(m)})}}
-    TextButton(onClick={enlarged=!enlarged}){Text(if(enlarged)"缩小" else "放大")}
+    TextButton(onClick={enlarged=!enlarged}){Text(if(enlarged)"恢复高度" else "加高")}
     listOf(first,second).filter{it in metrics.indices}.distinct().forEach{i->
         val trace=remember(ordered,i){
             val dots=mutableListOf<HistoryDot>();var previous:Long?=null;var previousId:String?=null;var missing=false;var gaps=0
@@ -1608,17 +1710,7 @@ private fun historyMenu(controls:PanelControls,charge:Boolean):List<PanelMenuIte
     }
 }
 @Composable private fun SessionChart(name:String,unit:String,points:List<SessionPoint>,value:(SessionPoint)->Double,color:Color){
-    val lo=points.minOfOrNull(value);val hi=points.maxOfOrNull(value)
-    Text(name+if(lo!=null&&hi!=null)" · "+fmt(lo,0)+"–"+fmt(hi,0)+" "+unit else "",fontSize=12.sp,color=color)
-    if(lo==null||hi==null){Text("暂无检查点",fontSize=11.sp,color=muted);return}
-    Canvas(Modifier.fillMaxWidth().height(74.dp)){
-        val start=points.first().second;val span=(points.last().second-start).coerceAtLeast(1)
-        val range=(hi-lo).coerceAtLeast(1.0)
-        fun xy(p:SessionPoint)=Offset(((p.second-start).toDouble()/span*size.width).toFloat(),(size.height*(0.9-0.8*(value(p)-lo)/range)).toFloat())
-        repeat(3){i->val y=size.height*i/2;drawLine(Color(0xff34434d),Offset(0f,y),Offset(size.width,y),1.dp.toPx())}
-        points.zipWithNext().forEach{(a,b)->if(b.second-a.second<=35)drawLine(color,xy(a),xy(b),2.dp.toPx())}
-        if(points.size==1)drawCircle(color,3.dp.toPx(),xy(points.first()))
-    }
+    SessionOptionalChart(name,unit,points,value,color)
 }
 
 private data class CsvPageAction(val available:Boolean,val busy:Boolean,val launch:()->Unit)
@@ -1641,24 +1733,36 @@ private data class CsvPageAction(val available:Boolean,val busy:Boolean,val laun
     val action=rememberCsvExportAction(filename,write)
     TextButton(onClick=action.launch,enabled=action.available){Text(if(action.busy)"导出中" else label)}
 }
-@Composable private fun HistoryChart(title:String,unit:String,digits:Int,trace:HistoryTrace,window:HistoryWindow,selected:Long?,onSelect:(Long)->Unit,expanded:Boolean=false,maxSnapMs:Long?=null,markers:List<Long> =emptyList()){
+@Composable internal fun HistoryChart(title:String,unit:String,digits:Int,trace:HistoryTrace,window:HistoryWindow,selected:Long?,onSelect:(Long)->Unit,expanded:Boolean=false,maxSnapMs:Long?=null,markers:List<Long> =emptyList(),
+    allowFullscreen:Boolean=true,plotHeight:androidx.compose.ui.unit.Dp=if(expanded)250.dp else 150.dp,
+    relativeTime:Boolean=false,onTransform:((Float,Float,Float)->Unit)?=null){
+    fun stamp(at:Long,short:Boolean=false)=if(relativeTime)"+${at/1000}s" else formatBatteryTime(at,if(short)"MM-dd HH:mm" else "MM-dd HH:mm:ss")
+    var fullscreen by remember{mutableStateOf(false)}
+    val currentTransform by rememberUpdatedState(onTransform)
     val c=blue;val grid=muted.copy(alpha=.28f);val accent=mint;val eventColor=amber
     val dots=remember(trace,window){trace.dots.filter{it.at in window.from..window.to}}
     val min=dots.minOfOrNull{it.value};val max=dots.maxOfOrNull{it.value}
     val point=selected?.let{at->dots.minByOrNull{kotlin.math.abs(it.at-at)}}?.takeIf{selected!=null&&kotlin.math.abs(it.at-selected)<=(maxSnapMs?:maxOf(45000L,(window.to-window.from)/100))}
-    Text(title+" · "+if(min!=null&&max!=null)fmt(min,digits)+"–"+fmt(max,digits)+" "+unit else "暂无数据",fontSize=13.sp,fontWeight=FontWeight.SemiBold)
-    Text(point?.let{formatBatteryTime(it.at)+" · "+fmt(it.value,digits)+" "+unit}?: if(selected!=null)"该时间无邻近有效采样" else "点选或长按滑动查看真实采样",fontSize=11.sp,color=muted)
-    if(min==null||max==null)return
-    val range=(max-min).coerceAtLeast(if(digits==0)1.0 else Math.pow(10.0,-digits.toDouble()))
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+        Text(title+" · "+if(min!=null&&max!=null)fmt(min,digits)+"–"+fmt(max,digits)+" "+unit else "暂无数据",Modifier.weight(1f),fontSize=13.sp,fontWeight=FontWeight.SemiBold)
+        if(allowFullscreen)TextButton(onClick={fullscreen=true},enabled=trace.dots.isNotEmpty(),modifier=Modifier.testTag("chart-fullscreen")){Text("全屏")}
+    }
+    if(fullscreen)ChartZoomDialog(title,unit,digits,trace,window,selected,onSelect,maxSnapMs,markers,relativeTime){fullscreen=false}
+    Text(point?.let{stamp(it.at)+" · "+fmt(it.value,digits)+" "+unit}?: if(selected!=null)"该时间无邻近有效采样" else "点选查看真实采样",fontSize=11.sp,color=muted)
+    if((min==null||max==null)&&onTransform==null)return
+    val lower=min?:0.0
+    val upper=max?:1.0
+    val range=(upper-lower).coerceAtLeast(if(digits==0)1.0 else Math.pow(10.0,-digits.toDouble()))
     val span=(window.to-window.from).coerceAtLeast(1)
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
-        Column(Modifier.height(if(expanded)250.dp else 150.dp),verticalArrangement=Arrangement.SpaceBetween){
-            Text(fmt(max,digits),fontSize=10.sp,color=muted);Text(fmt((max+min)/2,digits),fontSize=10.sp,color=muted);Text(fmt(min,digits),fontSize=10.sp,color=muted)
+        Column(Modifier.height(plotHeight),verticalArrangement=Arrangement.SpaceBetween){
+            Text(fmt(max,digits),fontSize=10.sp,color=muted);Text(fmt(if(min!=null&&max!=null)(max+min)/2 else null,digits),fontSize=10.sp,color=muted);Text(fmt(min,digits),fontSize=10.sp,color=muted)
         }
-        Canvas(Modifier.weight(1f).height(if(expanded)250.dp else 150.dp)
+        Canvas(Modifier.weight(1f).height(plotHeight).testTag("chart-plot")
+            .then(if(onTransform!=null)Modifier.pointerInput(Unit){detectTransformGestures{centroid,pan,zoom,_->currentTransform?.invoke((centroid.x/size.width.coerceAtLeast(1)).coerceIn(0f,1f),pan.x/size.width.coerceAtLeast(1),zoom)}}else Modifier)
             .pointerInput(window){detectTapGestures{pt->onSelect(window.from+(pt.x/size.width.coerceAtLeast(1)*span).toLong().coerceIn(0,span))}}
-            .pointerInput(window){detectDragGesturesAfterLongPress{change,_->change.consume();onSelect(window.from+(change.position.x/size.width.coerceAtLeast(1)*span).toLong().coerceIn(0,span))}}){
-            fun pos(p:HistoryDot)=Offset(((p.at-window.from).toDouble()/span*size.width).toFloat().coerceIn(0f,size.width),(size.height*(1-(p.value-min)/range)).toFloat().coerceIn(0f,size.height))
+            .then(if(onTransform==null)Modifier.pointerInput(window){detectDragGesturesAfterLongPress{change,_->change.consume();onSelect(window.from+(change.position.x/size.width.coerceAtLeast(1)*span).toLong().coerceIn(0,span))}}else Modifier)){
+            fun pos(p:HistoryDot)=Offset(((p.at-window.from).toDouble()/span*size.width).toFloat().coerceIn(0f,size.width),(size.height*(1-(p.value-lower)/range)).toFloat().coerceIn(0f,size.height))
             repeat(3){i->val y=size.height*i/2;drawLine(grid,Offset(0f,y),Offset(size.width,y),1.dp.toPx())}
             dots.zipWithNext().forEach{(a,b)->if(!b.breakBefore)drawLine(c,pos(a),pos(b),1.6.dp.toPx())}
             dots.forEachIndexed{i,p->if(i==0||p.breakBefore||i==dots.lastIndex)drawCircle(c,2.dp.toPx(),pos(p))}
@@ -1668,11 +1772,47 @@ private data class CsvPageAction(val available:Boolean,val busy:Boolean,val laun
         }
     }
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
-        Text(formatBatteryTime(window.from,"MM-dd HH:mm"),fontSize=10.sp,color=muted)
+        Text(stamp(window.from,true),fontSize=10.sp,color=muted)
         Text(unit,fontSize=10.sp,color=muted)
-        Text(formatBatteryTime(window.to,"MM-dd HH:mm"),fontSize=10.sp,color=muted)
+        Text(stamp(window.to,true),fontSize=10.sp,color=muted)
     }
 }
+@Composable private fun ChartZoomDialog(title:String,unit:String,digits:Int,trace:HistoryTrace,window:HistoryWindow,selected:Long?,onSelect:(Long)->Unit,maxSnapMs:Long?,markers:List<Long>,relativeTime:Boolean,dismiss:()->Unit){
+    // Freeze the opening snapshot, including gaps, so live charts do not shift while zoomed.
+    val snapshot=remember{trace}
+    val full=remember{ChartZoomWindow(window.from,window.to.coerceAtLeast(window.from+1))}
+    val marks=remember{markers}
+    var view by remember{mutableStateOf(full)}
+    var cursor by remember{mutableStateOf(selected)}
+    fun choose(at:Long){cursor=at;onSelect(at)}
+    fun zoom(factor:Float){view=view.transform(full,.5f,0f,factor)}
+    androidx.compose.ui.window.Dialog(onDismissRequest=dismiss,properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false)){
+        Surface(Modifier.fillMaxSize().testTag("chart-zoom-dialog"),color=bg){
+            Column(Modifier.fillMaxSize().safeDrawingPadding().padding(10.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
+                Row(verticalAlignment=Alignment.CenterVertically){
+                    TextButton(dismiss,modifier=Modifier.testTag("chart-zoom-close")){Text("‹ 返回")}
+                    Text(title,Modifier.weight(1f),fontSize=16.sp,fontWeight=FontWeight.Bold)
+                    TextButton({view=full},modifier=Modifier.testTag("chart-zoom-reset")){Text("复位")}
+                }
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(3.dp),verticalAlignment=Alignment.CenterVertically){
+                    OutlinedButton({zoom(.5f)},enabled=view.span<full.span,modifier=Modifier.weight(1f).testTag("chart-zoom-out")){Text("缩小")}
+                    OutlinedButton({zoom(2f)},enabled=view.span>(full.span/100).coerceAtLeast(1),modifier=Modifier.weight(1f).testTag("chart-zoom-in")){Text("放大")}
+                    Text(fmt(full.span.toDouble()/view.span,1)+"×",fontSize=13.sp,modifier=Modifier.testTag("chart-zoom-scale"))
+                }
+                Text("双指缩放 · 横向拖动 · 点击采样点 · 打开时快照",fontSize=11.sp,color=muted)
+                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()){
+                    val height=(maxHeight-90.dp).coerceAtLeast(100.dp)
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())){
+                        HistoryChart(title,unit,digits,snapshot,HistoryWindow(view.from,view.to),cursor,::choose,
+                            maxSnapMs=maxSnapMs,markers=marks,allowFullscreen=false,plotHeight=height,relativeTime=relativeTime,
+                            onTransform={anchor,pan,factor->view=view.transform(full,anchor,pan,factor)})
+                    }
+                }
+            }
+        }
+    }
+}
+
 private fun eventMatches(pack:String,at:Long,event:String,query:String)=query.isBlank()||event.contains(query,true)||formatBatteryTime(at,"yyyy-MM-dd HH:mm:ss").contains(query)||SharedEvidence.eventId(pack,at,event).contains(query,true)||pack.contains(query,true)
 @Composable internal fun EventInspectorDialog(pack:String,focus:EventFocus,linkedSessionId:String?=null,close:()->Unit){
     val context=LocalContext.current
@@ -2826,7 +2966,7 @@ class DemoActivity:ComponentActivity(){
     OutlinedTextField(price,{price=it.take(10);if(it.isEmpty()||it.toDoubleOrNull()?.let{v->v.isFinite()&&v in 0.0..1000.0}==true)preferences.edit().putString("electricity_price",it).apply()},label={Text("电价")},suffix={Text("元/kWh")},singleLine=true,modifier=Modifier.fillMaxWidth())
     Text("有效价格自动保存 · 电池侧估算",fontSize=12.sp,color=muted)
 }
-@Composable private fun AdvancedStatsPanel(rows:List<SessionRecord>,pack:String?,bills:Map<String,ChargeBill>){
+@Composable private fun AdvancedStatsPanel(rows:List<SessionRecord>,pack:String?,bills:Map<String,ChargeBill>,overview:Boolean){
     val c=LocalContext.current
     val all by AdvancedStore.state.collectAsState()
     LaunchedEffect(pack){pack?.let{AdvancedStore.load(c,it)}}
@@ -2836,6 +2976,7 @@ class DemoActivity:ComponentActivity(){
     val rate=price.toDoubleOrNull()?.takeIf{it.isFinite()&&it>=0&&it<=1000}
     val s=remember(rows){RideStatistics.summarize(rows)}
     fun minutes(value:Double?)=fmt(value?.div(60),1)+" min"
+    if(!overview){
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
         StatsMetric("累计净耗",fmt(s.netWh/1000,3)+" kWh",Modifier.weight(1f))
         StatsMetric("放电 / 充入",fmt(s.outWh/1000,3)+"/"+fmt(s.inWh/1000,3)+" kWh",Modifier.weight(1f))
@@ -2847,9 +2988,15 @@ class DemoActivity:ComponentActivity(){
     }
     Text("放电及净耗容量有记录 "+s.ahCount+"/"+s.count+" 次；不补算旧记录。",fontSize=11.sp,color=muted)
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-        StatsMetric("骑行次数",s.count.toString(),Modifier.weight(1f))
         StatsMetric("充入 / 放电比",fmt(if(s.outWh>0)s.inWh/s.outWh*100 else null,1)+"%",Modifier.weight(1f))
         StatsMetric("充入折合里程（估）",fmt(s.regenKm,2)+" km",Modifier.weight(1f))
+    }
+    }
+    if(overview){
+    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        StatsMetric("骑行次数",s.count.toString(),Modifier.weight(1f))
+        StatsMetric("累计净耗",fmt(s.netWh/1000,3)+" kWh",Modifier.weight(1f))
+        StatsMetric("净耗容量",fmt(s.netAh,2)+" Ah",Modifier.weight(1f))
     }
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
         StatsMetric("平均单次",fmt(s.averageKm,2)+" km",Modifier.weight(1f))
@@ -2857,7 +3004,8 @@ class DemoActivity:ComponentActivity(){
         StatsMetric("骑行日日均",fmt(s.activeDayKm,2)+" km",Modifier.weight(1f))
     }
     Text("最高时速 "+fmt(rides.maxOfOrNull{it.maxSpeed},1)+" km/h",fontSize=12.sp,color=muted)
-    DetailDisclosure("行程时间"){
+    Text("行程时间",fontWeight=FontWeight.SemiBold,fontSize=14.sp)
+    Column(verticalArrangement=Arrangement.spacedBy(4.dp)){
         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
             StatsMetric("记录跨度",minutes(s.time.wall),Modifier.weight(1f))
             StatsMetric("BMS 实测",minutes(s.time.observed),Modifier.weight(1f))
@@ -2872,6 +3020,8 @@ class DemoActivity:ComponentActivity(){
         }
         Text("时间拆分有完整证据 "+s.timeCount+"/"+s.count+" 次 · 短时估算 "+minutes(s.time.estimated)+"；未观测不等于停车。",fontSize=11.sp,color=muted)
     }
+    }
+    if(!overview){
     RideMetricGroup("高可信采样",s.high,false)
     if(s.partial.count>0)RideMetricGroup("部分采样（不参与续航学习）",s.partial)
     StatsMetric("骑行百公里成本（估）",fmt(SessionStats.totals(rides).whPerKm?.let{v->rate?.times(v/10)},2)+" 元",Modifier.fillMaxWidth())
@@ -2891,7 +3041,7 @@ class DemoActivity:ComponentActivity(){
             bins.toSortedMap().forEach{(i,v)->Text("${i*10}–${i*10+10} km/h · "+fmt(v.whKm,1)+" Wh/km · "+fmt(v.km,2)+" km · "+v.count+" 段",fontSize=12.sp)}
         }
     }
-
+    }
 }
 @Composable private fun CalendarReportPanel(allRows:List<SessionRecord>,rows:List<SessionRecord>,bills:Map<String,ChargeBill>,chargeOnly:Boolean=false){
     val today=java.time.LocalDate.now()
@@ -2904,6 +3054,23 @@ class DemoActivity:ComponentActivity(){
     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){names.forEachIndexed{i,n->FilterChip(selected=i==metric,onClick={metric=i},label={Text(n)})}}
     fun value(t:ReportTotals):Double?=if(chargeOnly){if(metricIndex==0)t.chargedWh/1000 else t.actualFee}else when(metricIndex){1->t.netAh;2->t.netWh/1000;3->t.whKm;4->t.kmAh;5->t.seconds/60;6->t.actualFee;else->t.km}
     val trends=remember(rows,bills,period){StatsReports.groups(rows,period).entries.toList().takeLast(31).map{it.key to StatsReports.totals(it.value,bills)}}
+    var trendSelected by remember(period,metricIndex){mutableStateOf<Long?>(null)}
+    val trendTrace=remember(trends,period,metricIndex){
+        var prev:java.time.LocalDate?=null
+        val dots=trends.mapNotNull{(date,total)->
+            val v=value(total)?.takeIf{it.isFinite()}?:return@mapNotNull null
+            val gap=prev?.let{when(period){1->it.plusWeeks(1);2->it.plusMonths(1);else->it.plusDays(1)}!=date}?:false
+            prev=date
+            HistoryDot(date.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli(),v,gap)
+        }
+        HistoryTrace(dots,dots.size,dots.count{it.breakBefore})
+    }
+    if(trendTrace.dots.isNotEmpty()){
+        val from=trendTrace.dots.first().at
+        val to=trendTrace.dots.last().at.coerceAtLeast(from+1)
+        HistoryChart(names[metricIndex],units[metricIndex],2,trendTrace,HistoryWindow(from,to),trendSelected,{trendSelected=it},maxSnapMs=(to-from)/100)
+    }
+    DetailDisclosure("分期明细"){
     val max=trends.mapNotNull{value(it.second)?.let{v->kotlin.math.abs(v)}}.maxOrNull()?:1.0
     trends.forEach{(date,t)->
         val v=value(t)
@@ -2912,6 +3079,7 @@ class DemoActivity:ComponentActivity(){
             Box(Modifier.weight(1f).height(7.dp).background(panel)){if(v!=null&&max>0)Box(Modifier.fillMaxWidth((kotlin.math.abs(v)/max).toFloat().coerceIn(0f,1f)).fillMaxHeight().background(if(v<0)amber else mint))}
             Text(fmt(v,2)+" "+units[metricIndex],fontSize=11.sp)
         }
+    }
     }
     for(m in listOf(false,true)){
         val (cur,prev)=remember(allRows,bills,today,m){StatsReports.comparison(allRows,bills,today,m)}
@@ -3166,32 +3334,31 @@ private fun writeChargeCosts(w:java.io.Writer,rows:List<SessionRecord>,bills:Map
         }
         var selected by rememberSaveable(name){mutableStateOf<Long?>(null)}
         var enlarged by rememberSaveable(name){mutableStateOf(false)}
-        TextButton(onClick={enlarged=!enlarged}){Text(if(enlarged)"缩小" else "放大")}
+        TextButton(onClick={enlarged=!enlarged}){Text(if(enlarged)"恢复高度" else "加高")}
         HistoryChart(name,unit,if(unit=="mV"||unit=="°C"||unit=="%")0 else 2,trace,window,selected,{selected=it},enlarged)
         return
     }
-    val valid=points.mapNotNull{p->value(p)?.takeIf{it.isFinite()}?.let{p to it}}
-    val lo=valid.minOfOrNull{it.second};val hi=valid.maxOfOrNull{it.second}
-    Text(name+if(lo!=null&&hi!=null)" · "+fmt(lo,2)+"–"+fmt(hi,2)+" "+unit else " · 暂无数据",fontSize=12.sp,color=color)
-    if(lo==null||hi==null)return
-    var picked by remember(name,points){mutableStateOf<Pair<SessionPoint,Double>?>(null)}
-    var enlarged by rememberSaveable(name){mutableStateOf(false)}
-    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text(picked?.let{"+"+it.first.second+" s · "+fmt(it.second,2)+" "+unit}?:"点击曲线查看采样",fontSize=11.sp,color=muted,modifier=Modifier.weight(1f));TextButton({enlarged=!enlarged}){Text(if(enlarged)"缩小" else "放大")}}
-    Canvas(Modifier.fillMaxWidth().height(if(enlarged)240.dp else 150.dp).pointerInput(name,points){
-        detectTapGestures{at->val first=points.first().second;val span=(points.last().second-first).coerceAtLeast(1)
-            val target=first.toDouble()+at.x.toDouble()/size.width.coerceAtLeast(1)*span.toDouble()
-            picked=valid.minByOrNull{kotlin.math.abs(it.first.second.toDouble()-target)}
+    if(points.isEmpty()){Text(name+" · 暂无数据",fontSize=12.sp,color=muted);return}
+    val ordered=points.sortedBy{it.second}
+    val first=ordered.first().second*1000L
+    val last=(ordered.last().second*1000L).coerceAtLeast(first+1)
+    val trace=remember(points,name){
+        var previous:SessionPoint?=null
+        var missing=false
+        var gaps=0
+        val dots=ordered.mapNotNull{p->
+            val v=value(p)?.takeIf{it.isFinite()}
+            if(v==null){missing=true;null}else{
+                val gap=previous?.let{p.second-it.second>35||it.id!=p.id||missing}==true
+                if(gap)gaps++
+                previous=p;missing=false
+                HistoryDot(p.second*1000L,v,gap)
+            }
         }
-    }){
-        val start=points.first().second;val span=(points.last().second-start).coerceAtLeast(1)
-        val range=(hi-lo).coerceAtLeast(0.01)
-        repeat(3){i->val y=size.height*(.1f+.4f*i);drawLine(color.copy(alpha=.18f),Offset(0f,y),Offset(size.width,y),1.dp.toPx())}
-        fun xy(p:SessionPoint,v:Double)=Offset(((p.second-start).toDouble()/span*size.width).toFloat(),(size.height*(0.9-0.8*(v-lo)/range)).toFloat())
-        points.zipWithNext().forEach{(a,b)->val av=value(a);val bv=value(b);if(av!=null&&bv!=null&&b.second-a.second in 0..35)drawLine(color,xy(a,av),xy(b,bv),2.dp.toPx())}
-        if(valid.size==1)drawCircle(color,3.dp.toPx(),xy(valid[0].first,valid[0].second))
-        picked?.let{val p=xy(it.first,it.second);drawLine(color.copy(alpha=.6f),Offset(p.x,0f),Offset(p.x,size.height),1.dp.toPx());drawCircle(color,4.dp.toPx(),p)}
+        HistoryTrace(dots,dots.size,gaps)
     }
-    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text("+${points.first().second}s",fontSize=10.sp,color=muted);Text("+${points.last().second}s",fontSize=10.sp,color=muted)}
+    var selected by rememberSaveable(name){mutableStateOf<Long?>(null)}
+    HistoryChart(name,unit,if(unit=="mV"||unit=="°C"||unit=="%")0 else 2,trace,HistoryWindow(first,last),selected,{selected=it},maxSnapMs=35000L,relativeTime=true)
 }
 
 
