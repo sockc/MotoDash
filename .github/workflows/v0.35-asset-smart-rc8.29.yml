@@ -47,7 +47,7 @@ jobs:
           python3 - <<'PYCODE'
           import subprocess
           base="6c5216d99d9e50d1fadcfe52a9c4e6aa413e6ec9"
-          allowed={"app/src/main/java/com/sockc/motodash/MainActivity.kt","app/src/main/java/com/sockc/motodash/NoticeUi.kt","app/src/test/java/com/sockc/motodash/DataPresentationTest.kt","app/src/androidTest/java/com/sockc/motodash/BatteryPagesTest.kt","app/src/androidTest/java/com/sockc/motodash/Rc829DataUiTest.kt","app/build.gradle.kts","docs/v0.35-asset-smart-rc8.29.md",".github/workflows/v0.35-asset-smart-rc8.29.yml"}
+          allowed={"app/src/main/java/com/sockc/motodash/MainActivity.kt","app/src/main/java/com/sockc/motodash/NoticeUi.kt","app/src/test/java/com/sockc/motodash/DataPresentationTest.kt","app/src/androidTest/java/com/sockc/motodash/BatteryPagesTest.kt","app/src/androidTest/java/com/sockc/motodash/Rc829DataUiTest.kt","app/src/androidTest/java/com/sockc/motodash/HomeEntryTest.kt","app/build.gradle.kts","docs/v0.35-asset-smart-rc8.29.md",".github/workflows/v0.35-asset-smart-rc8.29.yml"}
           actual=set(subprocess.check_output(["git","diff","--name-only",base,"HEAD"],text=True).splitlines())
           assert actual==allowed,(actual-allowed,allowed-actual)
           from pathlib import Path
