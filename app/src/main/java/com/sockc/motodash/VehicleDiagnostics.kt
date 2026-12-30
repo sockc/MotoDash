@@ -16,7 +16,7 @@ data class VehicleState(
     val startedAt:Long=0L,val candidate:CandidateSpeedStats=CandidateSpeedStats(),
     val events:List<String> = emptyList(),val channels:Map<String,VehicleRxStats> = emptyMap(),
     val ingress:Long=0,val rxReasons:Map<String,Long> = emptyMap(),
-    val callbackModern:Long=0,val callbackLegacy:Long=0,val transportSession:Long=0
+    val callbackModern:Long=0,val callbackLegacy:Long=0,val transportSession:Long=0,val continuity:FrameContinuity=FrameContinuity()
 )
 data class VehicleRxStats(val modern:Long=0,val legacy:Long=0,val accepted:Long=0,val firstMs:Long?=null,val lastMs:Long?=null){
     fun step(isModern:Boolean,keep:Boolean,elapsed:Long)=copy(
@@ -63,6 +63,7 @@ object VehicleDiagnostics {
         val c=state.candidate
         appendLine("Candidate stats: valid="+c.valid+" rejected="+c.rejected+" other="+c.other+" zero="+c.zero+" max="+(c.max?:"—")+" paired="+c.pairs)
         appendLine("GPS mean absolute difference="+(c.mae?:"—")+" km/h; mean signed difference="+(c.bias?:"—")+" km/h; candidate mean interval="+(c.meanInterval?:"—")+" ms")
+        appendLine(state.continuity.report())
         appendLine("Notifications retained: "+state.frames.size+" / "+state.received)
         state.frames.forEach{f->appendLine("+"+f.elapsedMs+" ms | "+f.characteristic+" | len="+f.length+" | gps="+(f.gpsKmh?.toString()?:"—")+" km/h | gpsAge="+(f.gpsAgeMs?:"—")+" ms | candidate="+(f.candidateKmh?:"—")+" km/h | bmsV=${f.bmsVoltage?:"—"} bmsA=${f.bmsCurrent?:"—"} bmsW=${f.bmsPower?:"—"} bmsAge=${f.bmsAgeMs?:"—"} ms | "+f.hex+(if(f.length>MAX_BYTES)" [truncated]" else ""))}
     }

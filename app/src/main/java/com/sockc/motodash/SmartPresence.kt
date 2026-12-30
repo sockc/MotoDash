@@ -96,6 +96,7 @@ internal object SmartPresence {
         milestones.reset(prefs(c).getLong("near_at",t).takeIf{it in 0..t}?:t,t)
         lastMonitorState=""
         diagnosticVisit=gate(c).token.take(8)
+        confirmedDepartureAt=-1;confirmedDepartureVisit=""
         milestones.baseline(diagnosticVisit,reusedService,vehicle,rx,speed,bms,aa,recording)
         milestones.observe(t,vehicle,rx,speed,bms,aa,recording)
         event(c,"SERVICE_READY visit=$diagnosticVisit · warmupMs="+VEHICLE_WINDOW_MS)
@@ -109,7 +110,21 @@ internal object SmartPresence {
             diagnosticVisit="";lastMonitorState=""
         }
     }
+    private var confirmedDepartureAt=-1L
+    private var confirmedDepartureVisit=""
+    /** Absence is only an exit hint; never changes the durable visit or wake budget. */
+    @Synchronized fun departureEvidence(c:Context,gen:String,t:Long):String?{
+        if(!windowValid(c,gen)||!radioEnabled(c)||diagnosticVisit.isEmpty())return null
+        val g=gate(c)
+        if(g.state==PresenceVisitGate.State.COMPLETED&&g.returned<0&&g.absent>=0&&t-g.absent>=PresenceVisitGate.AWAY_MS)return "CDM_ABSENT"
+        if(g.state==PresenceVisitGate.State.ARMED&&confirmedDepartureVisit==diagnosticVisit&&confirmedDepartureAt>=0&&t>=confirmedDepartureAt)return "CONFIRMED_DEPARTURE"
+        return null
+    }
+    @Synchronized fun collectorDiagnostic(c:Context,gen:String,message:String){
+        if(gen.isNotEmpty()&&gen==generation(c)&&diagnosticVisit.isNotEmpty())event(c,"visit=$diagnosticVisit $message")
+    }
     private fun confirmedDeparture(c:Context,message:String){
+        confirmedDepartureAt=SystemClock.elapsedRealtime();confirmedDepartureVisit=diagnosticVisit
         endWindow();policy=null;restartProximity=null
         report(c,message)
     }
@@ -160,7 +175,7 @@ internal object SmartPresence {
     fun latestStatus(c:Context)=prefs(c).getString("last_status",null)?:status.value
     fun report(c:Context):String{
         val p=prefs(c);val s=settings(c);val g=gate(c);val now=SystemClock.elapsedRealtime()
-        return "Smart Presence RC8.22 · bluetoothOn=${radioEnabled(c)} registered=${p.getBoolean(REGISTERED,false)} observing=${p.getBoolean(OBSERVING,false)} bmsMatch=${sameBms(c)} · enabled=${s.enabled} threshold=${s.threshold}dBm confirm=${s.seconds}s departure=30s reboot=${s.reboot} aa=${s.aa} companion=${associationState(c)} observationRequested=${p.getBoolean(OBSERVING,false)} visit=${g.state} requests=${g.requests} recoverySource=${g.recoverySource.ifEmpty{"—"}} recoveryOpen=${g.recoveryOpen(now)} recoveryRequests=${g.recoveryRequests} recoveryRemainingMs=${if(g.recoveryOpen(now))PresenceVisitGate.RECOVERY_MS-(now-g.recoveryAt) else -1}\n"+
+        return "Smart Presence RC8.23 · bluetoothOn=${radioEnabled(c)} registered=${p.getBoolean(REGISTERED,false)} observing=${p.getBoolean(OBSERVING,false)} bmsMatch=${sameBms(c)} · enabled=${s.enabled} threshold=${s.threshold}dBm confirm=${s.seconds}s departure=30s reboot=${s.reboot} aa=${s.aa} companion=${associationState(c)} observationRequested=${p.getBoolean(OBSERVING,false)} visit=${g.state} requests=${g.requests} recoverySource=${g.recoverySource.ifEmpty{"—"}} recoveryOpen=${g.recoveryOpen(now)} recoveryRequests=${g.recoveryRequests} recoveryRemainingMs=${if(g.recoveryOpen(now))PresenceVisitGate.RECOVERY_MS-(now-g.recoveryAt) else -1}\n"+
             (p.getString("last_status",null)?:status.value)+"\n"+p.getString("events","").orEmpty()
     }
     private fun gate(c:Context):PresenceVisitGate{

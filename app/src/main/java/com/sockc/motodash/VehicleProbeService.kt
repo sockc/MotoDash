@@ -148,7 +148,7 @@ class VehicleProbeService:Service(){
         val action=command.action
         if(action!=STOP&&!AssetSwitchCoordinator.connectionAllowed(this)){if(!foreground)stopSelf();return START_NOT_STICKY}
         if(action==null||action==STOP){if(action==STOP){NiuAutoSettings.pause(this);smartInit.cancel("用户主动断开 · 长期授权暂停");paused=true;MonitorService.verifiedVehicleSpeed.value=null};stopSelf();return START_NOT_STICKY}
-        if(action==CLEAR){MonitorService.verifiedVehicleSpeed.value=null;state.update{it.copy(frames=emptyList(),received=0,startedAt=now(),candidate=CandidateSpeedStats(),channels=emptyMap(),events=emptyList(),ingress=0,rxReasons=emptyMap())};event("capture cleared; active subscriptions retained");if(!foreground)stopSelf();return START_NOT_STICKY}
+        if(action==CLEAR){MonitorService.verifiedVehicleSpeed.value=null;state.update{it.copy(frames=emptyList(),received=0,startedAt=now(),candidate=CandidateSpeedStats(),channels=emptyMap(),events=emptyList(),ingress=0,rxReasons=emptyMap(),continuity=FrameContinuity())};event("capture cleared; active subscriptions retained");if(!foreground)stopSelf();return START_NOT_STICKY}
         if(!allowed()){setStatus("缺少蓝牙权限");stopSelf();return START_NOT_STICKY}
         if(!ensureForeground())return START_NOT_STICKY
         when(action){
@@ -255,7 +255,7 @@ class VehicleProbeService:Service(){
             assetVehicle=runCatching{AssetCaptureRuntime.open(this,CaptureSource.VEHICLE_BLE,d.address,System.currentTimeMillis())}.getOrNull()
             if(assetVehicle==null){setStatus("车辆资产归属未确认");return false}
         }
-        state.update{it.copy(status="小牛连接中…",selectedAddress=d.address,selectedName=d.name,connected=false,discovering=true,characteristics=emptyList(),frames=emptyList(),received=0,startedAt=now(),candidate=CandidateSpeedStats(),events=emptyList(),channels=emptyMap(),ingress=0,rxReasons=emptyMap())}
+        state.update{it.copy(status="小牛连接中…",selectedAddress=d.address,selectedName=d.name,connected=false,discovering=true,characteristics=emptyList(),frames=emptyList(),received=0,startedAt=now(),candidate=CandidateSpeedStats(),events=emptyList(),channels=emptyMap(),ingress=0,rxReasons=emptyMap(),continuity=FrameContinuity())}
         NiuAutoSession.ui.value=NiuAutoSession.ui.value.copy(linkPhase="CONNECTING")
         // Same four-argument direct LE and standard subscription as RC8.4.
         // A fresh callback instance and counters belong to this GATT only.
@@ -589,6 +589,7 @@ class VehicleProbeService:Service(){
         state.update{s->
             val frame=VehicleDiagnostics.frame(t-s.startedAt,c.uuid.toString(),value,gps,result.kmh,gpsAge).copy(bmsVoltage=battery?.voltage,bmsCurrent=battery?.current,bmsPower=battery?.power,bmsAgeMs=battery?.let{t-dash.batteryAt})
             s.copy(frames=VehicleDiagnostics.append(s.frames,frame),received=s.received+1,candidate=s.candidate.step(result,t,gps,gpsAge),
+                continuity=if(NiuSpeedCandidate.matches(c.service.uuid.toString(),c.uuid.toString()))s.continuity.step(t,result.kind.name,value.size)else s.continuity,
                 status=if(result.kind==NiuSpeedCandidate.Kind.CANDIDATE)"原车车速数据接收中" else if(s.received==0L)"收到车辆通知 · 等待有效数据" else s.status)
         }
     }

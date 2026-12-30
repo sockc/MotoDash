@@ -97,10 +97,20 @@ class MonitorService:Service(){
     private var presenceGeneration=""
     private var presenceStarted=0L
     private var presenceDiagnosticGeneration=""
+    private var presenceOwned=false
+    private val presenceExit=PresenceExitPolicy()
+    private val speedContinuity=SpeedContinuity()
+    private var lastExitReason=""
+    private var lastContinuityReport=-1L
+    private var rideEndedAt=-1L
+    private fun explicitDemand()=manualRide.value||phoneVisible.value||data.value.overlay||scanning||data.value.logs.running||DashboardWeb.state.value.starting||DashboardWeb.state.value.url!=null
+    private fun openCharge()=chargeTrackers.values.any{it.captureRecord?.evidence?.chargeProof?.open==true}
+    private fun protectPresenceFailure(t:Long)=presenceOwned&&(explicitDemand()||openCharge()&&missingSince?.let{t-it in 0..300000L}!=false)
+    private fun collectorLog(message:String)=SmartPresence.collectorDiagnostic(this,presenceDiagnosticGeneration,message)
     private var lastNotificationState=""
     private fun presenceRetry(t:Long)=PresenceWindowPolicy.within(t,presenceStarted,presenceVehicleUntil)&&
         SmartPresence.warmupValid(this,presenceGeneration)
-    private fun sleepForFailures(t:Long,aa:Boolean)=!presenceRetry(t)&&!rideGate.canWaitForBms(t)&&
+    private fun sleepForFailures(t:Long,aa:Boolean)=!presenceRetry(t)&&!rideGate.canWaitForBms(t)&&!protectPresenceFailure(t)&&
         ReconnectPolicy.shouldSleep(aa,transportFailures,protocolFailures)
     private fun cancelPresenceWindow(){
         presenceVehicleUntil=0;presenceGeneration="";presenceStarted=0
@@ -261,6 +271,7 @@ class MonitorService:Service(){
                 tracker.liveRide?.let{AssetCaptureRuntime.pin(it)}
             }
             val updatedTrip=tracker.liveRide
+            if(priorTrip!=null&&priorTrip.id!=updatedTrip?.id){rideEndedAt=t;collectorLog("RIDE_ENDED reason=${rideGate.endReason?:"tracker"}")}
             if(priorTrip?.qualified==true&&priorTrip.id!=updatedTrip?.id){NoticeCenter.record(this@MonitorService,NoticeRules.session(priorTrip,NoticeKind.RIDE_END));CorrectionNoticeQueue.sessionFinished(this@MonitorService,priorTrip)}
             val rideDistance=if(updatedTrip!=null&&priorTrip!=null&&updatedTrip.id==priorTrip.id)(updatedTrip.km-priorTrip.km).coerceAtLeast(0.0) else 0.0
             val rangePack=if(AssetCaptureRuntime.ENABLED)AssetModelKeys.range(assetBms?.scope)else k
@@ -326,6 +337,21 @@ class MonitorService:Service(){
                     gpsReading?.takeIf{it.fresh(t)}?.kmh,b!=null,
                     if(ready&&gatt!=null)"READY" else if(gatt!=null)"CONNECTING" else "DISCONNECTED",
                     d.aaConnected,tracker.liveRide!=null)
+            }
+            val vehicleState=VehicleProbeService.state.value
+            val vehicleConnected=vehicleState.connected&&!vehicleState.discovering&&vehicleState.selectedAddress!=null&&vehicleState.selectedAddress==prefs.getString(VehicleProbeService.SAVED_ADDRESS,null)
+            val nativeFresh=vehicleConnected&&verifiedVehicleSpeed.value?.fresh(t)==true
+            val gapEvent=speedContinuity.observe(t,vehicleConnected&&(aa||allow)&&speedMode!=SpeedMode.GPS,nativeFresh,speed?.source?.name)
+            if(gapEvent!=null)collectorLog(gapEvent)
+            if(lastContinuityReport<0||t-lastContinuityReport>=60000L){
+                lastContinuityReport=t;collectorLog(speedContinuity.report(t)+" "+vehicleState.continuity.report())
+            }
+            if(presenceOwned){
+                val departure=SmartPresence.departureEvidence(this@MonitorService,presenceDiagnosticGeneration,t)
+                val hold=presenceExit.evaluate(t,departure,aa,explicitDemand(),allow||rideGate.admitted||tracker.liveRide!=null,
+                    openCharge(),b!=null,vehicleConnected||vehicleState.discovering,presenceRetry(t))
+                if(hold!=lastExitReason){lastExitReason=hold;collectorLog("POWER_HOLD reason=$hold departure="+(departure?:"—"))}
+                if(hold=="SLEEP"){sleepAway("PRESENCE_DEPARTURE");return}
             }
             updateConnectionNotification(t,b!=null,d.aaConnected)
             if(data.value.overlay)overlay.render(data.value,t)
@@ -404,7 +430,10 @@ class MonitorService:Service(){
             }
             // If a manual/AA start won the race, don't replace an existing monitor,
             // scan, current ride/charge or connection. This is the normal AUTO_CONNECT path.
+            if(!isPresence&&intent.getBooleanExtra("wake_explicit",false))presenceOwned=false
             if(isPresence){
+                presenceOwned=presenceOwned||!alreadyForeground;presenceExit.reset();lastExitReason="";rideEndedAt=-1
+                speedContinuity.reset();lastContinuityReport=-1
                 presenceStarted=now();presenceVehicleUntil=presenceStarted+SmartPresence.VEHICLE_WINDOW_MS
                 presenceGeneration=intent.getStringExtra(SmartPresence.GENERATION).orEmpty()
                 presenceDiagnosticGeneration=presenceGeneration
@@ -425,6 +454,7 @@ class MonitorService:Service(){
             return START_NOT_STICKY
         }
         if(!startMonitor())return START_NOT_STICKY
+        if(intent?.action==SCAN||intent?.action==CONNECT)presenceOwned=false
         when(intent?.action){
             SCAN -> scan()
             CONNECT -> intent.getStringExtra("address")?.let{selectAddress(it,intent.getStringExtra("ant_channel"))}
@@ -519,11 +549,12 @@ class MonitorService:Service(){
             }
         },if(presenceRetry(t))PresenceWindowPolicy.retryDelay(ordinary) else ordinary)
     }
-    private fun sleepAway(){
+    private fun sleepAway(reason:String="RECONNECT_LIMIT"){
         if(sleepingStop)return
         sleepingStop=true;reconnectSleeping=true
         AutoWake.markPhoneSleep()
-        SmartPresence.monitorEnded(this,presenceDiagnosticGeneration,"AWAY_SLEEP transport=$transportFailures protocol=$protocolFailures")
+        collectorLog(speedContinuity.report(now())+" "+VehicleProbeService.state.value.continuity.report())
+        SmartPresence.monitorEnded(this,presenceDiagnosticGeneration,"AWAY_SLEEP reason=$reason transport=$transportFailures protocol=$protocolFailures rideEndToSleepMs=${if(rideEndedAt>=0)now()-rideEndedAt else -1}")
         cancelPresenceWindow()
         AutoWake.stage("离车休眠 · 等待车机或再次靠近")
         status("离车休眠")
