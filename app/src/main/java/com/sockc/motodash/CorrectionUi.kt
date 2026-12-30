@@ -32,10 +32,28 @@ import java.time.LocalDate
         a.jumps.lastOrNull()?.let{j->
             Text("末次原始证据 · "+j.evidence.summary,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             val old=j.before;val z=j.after
-            Text("端电压 "+homeNum(old?.voltage,2)+" → "+homeNum(z.voltage,2)+" V · 电流 "+
-                homeNum(old?.current,2)+" → "+homeNum(z.current,2)+" A",fontSize=11.sp)
-            Text("温度 "+(old?.temp?.toString()?:"—")+" → "+z.temp+" °C · 压差 "+
-                (old?.delta?.toString()?:"—")+" → "+z.delta+" mV · 计数净变化 "+signed(j.evidence.counterNet),fontSize=11.sp)
+            Row(Modifier.fillMaxWidth()){
+                Text("末次证据",Modifier.weight(1f),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("变化前",Modifier.weight(1f),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("变化后",Modifier.weight(1f),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            listOf(
+                Triple("SOC",old?.soc?.let{"$it%"}?:"—","${z.soc}%"),
+                Triple("余量 Ah",homeNum(old?.remaining,3),homeNum(z.remaining,3)),
+                Triple("端电压 V",homeNum(old?.voltage,2),homeNum(z.voltage,2)),
+                Triple("电流 A",homeNum(old?.current,2),homeNum(z.current,2)),
+                Triple("温度 °C",old?.temp?.toString()?:"—",z.temp.toString()),
+                Triple("压差 mV",old?.delta?.toString()?:"—",z.delta.toString())
+            ).forEach{(label,from,to)->
+                Row(Modifier.fillMaxWidth()){
+                    Text(label,Modifier.weight(1f),fontSize=12.sp)
+                    Text(from,Modifier.weight(1f),fontSize=12.sp)
+                    Text(to,Modifier.weight(1f),fontSize=12.sp)
+                }
+                HorizontalDivider()
+            }
+            Text("计数净变化 "+signed(j.evidence.counterNet),fontSize=11.sp)
+
         }
         Text(if(a.kind==BatteryAnomalyKind.CALIBRATION)"积分和计数相符，BMS 容量跳变 · 疑似修正；首末差含正常充放电。"
         else when(a.classification){
@@ -95,6 +113,13 @@ private fun signed(n:Double?):String=if(n==null||!n.isFinite())"—" else (if(n>
                         }
                     }
                     DeviceDisclosure("每日修正趋势","${totals.byDay.size} 天"){
+                        val daily=totals.byDay.entries.sortedBy{it.key}
+                        val days=daily.map{it.key.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()}
+                        if(days.isNotEmpty()){
+                            var selected by remember{mutableStateOf<Long?>(null)}
+                            val dots=daily.mapIndexed{i,v->HistoryDot(days[i],v.value.net,i>0&&java.time.temporal.ChronoUnit.DAYS.between(daily[i-1].key,v.key)>1)}
+                            HistoryChart("每日净修正","Ah",3,HistoryTrace(dots,dots.size,dots.count{it.breakBefore}),HistoryWindow(days.first(),days.last()+86400000L),selected,{selected=it})
+                        }
                         totals.byDay.entries.sortedByDescending{it.key}.forEach{(day,v)->
                             Text("$day · ${v.count} 次",fontSize=12.sp,fontWeight=FontWeight.Medium)
                             Text("向上 "+signed(v.up)+" · 向下 "+signed(-v.down)+" · 净 "+signed(v.net),fontSize=11.sp)

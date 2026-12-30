@@ -19,10 +19,11 @@ import androidx.compose.ui.unit.sp
 
 /** One controlled index, ordinary row/layout (no tab-row subcomposition or saved content wrapper). */
 @Composable internal fun BatteryPages(modifier:Modifier,pack:String?,selectedPage:Int,scrolls:List<ScrollState>,
-    containerColor:Color,onSelect:(Int)->Unit,content:@Composable (Int)->Unit){
+    containerColor:Color,onSelect:(Int)->Unit,subHeader:@Composable (Int)->Unit={},content:@Composable (Int)->Unit){
     val page=selectedPage.coerceIn(0,4)
     Column(modifier){
         BatterySectionTabs(listOf("详情","充电","能量","健康","日志"),page,"battery-tab",containerColor,onSelect)
+        subHeader(page)
         key(pack,page){
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scrolls[page]).testTag("battery-page-$page"),
                 verticalArrangement=Arrangement.spacedBy(6.dp)){content(page)}
