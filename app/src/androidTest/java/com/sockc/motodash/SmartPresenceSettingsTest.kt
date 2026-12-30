@@ -64,5 +64,20 @@ class SmartPresenceSettingsTest {
         assertFalse(p.getBoolean("scan_registered",true))
         assertFalse(p.getBoolean("cdm_observing",true))
     }
+    @Test fun completedRadioCyclePersistsRecoveryWithoutResettingVisit(){
+        if(Build.VERSION.SDK_INT<31)return
+        p.edit().putBoolean("enabled",true).putBoolean("scan_registered",true)
+            .putString("visit_state","COMPLETED").putString("request_token","receipt")
+            .putInt("requests",1).commit()
+        SmartPresence.radioOff(c)
+        assertEquals(-2L,p.getLong("restart_at",-1))
+        assertEquals("RADIO",p.getString("restart_source",null))
+        assertEquals(1,p.getInt("requests",0))
+        SmartPresence.radioOff(c)
+        assertEquals(-2L,p.getLong("restart_at",-1))
+        SmartPresence.suppressCurrentVisit(c)
+        assertEquals(-1L,p.getLong("restart_at",0))
+        assertEquals("",p.getString("request_token",null))
+    }
 }
 

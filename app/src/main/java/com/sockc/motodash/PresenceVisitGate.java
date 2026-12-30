@@ -4,11 +4,42 @@ package com.sockc.motodash;
 final class PresenceVisitGate {
     static final long AWAY_MS=30_000, REQUEST_TIMEOUT=20_000, STARTED_TIMEOUT=30_000;
     static final int MAX_REQUESTS=3;
+    static final long RECOVERY_MS=300_000, WAIT_RADIO=-2;
     enum State { ARMED, NEAR, REQUESTED, STARTED, COMPLETED, DENIED, UNCERTAIN }
     State state;
     long absent=-1, returned=-1, lastRequest=-1;
     int requests;
     String token="";
+    long recoveryAt=-1;
+    int recoveryRequests=0;
+    String recoverySource="";
+    boolean recoveryTicket=false;
+    /** Only a proven completed visit (not manual stop, empty-token completion, or ambiguous start). */
+    boolean recoveryEligible(){return state==State.COMPLETED&&requests>0&&!token.isEmpty();}
+    void prepareRecovery(String source){
+        recoveryAt=recoveryEligible()?WAIT_RADIO:-1;
+        recoverySource=recoveryAt==WAIT_RADIO?source:"";
+        recoveryTicket=false;
+    }
+    void openRecovery(long now){if(recoveryAt==WAIT_RADIO&&recoveryEligible()&&now>=0)recoveryAt=now;}
+    boolean recoveryOpen(long now){return recoveryEligible()&&recoveryAt>=0&&now>=recoveryAt&&now-recoveryAt<RECOVERY_MS;}
+    boolean expireRecovery(long now){
+        if(recoveryAt>=0&&(now<recoveryAt||now-recoveryAt>=RECOVERY_MS)){recoveryAt=-1;return true;}
+        return false;
+    }
+    boolean canRecover(long now,boolean near,boolean active){return !active&&near&&recoveryOpen(now);}
+    boolean requestRecovery(long now,String id){
+        if(!recoveryOpen(now))return false;
+        recoveryAt=-1;recoveryTicket=true;recoveryRequests++;
+        state=State.REQUESTED;lastRequest=now;token=id;return true;
+    }
+    void manualStop(){state=State.COMPLETED;clearAbsence();token="";recoveryAt=-1;recoveryTicket=false;recoverySource="";}
+    void reboot(boolean allowed){
+        clearAbsence();lastRequest=-1;recoveryAt=-1;recoveryTicket=false;recoverySource="";
+        if(allowed&&recoveryEligible()){prepareRecovery("BOOT");return;}
+        if(latched())state=State.UNCERTAIN;
+        else rearm();
+    }
     PresenceVisitGate(State s){state=s;}
     boolean latched(){return state!=State.ARMED;}
     void near(){if(state==State.ARMED)state=State.NEAR;}
@@ -18,6 +49,7 @@ final class PresenceVisitGate {
         clearAbsence();
         if(state==State.REQUESTED||state==State.STARTED)state=State.UNCERTAIN;
         else if(state==State.NEAR&&requests==0)rearm();
+        prepareRecovery("RADIO");
     }
     /** Companion arrival is not a fresh RSSI packet. Short outages cancel immediately;
      * a long outage is held only until the next real scan sample. */
@@ -35,17 +67,17 @@ final class PresenceVisitGate {
         if(rearm&&latched()){rearm();return true;}
         return false;
     }
-    void rearm(){state=State.ARMED;clearAbsence();lastRequest=-1;requests=0;token="";}
+    void rearm(){state=State.ARMED;clearAbsence();lastRequest=-1;requests=0;token="";recoveryAt=-1;recoveryRequests=0;recoverySource="";recoveryTicket=false;}
     boolean canRequest(long now,boolean freshNear){
         if(!freshNear||requests>=MAX_REQUESTS)return false;
         return state==State.NEAR||state==State.DENIED&&lastRequest>=0&&now>=lastRequest&&now-lastRequest>=(requests==1?15_000:30_000);
     }
-    void request(long now,String id){state=State.REQUESTED;lastRequest=now;requests++;token=id;}
+    void request(long now,String id){state=State.REQUESTED;lastRequest=now;requests++;token=id;recoveryTicket=false;recoveryAt=-1;}
     static boolean sameBms(String bound,String current){return bound!=null&&!bound.isEmpty()&&current!=null&&bound.equalsIgnoreCase(current);}
     boolean ticketFresh(long now,String id){return state==State.REQUESTED&&matches(id)&&lastRequest>=0&&now>=lastRequest&&now-lastRequest<REQUEST_TIMEOUT;}
     boolean matches(String id){return id!=null&&!id.isEmpty()&&id.equals(token);}
     boolean started(String id){if(state!=State.REQUESTED||!matches(id))return false;state=State.STARTED;return true;}
-    boolean denied(String id){if(state!=State.REQUESTED||!matches(id))return false;state=State.DENIED;return true;}
+    boolean denied(String id){if(state!=State.REQUESTED||!matches(id))return false;state=recoveryTicket?State.COMPLETED:State.DENIED;return true;}
     boolean completed(String id){if(state!=State.STARTED||!matches(id))return false;state=State.COMPLETED;return true;}
     boolean expire(long now){if(lastRequest>=0&&now>=lastRequest&&((state==State.REQUESTED&&now-lastRequest>=REQUEST_TIMEOUT)||(state==State.STARTED&&now-lastRequest>=STARTED_TIMEOUT))){state=State.UNCERTAIN;return true;}return false;}
 }

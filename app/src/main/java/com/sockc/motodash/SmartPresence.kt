@@ -52,6 +52,7 @@ internal object SmartPresence {
     val status=MutableStateFlow("等待配置")
     private var policy:PresenceProximity?=null
     private var policyGeneration=""
+    private var restartProximity:PresenceProximity?=null
     @Volatile private var invalidConsent=false
     private var lastRadioLog=-1L
     private var lastMonitorState=""
@@ -81,9 +82,11 @@ internal object SmartPresence {
     @Synchronized fun recoverScan(c:Context){
         val p=prefs(c);val due=p.getLong("scan_retry_at",-1)
         if(due<0||SystemClock.elapsedRealtime()<due||p.getBoolean(REGISTERED,false)||
-            p.getBoolean("boot_suspended",false)||!sameTarget(c,storedAddress(c)))return
+            p.getBoolean("boot_suspended",false)||!radioEnabled(c))return
         if(!p.edit().remove("scan_retry_at").commit())return
-        if(busy(c)){scheduleScanRecovery(c);return}
+        vehicleBindingChanged(c)
+        if(!enabled(c))return
+        if(busy(c)||!sameTarget(c,storedAddress(c))){scheduleScanRecovery(c);return}
         register(c,"扫描异常有界恢复")
     }
     @Synchronized fun startWindow(c:Context,gen:String,mac:String,t:Long,reusedService:Boolean,vehicle:Boolean,rx:Boolean,speed:Boolean,bms:Boolean,aa:Boolean,recording:Boolean){
@@ -107,7 +110,7 @@ internal object SmartPresence {
         }
     }
     private fun confirmedDeparture(c:Context,message:String){
-        endWindow();policy=null
+        endWindow();policy=null;restartProximity=null
         report(c,message)
     }
     fun initializationDemand(c:Context,address:String,t:Long):Boolean{
@@ -131,6 +134,7 @@ internal object SmartPresence {
         return mac.takeIf{runCatching{adapter(c)?.let{it.isEnabled&&it.getRemoteDevice(mac).bondState==BluetoothDevice.BOND_BONDED}==true}.getOrDefault(false)}
     }
     fun savedVehicle(c:Context)=saved(c)!=null
+    private fun bootEpoch(c:Context)=runCatching{android.provider.Settings.Global.getInt(c.contentResolver,android.provider.Settings.Global.BOOT_COUNT,-1)}.getOrDefault(-1)
     private fun generation(c:Context)=prefs(c).getString(GENERATION,"").orEmpty()
     private fun storedAddress(c:Context)=prefs(c).getString(ADDRESS,"").orEmpty()
     private fun enabled(c:Context)=supported()&&settings(c).enabled
@@ -155,8 +159,8 @@ internal object SmartPresence {
     fun registrationSummary(c:Context)="扫描："+(if(prefs(c).getBoolean(REGISTERED,false))"已注册" else "未注册")+" · 伴侣观察："+(if(prefs(c).getBoolean(OBSERVING,false))"已申请" else "未申请")
     fun latestStatus(c:Context)=prefs(c).getString("last_status",null)?:status.value
     fun report(c:Context):String{
-        val p=prefs(c);val s=settings(c)
-        return "Smart Presence RC8.21 · bluetoothOn=${radioEnabled(c)} registered=${p.getBoolean(REGISTERED,false)} observing=${p.getBoolean(OBSERVING,false)} bmsMatch=${sameBms(c)} · enabled=${s.enabled} threshold=${s.threshold}dBm confirm=${s.seconds}s departure=30s reboot=${s.reboot} aa=${s.aa} companion=${associationState(c)} observationRequested=${p.getBoolean(OBSERVING,false)} visit=${gate(c).state} requests=${gate(c).requests}\n"+
+        val p=prefs(c);val s=settings(c);val g=gate(c);val now=SystemClock.elapsedRealtime()
+        return "Smart Presence RC8.22 · bluetoothOn=${radioEnabled(c)} registered=${p.getBoolean(REGISTERED,false)} observing=${p.getBoolean(OBSERVING,false)} bmsMatch=${sameBms(c)} · enabled=${s.enabled} threshold=${s.threshold}dBm confirm=${s.seconds}s departure=30s reboot=${s.reboot} aa=${s.aa} companion=${associationState(c)} observationRequested=${p.getBoolean(OBSERVING,false)} visit=${g.state} requests=${g.requests} recoverySource=${g.recoverySource.ifEmpty{"—"}} recoveryOpen=${g.recoveryOpen(now)} recoveryRequests=${g.recoveryRequests} recoveryRemainingMs=${if(g.recoveryOpen(now))PresenceVisitGate.RECOVERY_MS-(now-g.recoveryAt) else -1}\n"+
             (p.getString("last_status",null)?:status.value)+"\n"+p.getString("events","").orEmpty()
     }
     private fun gate(c:Context):PresenceVisitGate{
@@ -165,12 +169,23 @@ internal object SmartPresence {
         return PresenceVisitGate(state).apply{
             absent=p.getLong("absent",-1);returned=p.getLong("returned",-1);lastRequest=p.getLong("request_at",-1)
             requests=p.getInt("requests",0);token=p.getString("request_token","").orEmpty()
+            recoveryAt=p.getLong("restart_at",-1);recoverySource=p.getString("restart_source","").orEmpty()
+            recoveryRequests=p.getInt("restart_requests",0);recoveryTicket=p.getBoolean("restart_ticket",false)
         }
     }
-    private fun save(c:Context,g:PresenceVisitGate,nearAt:Long?=null,radioDown:Boolean=false):Boolean=prefs(c).edit()
+    private fun save(c:Context,g:PresenceVisitGate,nearAt:Long?=null,radioDown:Boolean=false,radioOnAt:Long?=null,boot:Int?=null,bootAllowed:Boolean?=null):Boolean=prefs(c).edit()
         .putString("visit_state",g.state.name).putLong("absent",g.absent).putLong("returned",g.returned).putLong("request_at",g.lastRequest)
-        .putInt("requests",g.requests).putString("request_token",g.token).apply{
+        .putInt("requests",g.requests).putString("request_token",g.token)
+        .putLong("restart_at",g.recoveryAt).putString("restart_source",g.recoverySource)
+        .putInt("restart_requests",g.recoveryRequests).putBoolean("restart_ticket",g.recoveryTicket).apply{
             if(radioDown)putBoolean("radio_down",true).putBoolean(REGISTERED,false).putBoolean(OBSERVING,false)
+            if(radioOnAt!=null)remove("radio_down").putLong("radio_on_at",radioOnAt)
+            if(boot!=null&&boot>=0)putInt("boot_epoch",boot)
+            if(bootAllowed!=null){
+                remove("radio_down").remove("radio_on_at").remove("near_at")
+                putBoolean(REGISTERED,false).putBoolean(OBSERVING,false)
+                putBoolean("boot_reconciled",true).putBoolean("boot_suspended",!bootAllowed)
+            }
             if(g.state==PresenceVisitGate.State.ARMED)remove("near_at")
             else if(nearAt!=null)putLong("near_at",nearAt)
         }.commit()
@@ -193,7 +208,7 @@ internal object SmartPresence {
         val p=prefs(c)
         val changed=p.getInt(THRESHOLD,-70)!=threshold||p.getInt(CONFIRM,3)!=seconds
         if(p.edit().putInt(THRESHOLD,threshold.coerceIn(-90,-45)).putInt(CONFIRM,seconds.coerceIn(1,15))
-                .putBoolean(REBOOT,reboot).putBoolean(AA,aa).commit()&&changed)policy=null
+                .putBoolean(REBOOT,reboot).putBoolean(AA,aa).commit()&&changed){policy=null;restartProximity=null}
     }
     @Synchronized fun disable(c:Context,reason:String="已关闭靠近唤醒"){
         monitorEnded(c,generation(c),"DISABLED")
@@ -201,7 +216,7 @@ internal object SmartPresence {
         invalidConsent=true // cancellation precedes scanner teardown, including storage failure
         val g=generation(c);val address=storedAddress(c)
         val ok=prefs(c).edit().putBoolean(ENABLED,false).remove(GENERATION).remove(ADDRESS).remove(SCOPE).remove(BMS).putBoolean(REGISTERED,false).putBoolean(OBSERVING,false).commit()
-        stopScan(c,g);stopObserve(c,address);policy=null
+        stopScan(c,g);stopObserve(c,address);policy=null;restartProximity=null
         save(c,PresenceVisitGate(PresenceVisitGate.State.ARMED))
         if(ok)invalidConsent=false
         report(c,if(ok)reason else "当前扫描已取消，但关闭设置保存失败 · 请重试")
@@ -217,7 +232,7 @@ internal object SmartPresence {
         invalidConsent=true
         if(!save(c,PresenceVisitGate(PresenceVisitGate.State.ARMED))||
             !prefs(c).edit().putBoolean(ENABLED,true).putString(ADDRESS,mac).putString(SCOPE,binding).putString(BMS,bms)
-                .putString(GENERATION,g).remove("radio_down").remove("near_at").remove("boot_suspended").commit()){report(c,"布防保存失败");return false}
+                .putString(GENERATION,g).putInt("boot_epoch",bootEpoch(c)).putBoolean("boot_reconciled",true).remove("radio_down").remove("radio_on_at").remove("near_at").remove("boot_suspended").commit()){report(c,"布防保存失败");return false}
         invalidConsent=false
         register(c,"手动布防")
         return prefs(c).getBoolean(REGISTERED,false)
@@ -258,7 +273,9 @@ internal object SmartPresence {
         vehicleBindingChanged(c)
         if(!enabled(c))return
         val mac=storedAddress(c);val g=generation(c)
-        if(g.isEmpty()||!sameTarget(c,mac)){prefs(c).edit().putBoolean(REGISTERED,false).putBoolean(OBSERVING,false).commit();stopScan(c,g);stopObserve(c,mac);report(c,"等待当前车辆配对 / 蓝牙权限 · "+reason);return}
+        if(g.isEmpty()||!sameTarget(c,mac)){prefs(c).edit().putBoolean(REGISTERED,false).putBoolean(OBSERVING,false).commit();stopScan(c,g);stopObserve(c,mac);report(c,"等待当前车辆配对 / 蓝牙权限 · "+reason)
+            if(g.isNotEmpty()&&radioEnabled(c)&&gate(c).recoveryOpen(SystemClock.elapsedRealtime()))scheduleScanRecovery(c)
+            return}
         val a=adapter(c)
         val scanner=runCatching{a?.bluetoothLeScanner}.getOrNull()
         if(scanner==null){prefs(c).edit().putBoolean(REGISTERED,false).putBoolean(OBSERVING,false).commit();report(c,"等待开启蓝牙 · "+reason);scheduleScanRecovery(c);return}
@@ -268,7 +285,7 @@ internal object SmartPresence {
         val priorVisit=gate(c);priorVisit.clearAbsence()
         if(!save(c,priorVisit)){report(c,"注册前状态保存失败");return}
         if(!prefs(c).edit().putString(GENERATION,nextGen).putBoolean(REGISTERED,false).putBoolean(OBSERVING,false).commit()){report(c,"注册保存失败");return}
-        stopScan(c,g);stopObserve(c,mac);policy=null;lastRadioLog=-1;lastMonitorState=""
+        stopScan(c,g);stopObserve(c,mac);policy=null;restartProximity=null;lastRadioLog=-1;lastMonitorState=""
         val succeeded=runCatching{
             val pi=pending(c,nextGen,PendingIntent.FLAG_UPDATE_CURRENT)?:return@runCatching false
             val result=scanner.startScan(listOf(ScanFilter.Builder().setDeviceAddress(mac).build()),
@@ -279,34 +296,65 @@ internal object SmartPresence {
             registered
         }.getOrElse{report(c,"扫描注册失败 · "+it.javaClass.simpleName);false}
         if(!succeeded){stopScan(c,nextGen);scheduleScanRecovery(c)}
-        else prefs(c).edit().remove("scan_retry_at").apply()
+        else {
+            prefs(c).edit().remove("scan_retry_at").apply()
+            val visit=gate(c);val wasWaiting=visit.recoveryAt==PresenceVisitGate.WAIT_RADIO
+            visit.openRecovery(SystemClock.elapsedRealtime())
+            if(wasWaiting&&save(c,visit))event(c,"RECOVERY_WINDOW source=${visit.recoverySource} durationMs="+PresenceVisitGate.RECOVERY_MS)
+        }
         if(succeeded&&associated(c))observe(c)
     }
-    /** A real reboot invalidates elapsedRealtime; don't grant another wake on an old latched visit. */
+    /** Reboot invalidates all old elapsedRealtime evidence. Only a completed visit
+     * with a nonempty receipt can receive one fresh restart opportunity. */
     @Synchronized fun restored(c:Context,boot:Boolean){
         if(!enabled(c))return
+        val p=prefs(c);val epoch=bootEpoch(c);val prior=p.getInt("boot_epoch",-1)
+        val changedBoot=epoch>=0&&prior>=0&&epoch!=prior
+        val realBoot=boot||changedBoot
+        // Bluetooth ON can arrive before BOOT_COMPLETED. Do not grant a second
+        // window when the later broadcast arrives for this same boot.
+        if(boot&&epoch>=0&&prior==epoch&&p.getBoolean("boot_reconciled",false))return
         clearRecovery(c)
-        if(boot){
-            endWindow();prefs(c).edit().remove("radio_down").remove("near_at").putBoolean(REGISTERED,false).putBoolean(OBSERVING,false).commit()
-            val old=gate(c)
-            if(!save(c,PresenceVisitGate(if(old.latched())PresenceVisitGate.State.UNCERTAIN else PresenceVisitGate.State.ARMED)))return
-            policy=null
-            if(!settings(c).reboot){
-                // A reboot preference of off is a durable suspension, not a hidden rearm after BT_ON.
+        if(realBoot){
+            endWindow();policy=null;restartProximity=null
+            val old=gate(c);val allowed=settings(c).reboot
+            old.reboot(allowed&&epoch>=0)
+            if(!save(c,old,boot=epoch,bootAllowed=allowed))return
+            if(!allowed){
                 report(c,"重启自动恢复已关闭 · 请手动布防")
-                prefs(c).edit().putBoolean("boot_suspended",true).commit()
-                stopObserve(c,storedAddress(c))
-                return
+                stopObserve(c,storedAddress(c));return
             }
+            if(radioEnabled(c)){
+                val now=SystemClock.elapsedRealtime()
+                old.openRecovery(now)
+                if(!save(c,old,radioOnAt=now))return
+                if(old.recoveryOpen(now))event(c,"RECOVERY_WINDOW source=BOOT durationMs="+PresenceVisitGate.RECOVERY_MS)
+            }
+        }else if(epoch>=0&&prior<0){
+            if(!p.edit().putInt("boot_epoch",epoch).commit())return
         }
-        if(boot&&!prefs(c).edit().remove("boot_suspended").commit())return
-        if(!prefs(c).getBoolean("boot_suspended",false))register(c,if(boot)"重启恢复" else "系统更新 / 蓝牙开启")
+        if(!p.getBoolean("boot_suspended",false))register(c,if(realBoot)"重启恢复" else "系统更新 / 蓝牙开启")
     }
-    @Synchronized fun radioOn(c:Context){
+    @Synchronized fun radioOn(c:Context,previous:Int=-1){
         if(!enabled(c)||!radioEnabled(c))return
-        val p=prefs(c)
-        if(!p.getBoolean("radio_down",false)&&(p.getBoolean(REGISTERED,false)||p.getLong("scan_retry_at",-1)>=0))return
-        if(!p.edit().remove("radio_down").commit())return
+        val p=prefs(c);val epoch=bootEpoch(c);val prior=p.getInt("boot_epoch",-1)
+        if(epoch>=0&&prior>=0&&epoch!=prior){restored(c,true);return}
+        if(p.getBoolean("boot_suspended",false))return
+        val now=SystemClock.elapsedRealtime();val down=p.getBoolean("radio_down",false)
+        val last=p.getLong("radio_on_at",-1)
+        val confirmedOn=previous==BluetoothAdapter.STATE_TURNING_ON&&epoch>=0&&prior==epoch
+        val missedOff=!down&&confirmedOn&&(last<0||now-last !in 0..5000)
+        if(!down&&!missedOff&&(p.getBoolean(REGISTERED,false)||p.getLong("scan_retry_at",-1)>=0))return
+        val g=gate(c)
+        if(missedOff){
+            // Actual TURNING_ON -> ON repairs stale registration if OFF was missed.
+            // Do not overwrite a boot recovery already waiting for radio.
+            if(g.recoveryAt!=PresenceVisitGate.WAIT_RADIO)g.radioInterrupted()
+            event(c,"RADIO_ON_RECOVER_MISSED_OFF")
+        }
+        g.openRecovery(now);restartProximity=null
+        if(!save(c,g,radioOnAt=now,boot=epoch))return
+        if(g.recoveryOpen(now))event(c,"RECOVERY_WINDOW source=${g.recoverySource} durationMs="+PresenceVisitGate.RECOVERY_MS)
         restored(c,false)
     }
     @Synchronized fun radioOff(c:Context){
@@ -317,7 +365,7 @@ internal object SmartPresence {
         endWindow();clearRecovery(c)
         val g=gate(c)
         // Radio off is not physical departure. Commit visit and invalidated scan together.
-        g.radioInterrupted();policy=null
+        g.radioInterrupted();policy=null;restartProximity=null
         val persisted=save(c,g,radioDown=true)
         if(!persisted)invalidConsent=true
         stopScan(c,generation(c))
@@ -325,12 +373,16 @@ internal object SmartPresence {
         report(c,if(persisted)"蓝牙关闭 · 保留本次靠近状态" else "蓝牙关闭 · 状态保存失败，需重新布防")
     }
     @Synchronized fun manualRearm(c:Context):Boolean=arm(c)
-    private fun scanAllowed(c:Context,g:String)=enabled(c)&&g.isNotEmpty()&&g==generation(c)&&
-        !prefs(c).getBoolean("boot_suspended",false)&&prefs(c).getBoolean(REGISTERED,false)
+    private fun scanAllowed(c:Context,g:String):Boolean{
+        val p=prefs(c);val epoch=bootEpoch(c);val savedEpoch=p.getInt("boot_epoch",-1)
+        return enabled(c)&&g.isNotEmpty()&&g==generation(c)&&
+            (epoch<0||savedEpoch<0||epoch==savedEpoch)&&
+            !p.getBoolean("boot_suspended",false)&&p.getBoolean(REGISTERED,false)
+    }
     @Synchronized fun scanError(c:Context,g:String,error:Int){
         if(scanAllowed(c,g)){
             prefs(c).edit().putBoolean(REGISTERED,false).putBoolean(OBSERVING,false).commit()
-            stopScan(c,g);stopObserve(c,storedAddress(c));policy=null
+            stopScan(c,g);stopObserve(c,storedAddress(c));policy=null;restartProximity=null
             report(c,"系统扫描异常 · code="+error+" · 等待有界恢复")
             scheduleScanRecovery(c)
         }
@@ -346,6 +398,7 @@ internal object SmartPresence {
         var g=gate(c)
         if(policy!=null&&policyGeneration==generation&&policy!!.last>=at)return
         if(g.expire(now)){if(!save(c,g))return;report(c,"唤醒回执未确认 · 本次靠近不重复请求")}
+        if(g.expireRecovery(now)){restartProximity=null;if(!save(c,g))return;event(c,"RECOVERY_WINDOW_EXPIRED")}
         if(g.absent>=0){
             if(at<g.absent)return
             val rearmed=g.present(at)
@@ -367,7 +420,17 @@ internal object SmartPresence {
             lastRadioLog=now;event(c,"RSSI=$rssi filtered=${Math.round(p.filtered)} visit=${g.state} requests=${g.requests}")
         }
         val freshNear=rssi>=s.threshold&&p.filtered>=s.threshold
-        if(!g.canRequest(now,freshNear))return
+        // Normal departure/arrival has priority. A restart ticket is independent
+        // of the original visit request count and requires NEW consecutive packets.
+        val monitorActive=MonitorService.data.value.active
+        val aaBlocked=!s.aa&&(AutoWake.carVisible.value||MonitorService.data.value.aaConnected)
+        val restartReady=if(g.recoveryOpen(now)&&at>=g.recoveryAt&&!monitorActive&&!aaBlocked&&!busy(c)){
+            val rp=restartProximity?:PresenceProximity(false).also{restartProximity=it}
+            val confirmed=rp.sample(at,rssi,s.threshold,s.seconds*1_000L)
+            if(confirmed||rssi<s.threshold)restartProximity=null
+            confirmed&&freshNear&&g.canRecover(now,true,monitorActive)
+        }else{restartProximity=null;false}
+        if(!restartReady&&!g.canRequest(now,freshNear))return
         if(!s.aa&&(AutoWake.carVisible.value||MonitorService.data.value.aaConnected)){
             g.state=PresenceVisitGate.State.COMPLETED;save(c,g)
             report(c,"当前监控 / 手动暂停状态保留 · 不重复启动")
@@ -377,12 +440,16 @@ internal object SmartPresence {
         val bms=AutoWake.saved(c)?:return
         if(!AssetSwitchCoordinator.bmsAllowed(c,bms))return
         val id=UUID.randomUUID().toString()
-        g.request(now,id)
-        if(!save(c,g)){report(c,"请求保存失败 · 未启动");return}
+        if(restartReady){
+            if(!g.requestRecovery(now,id))return
+            restartProximity=null
+        }else g.request(now,id)
+        if(!save(c,g,if(restartReady)now else null)){report(c,"请求保存失败 · 未启动");return}
+        if(restartReady)event(c,"RECOVERY_REQUEST source=${g.recoverySource} recoveryRequests=${g.recoveryRequests} visitRequests=${g.requests}")
         when(AutoWake.requestPresence(c,generation,id,mac,bms)){
-            PresenceWakeResult.REQUESTED->report(c,"已请求采集服务 · 本次第 ${g.requests} 次")
+            PresenceWakeResult.REQUESTED->report(c,if(restartReady)"恢复唤醒请求已发送 · 单次额度已使用" else "已请求采集服务 · 本次第 ${g.requests} 次")
             PresenceWakeResult.ALREADY_ACTIVE->{g.state=PresenceVisitGate.State.COMPLETED;save(c,g);report(c,"采集已运行 · 保留原连接")}
-            PresenceWakeResult.DENIED->{g.denied(id);save(c,g);report(c,"后台启动未获准 · 有界退避 / 可手动连接")}
+            PresenceWakeResult.DENIED->{g.denied(id);save(c,g);report(c,if(restartReady)"恢复唤醒被拒绝 · 本轮不重复，可手动连接" else "后台启动未获准 · 有界退避 / 可手动连接")}
             PresenceWakeResult.UNCERTAIN->{g.state=PresenceVisitGate.State.UNCERTAIN;save(c,g);report(c,"启动状态未确认 · 不重复请求")}
         }
     }
@@ -402,8 +469,14 @@ internal object SmartPresence {
         if(!scanAllowed(c,gen)||!sameTarget(c,mac)||busy(c)||!PresenceVisitGate.sameBms(i.getStringExtra("presence_bms"),AutoWake.saved(c))||
             (!settings(c).aa&&(AutoWake.carVisible.value||MonitorService.data.value.aaConnected)))return false
         val g=gate(c)
-        if(g.expire(SystemClock.elapsedRealtime())){save(c,g);return false}
-        return g.ticketFresh(SystemClock.elapsedRealtime(),id)&&g.started(id)&&save(c,g)
+        val now=SystemClock.elapsedRealtime()
+        if(g.expire(now)){save(c,g);return false}
+        if(g.recoveryTicket&&g.ticketFresh(now,id)&&MonitorService.data.value.active){
+            g.state=PresenceVisitGate.State.COMPLETED
+            if(save(c,g))event(c,"RECOVERY_ALREADY_ACTIVE · 保留原采集")
+            return false
+        }
+        return g.ticketFresh(now,id)&&g.started(id)&&save(c,g)
     }
     @Synchronized fun finishDelivery(c:Context,i:Intent,success:Boolean){
         if(i.getStringExtra(GENERATION)!=generation(c))return
@@ -411,7 +484,7 @@ internal object SmartPresence {
         if(!g.matches(token)||g.state!=PresenceVisitGate.State.STARTED)return
         if(success)g.completed(token)else g.state=PresenceVisitGate.State.UNCERTAIN
         save(c,g)
-        report(c,if(success)"已唤醒采集 · 原车与保护板使用现有连接策略" else "服务启动未核实 · 本次靠近不重复启动")
+        report(c,if(success&&g.recoveryTicket)"RECOVERY_COMPLETED · 已恢复采集" else if(success)"已唤醒采集 · 原车与保护板使用现有连接策略" else "服务启动未核实 · 本次靠近不重复启动")
     }
     fun windowValid(c:Context,gen:String):Boolean=gen.isNotEmpty()&&scanAllowed(c,gen)&&sameTarget(c,storedAddress(c))
     @Synchronized fun monitorEvidence(c:Context,gen:String,t:Long,vehicle:Boolean,rxSeen:Boolean,rxFresh:Boolean,
@@ -426,8 +499,9 @@ internal object SmartPresence {
         endWindow()
         if(!enabled(c))return
         val g=gate(c)
-        g.state=PresenceVisitGate.State.COMPLETED;g.clearAbsence();g.token=""
-        save(c,g);policy=null
+        g.manualStop()
+        if(!save(c,g))invalidConsent=true
+        policy=null;restartProximity=null
         report(c,"用户停止监控 · 再次离开并靠近才会唤醒")
     }
 }
@@ -453,7 +527,7 @@ class SmartPresenceRestoreReceiver:BroadcastReceiver(){
             Intent.ACTION_BOOT_COMPLETED->SmartPresence.restored(c,true)
             Intent.ACTION_MY_PACKAGE_REPLACED->SmartPresence.restored(c,false)
             BluetoothAdapter.ACTION_STATE_CHANGED->when(i.getIntExtra(BluetoothAdapter.EXTRA_STATE,-1)){
-                BluetoothAdapter.STATE_ON->SmartPresence.radioOn(c)
+                BluetoothAdapter.STATE_ON->SmartPresence.radioOn(c,i.getIntExtra(BluetoothAdapter.EXTRA_PREVIOUS_STATE,-1))
                 BluetoothAdapter.STATE_OFF,BluetoothAdapter.STATE_TURNING_OFF->SmartPresence.radioOff(c)
                 else->Unit
             }
