@@ -49,18 +49,20 @@ class RideContinuityTest{
         assertEquals(0.4,r.dischargeAh!!,0.00001)
         assertTrue(r.gpsMissing);assertEquals(1.0,r.kmPerAh!!,0.00001);assertEquals(100.0,r.consumption!!,0.00001)
     }
-    @Test fun shortGapInterpolatesExactlyOnceAndMarksEstimate(){
+    @Test fun shortGapPreservesEnergyButDoesNotInventPairedDistance(){
         val s=SessionTracker{"one"}
         for(t in 0L..20L)s.step(sample(t),true)
         for(t in 21L..23L)s.step(sample(t,null),true)
         s.step(sample(24,18.0),true)
         for(t in 25L..40L)s.step(sample(t,18.0),true)
         val r=s.finish()!!.record
-        assertEquals(0.31,r.km,0.00001)
-        assertEquals(4.0,r.estimatedSeconds!!,0.00001)
-        assertEquals(40.0,r.coveredSeconds!!,0.00001)
-        assertEquals(27.9,r.averageKmh!!,0.00001)
-        assertEquals(40.0/0.31,r.consumption!!,0.00001)
+        assertEquals(0.28,r.km,0.00001)
+        assertEquals(0.0,r.estimatedSeconds!!,0.00001)
+        assertEquals(36.0,r.coveredSeconds!!,0.00001)
+        assertEquals(28.0,r.averageKmh!!,0.00001)
+        assertEquals(36.0/0.28,r.consumption!!,0.00001)
+        assertEquals(40.0,r.dischargeWh,0.00001)
+        assertEquals(4.0,RideStatistics.time(r).unpaired!!,0.00001)
         assertTrue(r.estimatedMetrics)
         assertEquals(36.0,r.maxSpeed,0.0)
     }
@@ -183,4 +185,5 @@ class RideContinuityTest{
         assertEquals(zero,SpeedSelector.choose(SpeedMode.AUTO,60000L,SpeedReading(36.0,60000L,SpeedSource.GPS),zero))
     }
 }
+
 

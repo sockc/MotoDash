@@ -60,3 +60,24 @@ internal class SpeedContinuity {
         return "SPEED_CONTINUITY losses=$count totalObservedMs=${total+open} maxObservedMs=${maxOf(maximum,open)} openMs=$open sourceChanges=$switches"
     }
 }
+
+
+/** Keep the last nonempty snapshot during reconnects, never merge counters
+ * from different transports or vehicles. Explicitly label the prior session. */
+internal class LastFrameEvidence {
+    private var target:String?=null
+    private var session=0L
+    private var snapshot:FrameContinuity?=null
+    fun reset(){target=null;session=0L;snapshot=null}
+    fun observe(address:String?,transport:Long,frames:FrameContinuity){
+        if(address!=target){reset();target=address}
+        if(address!=null&&frames.rxCount>0){session=transport;snapshot=frames}
+    }
+    fun report(address:String?,transport:Long,frames:FrameContinuity):String{
+        val current=frames.report()
+        val prior=snapshot
+        return if(address!=null&&address==target&&frames.rxCount==0L&&session!=transport&&prior!=null)
+            "$current PREVIOUS_NONEMPTY session=$session "+prior.report()
+        else current
+    }
+}

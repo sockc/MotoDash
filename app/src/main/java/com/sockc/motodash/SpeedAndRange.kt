@@ -13,10 +13,15 @@ data class SpeedReading(val kmh:Double,val at:Long,val source:SpeedSource){
 object DisplaySpeed{
     fun estimated(d:Dashboard,now:Long):SpeedReading?{
         if(!d.active||!d.recording||!LiveHistory.fresh(now,d.batteryAt))return null
-        if(d.speed!=null&&LiveHistory.fresh(now,d.gpsAt)&&(d.speedSource!=SpeedSource.VEHICLE||now-d.gpsAt<=1500))return null
-        return d.estimate?.takeIf{it.source==SpeedSource.VEHICLE&&it.kmh>=2&&now-it.at in 1501..5000}
+        if(d.speed!=null&&d.speedSource?.let{SpeedReading(d.speed,d.gpsAt,it).fresh(now)}==true)return null
+        return d.estimate?.takeIf{it.source==SpeedSource.VEHICLE&&it.kmh>=2&&now-it.at in 3000..5000}
     }
     fun value(d:Dashboard,now:Long)=estimated(d,now)?.kmh?:d.speed?.takeIf{d.active&&LiveHistory.fresh(now,d.gpsAt)}
+}
+/** Only fresh measured readings enter ride history; never accept display estimates.
+ * The separate 1500ms physical pairing limit remains in the capacity/range pipeline. */
+internal object RideSpeedSample {
+    fun measured(reading:SpeedReading?,now:Long)=reading?.takeIf{it.fresh(now)}
 }
 /** Vehicle reading must come from the validated NIU frame decoder. */
 object SpeedSelector{
@@ -163,3 +168,4 @@ object RangeSegments{
         return EnergySlice(parts.sumOf{it.first.km},parts.sumOf{it.first.wh}) to parts.map{it.second}.distinct().singleOrNull()
     }
 }
+

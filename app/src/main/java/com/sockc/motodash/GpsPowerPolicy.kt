@@ -75,10 +75,17 @@ class SpeedGpsHandoff{
     private var fallback=false
     private var lastMode:SpeedMode?=null
     fun reset(){lastVehicle=null;healthySince=null;fallback=false;lastMode=null}
-    fun step(base:GpsDemand,mode:SpeedMode,vehicle:SpeedReading?,now:Long,waitingSince:Long?,poweredOrManual:Boolean):GpsDemand{
+    fun step(base:GpsDemand,mode:SpeedMode,vehicle:SpeedReading?,now:Long,waitingSince:Long?,poweredOrManual:Boolean,rideActive:Boolean=false):GpsDemand{
         if(lastMode!=mode){reset();lastMode=mode}
         if(mode!=SpeedMode.AUTO)return SpeedGpsPolicy.demand(base,mode,vehicle,now,waitingSince)
         if(!base.enabled){reset();return base}
+        if(rideActive){
+            // AUTO alone: keep real GPS warm for admitted rides, including coasting.
+            // Never override the base demand or explicit vehicle-only preference.
+            fallback=true;healthySince=null
+            lastVehicle=vehicle?.takeIf{it.source==SpeedSource.VEHICLE&&it.fresh(now)}?:lastVehicle
+            return GpsDemand(true,"骑行中 · GPS 热备用")
+        }
         val fresh=vehicle?.takeIf{it.source==SpeedSource.VEHICLE&&it.fresh(now)}
         if(fresh!=null){
             lastVehicle=fresh
@@ -99,3 +106,4 @@ class SpeedGpsHandoff{
         return GpsDemand(true,"原车速度缺失 · GPS 备用")
     }
 }
+

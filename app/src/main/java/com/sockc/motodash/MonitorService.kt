@@ -101,6 +101,7 @@ class MonitorService:Service(){
     private var presenceOwned=false
     private val presenceExit=PresenceExitPolicy()
     private val speedContinuity=SpeedContinuity()
+    private val frameEvidence=LastFrameEvidence()
     private var lastExitReason=""
     private var lastContinuityReport=-1L
     private var rideEndedAt=-1L
@@ -227,7 +228,7 @@ class MonitorService:Service(){
             val presenceDemand=!VehicleProbeService.paused&&presenceVehicleUntil>0&&(t<presenceVehicleUntil||presenceRide)
             val vehicleWanted=speedMode!=SpeedMode.GPS&&(aa||baseDemand.enabled||mode==GpsMode.BATTERY_ONLY&&phone&&b!=null||NiuAutoSession.hold(t)||timedAa||presenceDemand)
             manageVehicle(t,vehicleWanted)
-            val normalDemand=speedHandoff.step(baseDemand,speedMode,verifiedVehicleSpeed.value,t,vehicleWaitingSince,manual||b?.power?.let{it>=100}==true)
+            val normalDemand=speedHandoff.step(baseDemand,speedMode,verifiedVehicleSpeed.value,t,vehicleWaitingSince,manual||b?.power?.let{it>=100}==true,rideActive=rideGate.admitted&&b!=null)
             val routeEnabled=prefs.getBoolean("record_gps_route",false)
             val routeDemand=routeEnabled&&rideGate.admitted&&b!=null&&mode!=GpsMode.BATTERY_ONLY&&(mode!=GpsMode.AA_ONLY||aa)
             val nextDemand=if(routeDemand)GpsDemand(true,"可选 GPS 轨迹采集")else normalDemand
@@ -243,7 +244,8 @@ class MonitorService:Service(){
             val observed=lastPhysicalChargeObservation?.takeIf{b!=null&&d.batteryAt==lastBatteryAt}
             val capacitySample=if(b!=null&&k!=null&&lastPhysicalWall>0L&&d.batteryAt==lastBatteryAt&&!lastPhysicalClockConflict)MeasureSample(d.batteryAt,lastPhysicalWall,b,historySpeed,allow)else null
             if(capacitySample!=null&&k!=null)AdvancedStore.sample(this@MonitorService,k,capacitySample,observed)else AdvancedStore.pause(this@MonitorService)
-            val sample=if(b!=null&&k!=null)SessionSample(k,t,wall,historySpeed?.kmh,b.power.toDouble(),b.current,b.soc,b.delta,(b.temperatures+listOf(b.mos,b.balanceTemp)).maxOrNull()?:b.mos,historySpeed?.source,b.counters.chargeAh,b.counters.dischargeAh,b.voltage,b.remaining,routeFix?.takeIf{routeEnabled&&allow&&t-routeFixElapsed in 0..2999},b.counters.chargeSeconds,historySpeed?.takeIf{kotlin.math.abs(it.at-d.batteryAt)<=1500}?.let{d.batteryAt}) else null
+            val rideSpeed=RideSpeedSample.measured(speed,t)
+            val sample=if(b!=null&&k!=null)SessionSample(k,t,wall,rideSpeed?.kmh,b.power.toDouble(),b.current,b.soc,b.delta,(b.temperatures+listOf(b.mos,b.balanceTemp)).maxOrNull()?:b.mos,rideSpeed?.source,b.counters.chargeAh,b.counters.dischargeAh,b.voltage,b.remaining,routeFix?.takeIf{routeEnabled&&allow&&t-routeFixElapsed in 0..2999},b.counters.chargeSeconds,historySpeed?.takeIf{kotlin.math.abs(it.at-d.batteryAt)<=1500}?.let{d.batteryAt}) else null
             val logPoints=if(b!=null&&k!=null&&lastBatteryAt==d.batteryAt&&lastBattery==b&&lastPhysicalWall>0L&&!lastPhysicalClockConflict)
                 batteryLog.step(k,d.batteryAt,lastPhysicalWall,b,lastPhysicalSpeed,allow)
                 else {resetBatteryLog(BatteryLogRecoveryReason.SAMPLE_UNAVAILABLE);emptyList()}
@@ -259,7 +261,7 @@ class MonitorService:Service(){
             }else null
             val modelPack=if(AssetCaptureRuntime.ENABLED)AssetModelKeys.engine(assetBms?.scope)else k
             val priorCharge=charges?.captureRecord
-            charges?.step(sample?.takeIf{lastPhysicalWall>0L&&d.batteryAt==lastBatteryAt}?.copy(elapsed=d.batteryAt,wall=lastPhysicalWall),
+            charges?.step(sample?.takeIf{lastPhysicalWall>0L&&d.batteryAt==lastBatteryAt}?.copy(elapsed=d.batteryAt,wall=lastPhysicalWall,speed=historySpeed?.kmh,speedSource=historySpeed?.source),
                 allow&&tracker.liveRide!=null,observed?.qualified==true,ChargeBills.state.value.keys,observed)?.forEach(::saveCharge)
             val alertPrefs=AssetBatteryPreferences.read(this@MonitorService,k)
             CapacityPrompts.observe(this@MonitorService,k,charges?.captureRecord,capacitySample,alertPrefs.ratedAh)
@@ -341,11 +343,12 @@ class MonitorService:Service(){
             }
             val vehicleState=VehicleProbeService.state.value
             val vehicleConnected=vehicleState.connected&&!vehicleState.discovering&&vehicleState.selectedAddress!=null&&vehicleState.selectedAddress==prefs.getString(VehicleProbeService.SAVED_ADDRESS,null)
+            frameEvidence.observe(vehicleState.selectedAddress,vehicleState.transportSession,vehicleState.continuity)
             val nativeFresh=vehicleConnected&&verifiedVehicleSpeed.value?.fresh(t)==true
             val gapEvent=speedContinuity.observe(t,vehicleConnected&&(aa||allow)&&speedMode!=SpeedMode.GPS,nativeFresh,speed?.source?.name)
             if(gapEvent!=null)collectorLog(gapEvent)
             if(lastContinuityReport<0||t-lastContinuityReport>=60000L){
-                lastContinuityReport=t;collectorLog(speedContinuity.report(t)+" "+vehicleState.continuity.report())
+                lastContinuityReport=t;collectorLog(speedContinuity.report(t)+" "+frameEvidence.report(vehicleState.selectedAddress,vehicleState.transportSession,vehicleState.continuity))
             }
             if(presenceOwned){
                 val departure=SmartPresence.departureEvidence(this@MonitorService,presenceDiagnosticGeneration,t)
@@ -436,7 +439,7 @@ class MonitorService:Service(){
             if(!isPresence&&intent.getBooleanExtra("wake_explicit",false))presenceOwned=false
             if(isPresence){
                 presenceOwned=presenceOwned||!alreadyForeground;presenceExit.reset();lastExitReason="";rideEndedAt=-1
-                speedContinuity.reset();lastContinuityReport=-1
+                speedContinuity.reset();frameEvidence.reset();lastContinuityReport=-1
                 presenceStarted=now();presenceVehicleUntil=presenceStarted+SmartPresence.VEHICLE_WINDOW_MS
                 presenceGeneration=intent.getStringExtra(SmartPresence.GENERATION).orEmpty()
                 presenceDiagnosticGeneration=presenceGeneration
@@ -575,7 +578,8 @@ class MonitorService:Service(){
         if(sleepingStop)return
         sleepingStop=true;reconnectSleeping=true
         AutoWake.markPhoneSleep()
-        collectorLog(speedContinuity.report(now())+" "+VehicleProbeService.state.value.continuity.report())
+        val v=VehicleProbeService.state.value
+        collectorLog(speedContinuity.report(now())+" "+frameEvidence.report(v.selectedAddress,v.transportSession,v.continuity))
         SmartPresence.monitorEnded(this,presenceDiagnosticGeneration,"AWAY_SLEEP reason=$reason transport=$transportFailures protocol=$protocolFailures rideEndToSleepMs=${if(rideEndedAt>=0)now()-rideEndedAt else -1}")
         cancelPresenceWindow()
         AutoWake.stage("离车休眠 · 等待车机或再次靠近")
@@ -826,6 +830,7 @@ class MonitorService:Service(){
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);if(data.value.overlay)overlay.clamp()}
     override fun onDestroy(){SmartPresence.monitorEnded(this,presenceDiagnosticGeneration,"SERVICE_DESTROYED");cancelPresenceWindow();DashboardWeb.stop();if(data.value.overlay)overlay.hide();foreground=false;manualRide.value=false;manageVehicle(now(),false);verifiedVehicleSpeed.value=null;aaConnection?.removeObserver(aaObserver);aaConnection=null;address=null;hasConnectionTarget.value=false;stopScan();closeLink();handler.removeCallbacksAndMessages(null);stopGps();gpsPolicy.reset();gpsPromoted=false;monitorNotification=null;AutoWake.gpsPromoted(false);data.update{it.copy(active=false,status=if(sleepingStop)"离车休眠" else "已停止",speed=null,gpsAt=0,gpsStatus=if(sleepingStop)"离车休眠" else "已停止",aaConnected=false,recording=false,speedSource=null,diagnostics=it.diagnostics.copy(capture=false))};super.onDestroy()}
 }
+
 
 
 
