@@ -1,6 +1,13 @@
 package com.sockc.motodash
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
@@ -114,7 +121,9 @@ class DeviceOverviewTest{
         val opened=mutableListOf<String>()
         compose.setContent{
             MaterialTheme{
-                DeviceStatusIcons(Dashboard(),VehicleState(),false,{opened.add(it)},"compact-test")
+                Row(Modifier.background(Color(0xff11151a)).testTag("compact-header-preview")){
+                    DeviceStatusIcons(Dashboard(),VehicleState(),false,{opened.add(it)},"compact-test")
+                }
             }
         }
         val kinds=listOf("vehicle","bms","aa")
@@ -128,12 +137,59 @@ class DeviceOverviewTest{
             assertEquals(glyphs.first().center.y,g.center.y,1f)
             assertEquals(glyphs.first().width,g.width,1f)
             assertEquals(targets[i].center.y,g.center.y,1f)
-            assertTrue(targets[i].height>=g.height*2f-1f)
+            assertTrue(targets[i].height>=g.height*1.8f-1f)
         }
         val step=glyphs[1].center.x-glyphs[0].center.x
         assertEquals(step,glyphs[2].center.x-glyphs[1].center.x,1f)
-        assertTrue(step<=glyphs[0].width*1.5f+1f)
+        assertTrue(step<=glyphs[0].width*1.15f+1f)
+        if(android.os.Build.VERSION.SDK_INT>=29){
+            val bitmap=compose.onNodeWithTag("compact-header-preview").captureToImage().asAndroidBitmap()
+            val resolver=InstrumentationRegistry.getInstrumentation().targetContext.contentResolver
+            val values=android.content.ContentValues().apply{
+                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME,"RC820-device-status.png")
+                put(android.provider.MediaStore.MediaColumns.MIME_TYPE,"image/png")
+                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,"Download/MotoDashV182")
+                put(android.provider.MediaStore.MediaColumns.IS_PENDING,1)
+            }
+            val uri=checkNotNull(resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,values))
+            checkNotNull(resolver.openOutputStream(uri)).use{assertTrue(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))}
+            resolver.update(uri,android.content.ContentValues().apply{put(android.provider.MediaStore.MediaColumns.IS_PENDING,0)},null,null)
+        }
         kinds.forEach{kind->compose.onNodeWithTag("compact-test-$kind",useUnmergedTree=true).performClick()}
         compose.runOnIdle{assertEquals(kinds,opened)}
     }
+    @Test fun visibleGlyphOutlinesShareHeightAndCenter(){
+        val kinds=listOf("vehicle","bms","aa")
+        compose.setContent{
+            MaterialTheme{
+                Row{
+                    kinds.forEach{kind->
+                        DeviceGlyph(kind,DeviceTone.ONLINE,Modifier.background(Color.Black).testTag("outline-"+kind),26.dp)
+                    }
+                }
+            }
+        }
+        data class Bounds(val top:Int,val bottom:Int,val left:Int,val right:Int){
+            val height:Int get()=bottom-top+1
+            val center:Float get()=(top+bottom)/2f
+        }
+        val bounds=kinds.map{kind->
+            val pixels=compose.onNodeWithTag("outline-"+kind).captureToImage().toPixelMap()
+            var top=pixels.height;var bottom=-1;var left=pixels.width;var right=-1
+            for(y in 0 until pixels.height)for(x in 0 until pixels.width){
+                val p=pixels[x,y]
+                if(p.alpha>.5f&&(p.red+p.green+p.blue)>.3f){
+                    top=minOf(top,y);bottom=maxOf(bottom,y);left=minOf(left,x);right=maxOf(right,x)
+                }
+            }
+            assertTrue("Rendered outline must be visible",bottom>=top&&right>=left)
+            Bounds(top,bottom,left,right)
+        }
+        val first=bounds.first()
+        bounds.forEach{b->
+            assertTrue("Visible outline height must match",kotlin.math.abs(b.height-first.height)<=2)
+            assertTrue("Visible vertical center must match",kotlin.math.abs(b.center-first.center)<=1.5f)
+        }
+    }
+
 }

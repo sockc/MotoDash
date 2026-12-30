@@ -22,6 +22,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
@@ -88,22 +90,51 @@ internal object DevicePresentation {
     val c=metricToneColor(when(tone){DeviceTone.ONLINE->MetricTone.GREEN;DeviceTone.CONNECTING->MetricTone.YELLOW;else->MetricTone.MUTED})
     Canvas(modifier.size(sizeDp)){
         val u=size.width/24f
-        // The drawings occupy different vertical bounds (vehicle 6..21,
-        // battery 6..18, car display 4..21). Center their visible strokes,
-        // not merely the canvas, so the three glyphs share one visual baseline.
-        val dy=when(kind){"vehicle"->-1.5f;"aa"->-.5f;else->0f}
-        fun p(x:Float,y:Float)=Offset(x*u,(y+dy)*u)
-        fun line(x:Float,y:Float,a:Float,b:Float)=drawLine(c,p(x,y),p(a,b),1.7f*u,StrokeCap.Round)
-        fun rect(x:Float,y:Float,w:Float,h:Float)=drawRoundRect(c,p(x,y),Size(w*u,h*u),CornerRadius(2*u),style=Stroke(1.7f*u))
+        // All three icons use a visible 20 x 16 coordinate envelope (x2..22, y4..20).
+        // Identical strokes and optical bounds align the outlines rather than just their canvases.
+        val stroke=1.7f*u
+        fun p(x:Float,y:Float)=Offset(x*u,y*u)
+        fun line(x:Float,y:Float,a:Float,b:Float)=drawLine(c,p(x,y),p(a,b),stroke,StrokeCap.Round)
+        fun rect(x:Float,y:Float,w:Float,h:Float)=drawRoundRect(c,p(x,y),Size(w*u,h*u),CornerRadius(2*u),style=Stroke(stroke))
         when(kind){
-            "bms"->{rect(2f,6f,18f,12f);line(22f,10f,22f,14f);line(7f,9f,7f,15f);line(11f,9f,11f,15f);line(15f,9f,15f,15f)}
-            "vehicle"->{drawCircle(c,4*u,p(5.5f,17f),style=Stroke(1.7f*u));drawCircle(c,4*u,p(18.5f,17f),style=Stroke(1.7f*u));line(5.5f,17f,10f,10f);line(10f,10f,14f,17f);line(14f,17f,18.5f,17f);line(18.5f,17f,16f,6f);line(16f,6f,19f,6f);line(7f,10f,12f,10f)}
-            "aa"->{rect(2f,4f,20f,14f);line(8f,21f,16f,21f);line(12f,18f,12f,21f);line(8f,11f,12f,8f);line(12f,8f,16f,11f)}
+            "bms"->{
+                rect(2f,4f,18f,16f)
+                line(22f,10f,22f,14f)
+                line(7f,8f,7f,16f);line(11f,8f,11f,16f);line(15f,8f,15f,16f)
+            }
+            "vehicle"->{
+                // Step-through motor scooter: small wheels, saddle, solid rear body,
+                // low footboard and front leg shield/handlebar. No bicycle frame.
+                drawCircle(c,3.1f*u,p(5.1f,16.9f),style=Stroke(stroke))
+                drawCircle(c,3.1f*u,p(18.9f,16.9f),style=Stroke(stroke))
+                val body=Path().apply{
+                    moveTo(2.5f*u,11.2f*u)
+                    quadraticBezierTo(4.5f*u,9.0f*u,7.6f*u,9.0f*u)
+                    lineTo(10.1f*u,9.0f*u)
+                    quadraticBezierTo(11.7f*u,9.0f*u,11.0f*u,11.2f*u)
+                    lineTo(10.0f*u,13.7f*u)
+                    lineTo(14.4f*u,13.7f*u)
+                    lineTo(16.1f*u,8.0f*u)
+                    lineTo(18.0f*u,8.0f*u)
+                    lineTo(19.5f*u,13.8f*u)
+                    moveTo(8.2f*u,16.9f*u)
+                    lineTo(13.1f*u,16.9f*u)
+                    quadraticBezierTo(14.7f*u,16.9f*u,15.8f*u,14.8f*u)
+                }
+                drawPath(body,c,style=Stroke(stroke,cap=StrokeCap.Round,join=StrokeJoin.Round))
+                line(3.7f,7.5f,9.4f,7.5f)
+                line(17f,8f,15.8f,4f);line(15.8f,4f,19.1f,4f)
+            }
+            "aa"->{
+                rect(2f,4f,20f,12f)
+                line(12f,16f,12f,20f);line(8f,20f,16f,20f)
+                line(8f,11.5f,12f,8.2f);line(12f,8.2f,16f,11.5f)
+            }
         }
     }
 }
 
-private val DeviceStatusItemWidth=36.dp
+private val DeviceStatusItemWidth=29.dp
 internal val DeviceStatusGroupWidth=DeviceStatusItemWidth*3
 
 /** Small shared three-device header indicators. AA has no public connecting signal;
@@ -123,7 +154,7 @@ internal val DeviceStatusGroupWidth=DeviceStatusItemWidth*3
                     DeviceTone.CONNECTING->"连接中"
                     else->"未连接"
                 }+(if(badge.tone==DeviceTone.WARNING)" · ${badge.label}" else "")},contentAlignment=Alignment.Center){
-                DeviceGlyph(kind,badge.iconTone,Modifier.testTag("$tagPrefix-$kind-glyph"),24.dp)
+                DeviceGlyph(kind,badge.iconTone,Modifier.testTag("$tagPrefix-$kind-glyph"),26.dp)
             }
         }
     }
