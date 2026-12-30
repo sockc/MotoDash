@@ -12,7 +12,7 @@ class HomeEntryTest{
         compose.onNodeWithText("实时仪表").assertIsDisplayed()
         compose.onNodeWithTag("home-notice-center").assertDoesNotExist()
         compose.onNodeWithText("‹ 首页").performClick()
-        compose.onNodeWithTag("home-notice-center").performScrollTo().performClick()
+        compose.onNodeWithTag("home-notice-center").assertIsDisplayed().performClick()
         compose.onNodeWithText("通知中心").assertIsDisplayed()
         compose.onNodeWithTag("notice-alarm-history").assertIsDisplayed().assertTextEquals("报警历史").performClick()
         compose.onNodeWithTag("battery-log-1").assertIsSelected()
@@ -41,6 +41,32 @@ class HomeEntryTest{
         compose.onNodeWithText("实时曲线").assertDoesNotExist()
         compose.waitUntil(10000){compose.onAllNodesWithText("出行与能耗统计").fetchSemanticsNodes().isNotEmpty()}
         compose.onNodeWithText("出行与能耗统计").assertExists()
+    }
+    @Test fun smartHomeHeaderRemainsFixedAndSettingsReturnToHome(){
+        compose.onNodeWithTag("smart-home-scroll").performTouchInput{swipeUp()}
+        compose.onNodeWithTag("smart-home-fixed-header").assertIsDisplayed()
+        compose.onNodeWithTag("home-layout").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("smart-home-layout-settings").assertExists()
+        compose.runOnUiThread{compose.activity.onBackPressedDispatcher.onBackPressed()}
+        compose.onNodeWithTag("smart-home-fixed-header").assertIsDisplayed()
+        compose.onNodeWithTag("home-layout").performClick()
+        compose.onNodeWithTag("home-layout-back").performClick()
+        compose.onNodeWithTag("home-notice-center").assertIsDisplayed()
+    }
+    @Test fun realHomeSurvivesLandscapeAndReturnsToPortrait(){
+        val initial=compose.activity.requestedOrientation
+        try{
+            compose.runOnUiThread{compose.activity.requestedOrientation=android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE}
+            compose.waitUntil(15000){compose.activity.resources.configuration.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE}
+            compose.onNodeWithTag("smart-home-fixed-header").assertIsDisplayed()
+            compose.onNodeWithTag("home-layout").assertIsDisplayed()
+            compose.onNodeWithTag("home-notice-center").performClick()
+            compose.onNodeWithText("通知中心").assertIsDisplayed()
+            compose.runOnUiThread{compose.activity.onBackPressedDispatcher.onBackPressed()}
+            compose.onNodeWithTag("smart-home-fixed-header").assertIsDisplayed()
+        }finally{
+            compose.runOnUiThread{compose.activity.requestedOrientation=initial}
+        }
     }
     @Test fun realStatsAndChargeHeadersUseIndependentCalendarScopes(){
         val today=java.time.LocalDate.now()

@@ -12,7 +12,7 @@ import org.junit.Test
 
 class HomeOverviewTest{
     @get:Rule val compose=createComposeRule()
-    @Test fun offlineSnapshotNeverSignalsOnlineAndHistoricalEventOpensExactFocus(){
+    @Test fun offlineSnapshotNeverSignalsOnlineAndHistoricEventsStayInNoticeCenter(){
         val b=Battery(77.37,0.2,72,135.0,97.1,15,listOf(3866,3870),listOf(15),16,15,0L,0L,0,1,1)
         val focus=EventFocus.of("pack",1000L,"SOC/Ah 跳变")
         var event:EventFocus?=null
@@ -37,8 +37,9 @@ class HomeOverviewTest{
         compose.onNodeWithText("离线 · 当前异常未知").assertExists()
         compose.onNodeWithText("电池历史快照").assertExists()
         compose.onNodeWithText("电芯压差提醒").assertDoesNotExist()
-        compose.onNodeWithText("SOC/Ah 跳变").performScrollTo().performClick()
-        compose.runOnIdle{assertEquals(focus,event)}
+        compose.onNodeWithText("SOC/Ah 跳变").assertDoesNotExist()
+        compose.onNodeWithTag("home-alerts").assertDoesNotExist()
+        compose.runOnIdle{assertNull(event)}
         compose.onNodeWithTag("home-notice-center").performScrollTo().performClick()
         compose.runOnIdle{assertEquals(1,bell)}
         compose.onNodeWithTag("home-device-status").performScrollTo().performClick()
@@ -49,5 +50,20 @@ class HomeOverviewTest{
         compose.runOnIdle{assertEquals(1,instrument)}
         compose.onNodeWithTag("home-live-curves").performScrollTo().performClick()
         compose.runOnIdle{assertEquals(1,curves)}
+    }
+    @Test fun safetyWarningsCannotBeHiddenEvenWithAllModulesOff(){
+        val b=Battery(80.0,0.2,75,135.0,101.0,16,listOf(4000,4005),listOf(14),15,14,2L,16L,0,1,1)
+        var alarms=0
+        compose.setContent{
+            MaterialTheme{Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())){
+                HomeOverviewContent(HomeData(d=Dashboard(reminders=setOf(Reminder.DELTA)),pack="pack",battery=b),emptyList(),true,false,
+                    {},{},{},{},{},{alarms++},{},{},{},scene=SmartHomeScene.RIDING,
+                    layout=SmartHomeLayout(hidden=SmartHomeModule.entries.toSet()))
+            }}
+        }
+        compose.onNodeWithTag("home-alerts").assertExists()
+        compose.onNodeWithTag("home-battery").assertDoesNotExist()
+        compose.onNodeWithText("电芯压差提醒").assertExists().performClick()
+        compose.runOnIdle{assertEquals(1,alarms)}
     }
 }

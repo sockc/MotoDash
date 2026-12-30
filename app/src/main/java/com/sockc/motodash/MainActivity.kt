@@ -88,7 +88,7 @@ private val LocalDynamicMetricColors=staticCompositionLocalOf{true}
     MetricTone.MUTED->muted
 }
 @Composable internal fun dynamicMetricColors():Boolean=LocalDynamicMetricColors.current
-@Composable private fun DashTheme(prefs:RidePreferences,content:@Composable ()->Unit){
+@Composable internal fun DashTheme(prefs:RidePreferences,content:@Composable ()->Unit){
     val p=if(prefs.day)dayPalette else nightPalette
     val c=LocalContext.current
     val metricPrefs=remember(c){c.getSharedPreferences("motodash",Context.MODE_PRIVATE)}
@@ -554,7 +554,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     }else content()
 }
 @Composable private fun SettingsPanel(s:DashboardSettings,update:(DashboardSettings)->Unit,prefs:RidePreferences,updatePrefs:(RidePreferences)->Unit,pack:String?,stopped:Boolean,demo:()->Unit,openRelease:()->Unit,page:String,navigate:(String)->Unit,phoneTheme:String,updateTheme:(String)->Unit,canReset:Boolean,onReset:()->Unit,rawBattery:Battery?,batteryDisplay:BatteryDisplay,liveBattery:Boolean){
-    val groups=listOf("常规" to listOf("外观与屏幕","手机仪表","Android Auto"),
+    val groups=listOf("常规" to listOf("外观与屏幕","首页布局","手机仪表","Android Auto"),
         "监控" to listOf("定位与行程记录","通知与提醒"),
         "系统" to listOf("数据管理与备份","高级显示与演示","关于与更新"))
     if(page.isEmpty()){
@@ -576,6 +576,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         }
         return
     }
+    if(page=="首页布局"){SmartHomeLayoutSettings{navigate("")};return}
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
         TextButton(onClick={navigate("")},contentPadding=PaddingValues(horizontal=4.dp,vertical=0.dp)){Text("‹ 返回",fontSize=13.sp)}
         Text(page,fontWeight=FontWeight.SemiBold,fontSize=16.sp)
@@ -1137,7 +1138,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                         }
                     }
                 }
-            }else Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal=10.dp,vertical=6.dp).then(if(tab==2)Modifier else Modifier.verticalScroll(scroll)),verticalArrangement=Arrangement.spacedBy(6.dp)){
+            }else Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal=10.dp,vertical=6.dp).then(if(tab==2||(tab==0&&homeMonitor==HomeMonitorPage.OVERVIEW))Modifier else Modifier.verticalScroll(scroll)),verticalArrangement=Arrangement.spacedBy(6.dp)){
                 if(tab==0&&homeMonitor!=HomeMonitorPage.OVERVIEW)
                     HomeMonitorHeader(homeMonitor,DevicePresentation.bms(d,b!=null),{homeMonitor=HomeMonitorPage.OVERVIEW},{homeMonitor=it})
                 else if(tab!=0&&tab!=3&&(tab!=4||settingsPage.isEmpty()))Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
@@ -1166,11 +1167,23 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                             }
                         }
                         HomeMonitorPage.OVERVIEW->{
-                        val all=remember(combined,trip){(listOfNotNull(trip)+combined).distinctBy{it.id}}
-                        HomeOverview(HomeData(d,vehicle,vehicleName,pack,b,cachedBattery,selectedBattery,m.range,speed,speedEstimated,prefs,trip,liveCharge,sessions,all,bills,links,noticeState.unread,noticeState.rows,multiVehicle),
+                        val scopeVehicle=assetCatalog?.selection?.vehicle
+                        val scopeBattery=assetCatalog?.selection?.monitoredBattery
+                        val assetScoped=AssetCaptureRuntime.ENABLED&&scopeVehicle!=null&&scopeBattery!=null&&assetHistory!=null
+                        val all=remember(combined,trip,assetHistory,scopeVehicle,scopeBattery,assetScoped){
+                            val raw=(listOfNotNull(trip)+combined).distinctBy{it.id}
+                            if(!AssetCaptureRuntime.ENABLED)raw else if(assetScoped)
+                                assetHistory!!.index.rows(raw).filter{it.owner.confirmed&&it.owner.vehicle==scopeVehicle&&it.owner.battery==scopeBattery}.map{it.record}
+                            else emptyList()
+                        }
+                        val batteryTitle=scopeBattery?.let{assetCatalog?.name(AssetRef(AssetKind.BATTERY,it))}?.takeIf{AssetCaptureRuntime.ENABLED}
+                        val assetKey=if(AssetCaptureRuntime.ENABLED)listOf(scopeVehicle?.value,scopeBattery?.value,pack).joinToString(":") else pack
+                        HomeOverview(HomeData(d,vehicle,vehicleName,pack,b,cachedBattery,selectedBattery,m.range,speed,speedEstimated,prefs,trip,liveCharge,sessions,all,bills,links,noticeState.unread,noticeState.rows,multiVehicle,
+                            batteryTitle=batteryTitle,assetScoped=assetScoped,assetKey=assetKey,observationAt=displayNow),
                             onDevices={tab=3},onBattery={batteryTab=0;tab=1},onEnergy={batteryTab=2;tab=1},
-                            onCharge={batteryTab=1;tab=1},onRide={tab=2},
-                            onAlarms={batteryTab=4;logTab=1;tab=1},onInstrument={homeMonitor=HomeMonitorPage.INSTRUMENT},onOverlay=onOverlay,onNotices={noticeOpen=true},onDeviceFocus=::openDevice,onCurves={homeMonitor=HomeMonitorPage.CURVES})
+                            onCharge={batteryTab=1;tab=1},onRide={statsTab=0;tab=2},
+                            onAlarms={batteryTab=4;logTab=1;tab=1},onInstrument={homeMonitor=HomeMonitorPage.INSTRUMENT},onOverlay=onOverlay,onNotices={noticeOpen=true},onDeviceFocus=::openDevice,onCurves={homeMonitor=HomeMonitorPage.CURVES},
+                            onCapacity={batteryTab=3;healthTab=2;tab=1})
                         }
                     }
                     2->Column(Modifier.fillMaxWidth().weight(1f).testTag("statistics-history-content"),verticalArrangement=Arrangement.spacedBy(6.dp)){

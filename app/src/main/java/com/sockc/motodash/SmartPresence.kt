@@ -177,6 +177,32 @@ internal object SmartPresence {
     }
     fun registrationSummary(c:Context)="扫描："+(if(prefs(c).getBoolean(REGISTERED,false))"已注册" else "未注册")+" · 伴侣观察："+(if(prefs(c).getBoolean(OBSERVING,false))"已申请" else "未申请")
     fun latestStatus(c:Context)=prefs(c).getString("last_status",null)?:status.value
+    /** Read-only Smart Home projection of the current valid visit. No registration,
+     * dispatch, consent changes, or recovery operations can be triggered here. */
+    @Synchronized fun homeSnapshot(c:Context,now:Long):SmartHomePresence {
+        val p=prefs(c);val enabled=settings(c).enabled;val radio=if(AutoWake.bluetoothPermission(c))radioEnabled(c) else null
+        val g=gate(c)
+        val boot=bootEpoch(c);val savedBoot=p.getInt("boot_epoch",-1)
+        val identity=enabled&&radio==true&&runCatching{sameTarget(c,storedAddress(c))}.getOrDefault(false)
+        // Elapsed times are only accepted within the same known boot. In-process
+        // milestones cannot be mistaken for a previous durable visit.
+        val currentMilestones=diagnosticVisit.isNotEmpty()&&g.token.isNotEmpty()&&diagnosticVisit==g.token.take(8)
+        val epochValid=boot>=0&&boot==savedBoot||currentMilestones
+        val valid=identity&&epochValid&&!p.getBoolean("boot_suspended",false)
+        val nearAt=if(valid)p.getLong("near_at",-1).takeIf{it>=0&&now>=it} else null
+        val requestAt=if(valid)g.lastRequest.takeIf{it>=0&&now>=it} else null
+        val near=nearAt!=null&&g.absent<0&&(g.state in setOf(PresenceVisitGate.State.NEAR,PresenceVisitGate.State.REQUESTED,
+            PresenceVisitGate.State.STARTED,PresenceVisitGate.State.DENIED)||g.state==PresenceVisitGate.State.COMPLETED&&currentMilestones)
+        val pending=valid&&g.state in setOf(PresenceVisitGate.State.REQUESTED,PresenceVisitGate.State.STARTED)
+        val timeline:Triple<Map<String,Long>,Map<String,Boolean>,Pair<Long?,Long?>> = if(valid&&currentMilestones)SmartHomePresence.milestones(milestones.report())
+            else Triple(emptyMap(),emptyMap(),null to null)
+        return SmartHomePresence(enabled=enabled,radioOn=radio,registered=p.getBoolean(REGISTERED,false)&&identity,
+            observing=p.getBoolean(OBSERVING,false)&&identity,bindingValid=identity,visit=if(valid)g.state.name else "UNCERTAIN",
+            confirmedNear=near,pending=pending,completed=valid&&g.state==PresenceVisitGate.State.COMPLETED,
+            reusedService=timeline.second["service"],nearAt=nearAt,requestAt=requestAt,
+            timeline=timeline.first,bmsLeadMs=timeline.third.first,speedLeadMs=timeline.third.second,
+            reusedAtStart=timeline.second,revision=nearAt?.toString()).forNow(now)
+    }
     fun report(c:Context):String{
         val p=prefs(c);val s=settings(c);val g=gate(c);val now=SystemClock.elapsedRealtime()
         return "Smart Presence RC8.24 · bluetoothOn=${radioEnabled(c)} registered=${p.getBoolean(REGISTERED,false)} observing=${p.getBoolean(OBSERVING,false)} bmsMatch=${sameBms(c)} · enabled=${s.enabled} threshold=${s.threshold}dBm confirm=${s.seconds}s departure=30s reboot=${s.reboot} aa=${s.aa} companion=${associationState(c)} observationRequested=${p.getBoolean(OBSERVING,false)} visit=${g.state} requests=${g.requests} recoverySource=${g.recoverySource.ifEmpty{"—"}} recoveryOpen=${g.recoveryOpen(now)} recoveryRequests=${g.recoveryRequests} recoveryRemainingMs=${if(g.recoveryOpen(now))PresenceVisitGate.RECOVERY_MS-(now-g.recoveryAt) else -1}\n"+
