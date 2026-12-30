@@ -5,6 +5,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import org.junit.Rule
 import org.junit.Test
 
@@ -30,15 +31,37 @@ class StatsRc827UiTest {
         compose.setContent { MaterialTheme {
             HistoryChart("速度","km/h",1,trace,HistoryWindow(1000,11000),null,{})
         } }
-        compose.onNodeWithTag("chart-fullscreen").performClick()
-        compose.onNodeWithTag("chart-zoom-dialog").assertExists()
+        compose.onNodeWithTag("chart-fullscreen").assertIsDisplayed().performTouchInput{click()}
+        compose.waitUntil(5000){compose.onAllNodesWithTag("chart-zoom-dialog",useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty()}
+        compose.onNodeWithTag("chart-zoom-dialog",useUnmergedTree=true).assertExists()
         compose.onNodeWithTag("chart-zoom-out").assertIsNotEnabled()
         compose.onNodeWithTag("chart-zoom-in").performClick()
         compose.onNodeWithTag("chart-zoom-out").assertIsEnabled()
         compose.onNodeWithTag("chart-zoom-reset").performClick()
         compose.onNodeWithTag("chart-zoom-out").assertIsNotEnabled()
         compose.onNodeWithTag("chart-zoom-close").performClick()
-        compose.onNodeWithTag("chart-zoom-dialog").assertDoesNotExist()
+        compose.waitUntil(5000){compose.onAllNodesWithTag("chart-zoom-dialog",useUnmergedTree=true).fetchSemanticsNodes().isEmpty()}
+        compose.onNodeWithTag("chart-zoom-dialog",useUnmergedTree=true).assertDoesNotExist()
         compose.onNodeWithTag("chart-fullscreen").assertExists()
+    }
+}
+
+/** Verify the production phone navigation, not only the standalone tab component. */
+class StatsRc827NavigationTest {
+    @get:Rule val compose=createAndroidComposeRule<MainActivity>()
+    @Test fun realStatsPageFourTabsKeepDateHeader(){
+        compose.onNodeWithText("统计").performClick()
+        compose.onNodeWithTag("statistics-history-content").assertExists()
+        compose.onNodeWithTag("stats-tabs").assertIsDisplayed()
+        compose.waitUntil(10000){compose.onAllNodesWithText("出行与能耗统计").fetchSemanticsNodes().isNotEmpty()}
+        val labels=listOf("概览","行程","能耗","趋势")
+        labels.forEachIndexed{i,label->
+            compose.onNodeWithTag("stats-tab-$i").assertIsDisplayed().performClick()
+            compose.onNodeWithTag("stats-tab-$i").assertIsSelected()
+            compose.onNodeWithText(label).assertExists()
+            compose.onNodeWithTag("history-date").assertIsDisplayed()
+        }
+        compose.onNodeWithTag("stats-tab-0").performClick()
+        compose.onNodeWithTag("stats-tab-0").assertIsSelected()
     }
 }

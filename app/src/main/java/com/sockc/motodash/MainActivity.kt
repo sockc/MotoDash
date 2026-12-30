@@ -1743,38 +1743,42 @@ private data class CsvPageAction(val available:Boolean,val busy:Boolean,val laun
     val dots=remember(trace,window){trace.dots.filter{it.at in window.from..window.to}}
     val min=dots.minOfOrNull{it.value};val max=dots.maxOfOrNull{it.value}
     val point=selected?.let{at->dots.minByOrNull{kotlin.math.abs(it.at-at)}}?.takeIf{selected!=null&&kotlin.math.abs(it.at-selected)<=(maxSnapMs?:maxOf(45000L,(window.to-window.from)/100))}
-    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-        Text(title+" · "+if(min!=null&&max!=null)fmt(min,digits)+"–"+fmt(max,digits)+" "+unit else "暂无数据",Modifier.weight(1f),fontSize=13.sp,fontWeight=FontWeight.SemiBold)
-        if(allowFullscreen)TextButton(onClick={fullscreen=true},enabled=trace.dots.isNotEmpty(),modifier=Modifier.testTag("chart-fullscreen")){Text("全屏")}
-    }
-    if(fullscreen)ChartZoomDialog(title,unit,digits,trace,window,selected,onSelect,maxSnapMs,markers,relativeTime){fullscreen=false}
-    Text(point?.let{stamp(it.at)+" · "+fmt(it.value,digits)+" "+unit}?: if(selected!=null)"该时间无邻近有效采样" else "点选查看真实采样",fontSize=11.sp,color=muted)
-    if((min==null||max==null)&&onTransform==null)return
-    val lower=min?:0.0
-    val upper=max?:1.0
-    val range=(upper-lower).coerceAtLeast(if(digits==0)1.0 else Math.pow(10.0,-digits.toDouble()))
-    val span=(window.to-window.from).coerceAtLeast(1)
-    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
-        Column(Modifier.height(plotHeight),verticalArrangement=Arrangement.SpaceBetween){
-            Text(fmt(max,digits),fontSize=10.sp,color=muted);Text(fmt(if(min!=null&&max!=null)(max+min)/2 else null,digits),fontSize=10.sp,color=muted);Text(fmt(min,digits),fontSize=10.sp,color=muted)
+    // Keep title/button, readout, plot and axis in their own layout. This also
+    // makes a standalone chart safe in a dialog or directly as screen content.
+    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(4.dp)){
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+            Text(title+" · "+if(min!=null&&max!=null)fmt(min,digits)+"–"+fmt(max,digits)+" "+unit else "暂无数据",Modifier.weight(1f),fontSize=13.sp,fontWeight=FontWeight.SemiBold)
+            if(allowFullscreen)TextButton(onClick={fullscreen=true},enabled=trace.dots.isNotEmpty(),modifier=Modifier.testTag("chart-fullscreen")){Text("全屏")}
         }
-        Canvas(Modifier.weight(1f).height(plotHeight).testTag("chart-plot")
-            .then(if(onTransform!=null)Modifier.pointerInput(Unit){detectTransformGestures{centroid,pan,zoom,_->currentTransform?.invoke((centroid.x/size.width.coerceAtLeast(1)).coerceIn(0f,1f),pan.x/size.width.coerceAtLeast(1),zoom)}}else Modifier)
-            .pointerInput(window){detectTapGestures{pt->onSelect(window.from+(pt.x/size.width.coerceAtLeast(1)*span).toLong().coerceIn(0,span))}}
-            .then(if(onTransform==null)Modifier.pointerInput(window){detectDragGesturesAfterLongPress{change,_->change.consume();onSelect(window.from+(change.position.x/size.width.coerceAtLeast(1)*span).toLong().coerceIn(0,span))}}else Modifier)){
-            fun pos(p:HistoryDot)=Offset(((p.at-window.from).toDouble()/span*size.width).toFloat().coerceIn(0f,size.width),(size.height*(1-(p.value-lower)/range)).toFloat().coerceIn(0f,size.height))
-            repeat(3){i->val y=size.height*i/2;drawLine(grid,Offset(0f,y),Offset(size.width,y),1.dp.toPx())}
-            dots.zipWithNext().forEach{(a,b)->if(!b.breakBefore)drawLine(c,pos(a),pos(b),1.6.dp.toPx())}
-            dots.forEachIndexed{i,p->if(i==0||p.breakBefore||i==dots.lastIndex)drawCircle(c,2.dp.toPx(),pos(p))}
-            markers.asSequence().filter{it in window.from..window.to}.map{((it-window.from).toDouble()/span*size.width).toInt()}.distinct().forEach{pixel->val x=pixel.toFloat();drawLine(eventColor.copy(alpha=.65f),Offset(x,0f),Offset(x,size.height),1.dp.toPx())}
-            selected?.takeIf{it in window.from..window.to}?.let{at->val x=((at-window.from).toDouble()/span*size.width).toFloat();drawLine(accent,Offset(x,0f),Offset(x,size.height),1.dp.toPx())}
-            point?.let{drawCircle(accent,4.dp.toPx(),pos(it))}
+        if(fullscreen)ChartZoomDialog(title,unit,digits,trace,window,selected,onSelect,maxSnapMs,markers,relativeTime){fullscreen=false}
+        Text(point?.let{stamp(it.at)+" · "+fmt(it.value,digits)+" "+unit}?: if(selected!=null)"该时间无邻近有效采样" else "点选查看真实采样",fontSize=11.sp,color=muted)
+        if((min==null||max==null)&&onTransform==null)return@Column
+        val lower=min?:0.0
+        val upper=max?:1.0
+        val range=(upper-lower).coerceAtLeast(if(digits==0)1.0 else Math.pow(10.0,-digits.toDouble()))
+        val span=(window.to-window.from).coerceAtLeast(1)
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+            Column(Modifier.height(plotHeight),verticalArrangement=Arrangement.SpaceBetween){
+                Text(fmt(max,digits),fontSize=10.sp,color=muted);Text(fmt(if(min!=null&&max!=null)(max+min)/2 else null,digits),fontSize=10.sp,color=muted);Text(fmt(min,digits),fontSize=10.sp,color=muted)
+            }
+            Canvas(Modifier.weight(1f).height(plotHeight).testTag("chart-plot")
+                .then(if(onTransform!=null)Modifier.pointerInput(Unit){detectTransformGestures{centroid,pan,zoom,_->currentTransform?.invoke((centroid.x/size.width.coerceAtLeast(1)).coerceIn(0f,1f),pan.x/size.width.coerceAtLeast(1),zoom)}}else Modifier)
+                .pointerInput(window){detectTapGestures{pt->onSelect(window.from+(pt.x/size.width.coerceAtLeast(1)*span).toLong().coerceIn(0,span))}}
+                .then(if(onTransform==null)Modifier.pointerInput(window){detectDragGesturesAfterLongPress{change,_->change.consume();onSelect(window.from+(change.position.x/size.width.coerceAtLeast(1)*span).toLong().coerceIn(0,span))}}else Modifier)){
+                fun pos(p:HistoryDot)=Offset(((p.at-window.from).toDouble()/span*size.width).toFloat().coerceIn(0f,size.width),(size.height*(1-(p.value-lower)/range)).toFloat().coerceIn(0f,size.height))
+                repeat(3){i->val y=size.height*i/2;drawLine(grid,Offset(0f,y),Offset(size.width,y),1.dp.toPx())}
+                dots.zipWithNext().forEach{(a,b)->if(!b.breakBefore)drawLine(c,pos(a),pos(b),1.6.dp.toPx())}
+                dots.forEachIndexed{i,p->if(i==0||p.breakBefore||i==dots.lastIndex)drawCircle(c,2.dp.toPx(),pos(p))}
+                markers.asSequence().filter{it in window.from..window.to}.map{((it-window.from).toDouble()/span*size.width).toInt()}.distinct().forEach{pixel->val x=pixel.toFloat();drawLine(eventColor.copy(alpha=.65f),Offset(x,0f),Offset(x,size.height),1.dp.toPx())}
+                selected?.takeIf{it in window.from..window.to}?.let{at->val x=((at-window.from).toDouble()/span*size.width).toFloat();drawLine(accent,Offset(x,0f),Offset(x,size.height),1.dp.toPx())}
+                point?.let{drawCircle(accent,4.dp.toPx(),pos(it))}
+            }
         }
-    }
-    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
-        Text(stamp(window.from,true),fontSize=10.sp,color=muted)
-        Text(unit,fontSize=10.sp,color=muted)
-        Text(stamp(window.to,true),fontSize=10.sp,color=muted)
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+            Text(stamp(window.from,true),fontSize=10.sp,color=muted)
+            Text(unit,fontSize=10.sp,color=muted)
+            Text(stamp(window.to,true),fontSize=10.sp,color=muted)
+        }
     }
 }
 @Composable private fun ChartZoomDialog(title:String,unit:String,digits:Int,trace:HistoryTrace,window:HistoryWindow,selected:Long?,onSelect:(Long)->Unit,maxSnapMs:Long?,markers:List<Long>,relativeTime:Boolean,dismiss:()->Unit){
