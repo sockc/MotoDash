@@ -684,8 +684,8 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     val badge=DevicePresentation.bms(d,live)
     val scanning=d.status.contains("扫描中")
     val savedName=d.devices.firstOrNull{it.address==d.chosen}?.name
-    DeviceCard("bms","蚂蚁 BMS",badge,
-        (if(d.chosen!=null)(savedName?:"已保存保护板") else "尚未选择保护板")+" · "+channel.title,
+    val deviceSummary=(if(d.chosen!=null)(savedName?:"已保存保护板") else "尚未选择保护板")+" · "+channel.title
+    DeviceCard("bms","蚂蚁 BMS",badge,if(detail)deviceSummary else "",
         compactHeader=!detail,headerAction={
             when{
                 d.active->DeviceQuickAction("bms",if(live)"断开" else "停止",if(live)"断开监控" else "停止监控",false,onStop)
@@ -699,7 +699,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
             if(!d.active&&d.chosen==null)Button(onClick=onScan,modifier=Modifier.weight(1f)){Text("扫描设备",fontSize=13.sp)}
             else OutlinedButton(onClick=onScan,enabled=!scanning,modifier=Modifier.weight(1f)){Text(if(scanning)"扫描中…" else "扫描设备",fontSize=13.sp)}
         }
-        if(!detail)DeviceLink("BMS 设置","通道 / 扫描",tag="device-bms-settings",onClick=onDetails)
+        if(!detail)DeviceDetailLink(deviceSummary,"BMS 设置","device-bms-settings",onDetails)
         if(detail&&DevicePresentation.bmsScanResults(d.status)){
             d.devices.forEach{device->OutlinedButton(onClick={onConnect(device.address,channel)},modifier=Modifier.fillMaxWidth()){Text(device.name+" · "+device.rssi+" dBm",fontSize=12.sp)}}
         }
@@ -773,7 +773,8 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     val badge=DevicePresentation.vehicle(v)
     val scanning=v.status.contains("扫描小牛蓝牙")
     val savedAddress=prefs.getString(VehicleProbeService.SAVED_ADDRESS,null)
-    DeviceCard("vehicle","原车车辆",badge,v.selectedName?:prefs.getString(VehicleProbeService.SAVED_NAME,null)?:"未选择车辆",
+    val deviceSummary=v.selectedName?:prefs.getString(VehicleProbeService.SAVED_NAME,null)?:"未选择车辆"
+    DeviceCard("vehicle","原车车辆",badge,if(detail)deviceSummary else "",
         compactHeader=!detail,headerAction={
             when{
                 v.active->DeviceQuickAction("vehicle",if(v.connected)"断开" else "停止","断开小牛",false){action(VehicleProbeService.STOP,null)}
@@ -787,7 +788,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
             if(!v.active&&savedAddress==null)Button(onClick={action(VehicleProbeService.SCAN,null)},modifier=Modifier.weight(1f)){Text("扫描并连接",fontSize=13.sp)}
             else OutlinedButton(onClick={action(VehicleProbeService.SCAN,null)},enabled=!scanning,modifier=Modifier.weight(1f)){Text(if(scanning)"扫描中…" else "扫描小牛车辆",fontSize=13.sp)}
         }
-        if(!detail)DeviceLink("原车设置","Smart BLE / 授权",tag="device-vehicle-settings",onClick=onDetails)
+        if(!detail)DeviceDetailLink(deviceSummary,"原车设置","device-vehicle-settings",onDetails)
         if(detail&&v.active&&!v.connected&&!v.discovering&&!scanning&&savedAddress!=null&&!DevicePresentation.vehicleScanResults(v.status))TextButton(onClick={action(VehicleProbeService.CONNECT_SAVED,null)}){Text("重连已保存车辆")}
         if(detail&&DevicePresentation.vehicleScanResults(v.status))v.devices.forEach{d->
             OutlinedButton(onClick={action(VehicleProbeService.CONNECT,d.address)},enabled=!v.discovering,modifier=Modifier.fillMaxWidth()){
@@ -843,16 +844,18 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     val context=LocalContext.current
     val assets=rememberAssetCatalog()
     var page by rememberSaveable{mutableStateOf("")}
+    var overviewOffset by rememberSaveable{mutableIntStateOf(0)}
     fun open(kind:String){
+        if(page.isEmpty())overviewOffset=parentScroll?.value?:0
         if(kind=="aa"){page="";openAa()}
         else if(kind in setOf("vehicle","bms","wake","presence","diagnostics","assets"))page=kind
     }
     LaunchedEffect(focus){if(focus!=null){onFocused();open(focus)}}
-    LaunchedEffect(page){parentScroll?.scrollTo(0)}
+    LaunchedEffect(page){parentScroll?.scrollTo(if(page.isEmpty())overviewOffset else 0)}
     BackHandler(page.isNotEmpty()){page=""}
     val title=when(page){
-        "vehicle"->"原车设置";"bms"->"BMS 设置";"wake"->"自动连接与唤醒"
-        "presence"->"Smart Presence";"diagnostics"->"高级诊断";"assets"->"资产管理"
+        "vehicle"->"原车设置";"bms"->"BMS 设置";"wake"->"连接权限"
+        "presence"->"智能唤醒";"diagnostics"->"高级诊断";"assets"->"资产管理"
         else->"设备"
     }
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)){
@@ -864,12 +867,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         when(page){
             "vehicle"->VehiclePanel(vehicle,onVehicle)
             "bms"->ConnectionPanel(d,live,onScan,onConnect,onStop)
-            "wake"->{
-                DeviceWakeQuickRows(settings,update,{open("wake")},{open("presence")},overview=false)
-                Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=panel),shape=RoundedCornerShape(14.dp)){
-                    Column(Modifier.fillMaxWidth().padding(horizontal=11.dp,vertical=8.dp)){DeviceAutoWakePanel()}
-                }
-            }
+            "wake"->DeviceAutoWakePanel()
             "presence"->SmartPresencePanel()
             "diagnostics"->DeviceDiagnosticsDetail(d,vehicle,onVehicle,now)
             "assets"->if(assets!=null){
@@ -879,8 +877,8 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
             else->{
                 VehiclePanel(vehicle,onVehicle,detail=false,onDetails={open("vehicle")})
                 ConnectionPanel(d,live,onScan,onConnect,onStop,detail=false,onDetails={open("bms")})
-                DeviceCard("aa","Android Auto",DevicePresentation.aa(d.aaConnected),AaMode.summary(context)){
-                    DeviceLink("车机显示设置",tag="device-aa-settings",onClick=openAa)
+                DeviceCard("aa","Android Auto",DevicePresentation.aa(d.aaConnected)){
+                    DeviceDetailLink(AaMode.summary(context),"车机显示设置","device-aa-settings",openAa)
                 }
                 DeviceWakeQuickRows(settings,update,{open("wake")},{open("presence")})
                 Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=panel),shape=RoundedCornerShape(14.dp)){
@@ -893,14 +891,15 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         }
     }
 }
-@Composable private fun DeviceWakeQuickRows(settings:DashboardSettings,update:(DashboardSettings)->Unit,openWake:()->Unit,openPresence:()->Unit,overview:Boolean=true){
+@Composable private fun DeviceWakeQuickRows(settings:DashboardSettings,update:(DashboardSettings)->Unit,openWake:()->Unit,openPresence:()->Unit){
     Card(Modifier.fillMaxWidth().testTag("device-auto-wake"),colors=CardDefaults.cardColors(containerColor=panel),shape=RoundedCornerShape(14.dp)){
         Column(Modifier.fillMaxWidth().padding(horizontal=11.dp,vertical=5.dp)){
-            if(overview)Text("自动连接与唤醒",fontSize=15.sp,fontWeight=FontWeight.SemiBold)
-            DeviceSwitch("手机启动自动连接",settings.autoConnect,{update(settings.copy(autoConnect=it))},onOpen=openWake,tag="wake-phone")
-            DeviceCarWakeSwitch(openWake)
+            Text("自动连接与唤醒",fontSize=14.sp,fontWeight=FontWeight.SemiBold)
+            DeviceSwitch("手机启动自动连接",settings.autoConnect,{update(settings.copy(autoConnect=it))},tag="wake-phone")
+            DeviceCarWakeSwitch()
+            HorizontalDivider(color=MaterialTheme.colorScheme.onSurface.copy(alpha=.08f))
             SmartPresenceQuickSwitch(openPresence)
-            if(overview)DeviceLink("后台权限与定位",tag="device-wake-permissions",onClick=openWake)
+            DeviceLink("后台权限与定位",tag="device-wake-permissions",onClick=openWake)
         }
     }
 }

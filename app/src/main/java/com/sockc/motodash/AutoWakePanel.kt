@@ -39,12 +39,12 @@ private fun associated(c:Context,address:String?):Boolean{
         else manager.associations.any{it.equals(address,true)}
     }.getOrDefault(false)
 }
-@Composable internal fun DeviceCarWakeSwitch(onOpen:()->Unit){
+@Composable internal fun DeviceCarWakeSwitch(){
     val c=LocalContext.current
     val prefs=remember(c){c.getSharedPreferences("motodash",Context.MODE_PRIVATE)}
     var enabled by remember(prefs){mutableStateOf(prefs.getBoolean("aa_auto_wake",true))}
     DeviceSwitch("车机启动自动连接",enabled,{enabled=it;prefs.edit().putBoolean("aa_auto_wake",it).apply()},
-        onOpen=onOpen,tag="wake-car")
+        tag="wake-car")
 }
 
 @Suppress("DEPRECATION")
@@ -75,28 +75,41 @@ private fun associated(c:Context,address:String?):Boolean{
             },Handler(Looper.getMainLooper()))
         }catch(ex:Exception){message="关联启动失败 · "+ex.javaClass.simpleName}
     }
-    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(4.dp)){
-        Text("后台权限与定位",fontSize=15.sp,fontWeight=FontWeight.SemiBold)
-        Text(if(linked)"蓝牙已授权" else "蓝牙未授权",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(if(address==null)"未保存保护板 · 先手动连接" else "已保存保护板 · "+d.antChannel.title,fontSize=12.sp)
-        if(!linked)OutlinedButton(onClick={associate()},enabled=address!=null,modifier=Modifier.fillMaxWidth()){Text("授权后台蓝牙")}
-        if(linked)OutlinedButton(onClick={
-            runCatching{
-                val manager=c.getSystemService(CompanionDeviceManager::class.java)
-                if(Build.VERSION.SDK_INT>=33)manager.myAssociations.filter{it.deviceMacAddress?.toString()?.equals(address,true)==true}.forEach{manager.disassociate(it.id)}
-                else address?.let{manager.disassociate(it)}
-            }.onSuccess{message="已解除伴侣关联"}.onFailure{message="解除失败"}
-            revision++
-        },modifier=Modifier.fillMaxWidth()){Text("撤销后台蓝牙关联")}
-        if(Build.VERSION.SDK_INT>=29){
-            val bg=c.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION)==PackageManager.PERMISSION_GRANTED
-            Text(if(bg)"后台定位：已授权" else "后台定位：未授权 · GPS可能受限，BMS不受影响",fontSize=12.sp)
-            OutlinedButton(onClick={runCatching{c.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+c.packageName))) }},modifier=Modifier.fillMaxWidth()){Text("系统权限设置")}
+    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)){
+        DeviceSettingsGroup("BMS 后台蓝牙","wake-permission-bms"){
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Text(if(address==null)"未保存保护板" else "已保存保护板 · "+d.antChannel.title,Modifier.weight(1f),fontSize=12.sp)
+                DeviceStatus(DeviceBadge(if(linked)"已关联" else "未关联",if(linked)DeviceTone.ONLINE else DeviceTone.IDLE))
+            }
+            if(address==null)Text("先在 BMS 设置连接并保存保护板",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            if(!linked)OutlinedButton(onClick={associate()},enabled=address!=null,modifier=Modifier.fillMaxWidth()){Text("授权后台蓝牙")}
+            else OutlinedButton(onClick={
+                runCatching{
+                    val manager=c.getSystemService(CompanionDeviceManager::class.java)
+                    if(Build.VERSION.SDK_INT>=33)manager.myAssociations.filter{it.deviceMacAddress?.toString()?.equals(address,true)==true}.forEach{manager.disassociate(it.id)}
+                    else address?.let{manager.disassociate(it)}
+                }.onSuccess{message="已解除伴侣关联"}.onFailure{message="解除失败"}
+                revision++
+            },modifier=Modifier.fillMaxWidth()){Text("撤销后台蓝牙关联")}
+            UiHelp("车机自动唤醒仅连接已保存 BMS，沿用上次通道和协议。不会绕过系统强行停止；若后台启动被拦截，停车后点击恢复通知。","自动连接说明")
+            if(message.isNotEmpty())Text(message,fontSize=12.sp)
         }
-        Text("定位 · "+d.gpsStatus+" / "+(d.speedSource?.label?:"等待有效速度"),fontSize=12.sp)
-        UiHelp("车机自动唤醒仅连接已保存 BMS，沿用上次通道和协议。不会绕过系统强行停止；若后台启动被拦截，停车后点击恢复通知。后台定位可在系统权限中选择始终允许。","自动唤醒说明")
-        if(message.isNotEmpty())Text(message,fontSize=12.sp)
-        OutlinedButton(onClick={AutoWake.request(c,WakeSource.PHONE,true)},modifier=Modifier.fillMaxWidth()){Text("重试连接")}
+        DeviceSettingsGroup("后台权限与定位","wake-permission-location"){
+            if(Build.VERSION.SDK_INT>=29){
+                val bg=c.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION)==PackageManager.PERMISSION_GRANTED
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    Text("后台定位",Modifier.weight(1f),fontSize=13.sp)
+                    DeviceStatus(DeviceBadge(if(bg)"已授权" else "未授权",if(bg)DeviceTone.ONLINE else DeviceTone.IDLE))
+                }
+                if(!bg)Text("GPS 可能受限，BMS 不受影响 · 可在系统权限中选择始终允许",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedButton(onClick={runCatching{c.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+c.packageName))) }},modifier=Modifier.fillMaxWidth()){Text("系统权限设置")}
+            }
+            Text("定位 · "+d.gpsStatus+" / "+(d.speedSource?.label?:"等待有效速度"),fontSize=12.sp)
+        }
+        DeviceSettingsGroup("连接恢复","wake-permission-retry"){
+            Text(d.status,fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedButton(onClick={AutoWake.request(c,WakeSource.PHONE,true)},modifier=Modifier.fillMaxWidth()){Text("重试连接")}
+        }
     }
 }
 internal fun deviceWakeReport(c:Context):String{

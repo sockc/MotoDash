@@ -202,6 +202,29 @@ internal val DeviceStatusGroupWidth=DeviceStatusItemWidth*3
     }
 }
 
+
+/** Secondary line of a connected-device card: name and settings share one tap row. */
+@Composable internal fun DeviceDetailLink(summary:String,title:String,tag:String,onClick:()->Unit){
+    Row(Modifier.fillMaxWidth().testTag(tag).clickable(onClick=onClick).heightIn(min=44.dp),
+        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        Text(summary,Modifier.weight(1f),fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines=2,overflow=TextOverflow.Ellipsis)
+        Text(title,fontSize=12.sp,fontWeight=FontWeight.Medium,maxLines=1,color=MaterialTheme.colorScheme.primary)
+        Text("›",fontSize=19.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** Flat section card used by the device secondary pages. */
+@Composable internal fun DeviceSettingsGroup(title:String,tag:String,content:@Composable ColumnScope.()->Unit){
+    Card(Modifier.fillMaxWidth().testTag(tag),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surface),
+        shape=RoundedCornerShape(14.dp)){
+        Column(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+            if(title.isNotBlank())Text(title,fontSize=14.sp,fontWeight=FontWeight.SemiBold)
+            content()
+        }
+    }
+}
+
 @Composable internal fun DeviceLink(title:String,summary:String="",tag:String="",onClick:()->Unit){
     Row(Modifier.fillMaxWidth().then(if(tag.isNotEmpty())Modifier.testTag(tag) else Modifier).clickable(onClick=onClick).heightIn(min=44.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
         Text(title,Modifier.weight(1f),fontSize=13.sp,fontWeight=FontWeight.Medium)

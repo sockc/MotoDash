@@ -95,6 +95,10 @@ class DeviceOverviewTest{
             }
         }
         compose.onNodeWithText("靠近信号阈值").assertDoesNotExist()
+        savePagePreview("RC826-device-overview.png")
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val presenceBefore=SmartPresence.settings(context)
+        val carBefore=context.getSharedPreferences("motodash",android.content.Context.MODE_PRIVATE).getBoolean("aa_auto_wake",true)
         fun rowHeight(tag:String):Float{
             val row=compose.onNodeWithTag(tag+"-row")
             row.performScrollTo()
@@ -111,11 +115,38 @@ class DeviceOverviewTest{
         compose.onNodeWithText("靠近信号阈值").assertExists()
         compose.onNodeWithText("靠近确认时间").assertExists()
         compose.onNodeWithText("Android Auto 协同").assertExists()
+        listOf("presence-master","presence-conditions","presence-recovery","presence-status").forEach{compose.onNodeWithTag(it).assertExists()}
+        listOf("wake-phone-row","wake-car-row","device-wake-permissions").forEach{compose.onNodeWithTag(it).assertDoesNotExist()}
+        savePagePreview("RC826-presence.png")
         compose.onNodeWithTag("device-detail-back").performScrollTo().performClick()
         compose.onNodeWithText("靠近信号阈值").assertDoesNotExist()
-        compose.onNodeWithTag("wake-car-label",useUnmergedTree=true).performScrollTo().performClick()
+        compose.onNodeWithTag("device-wake-permissions").performScrollTo().performClick()
         compose.onNodeWithText("后台权限与定位").assertExists()
         compose.onNodeWithTag("device-detail-back").assertExists()
+        listOf("wake-permission-bms","wake-permission-location","wake-permission-retry").forEach{compose.onNodeWithTag(it).assertExists()}
+        listOf("wake-phone-row","wake-car-row","wake-presence-row","presence-conditions").forEach{compose.onNodeWithTag(it).assertDoesNotExist()}
+        savePagePreview("RC826-wake-permissions.png")
+        compose.runOnIdle{
+            assertEquals(1,updates)
+            assertEquals(presenceBefore,SmartPresence.settings(context))
+            assertEquals(carBefore,context.getSharedPreferences("motodash",android.content.Context.MODE_PRIVATE).getBoolean("aa_auto_wake",true))
+        }
+        compose.onNodeWithTag("device-detail-back").performScrollTo().performClick()
+        compose.onNodeWithTag("wake-phone-row").assertExists()
+    }
+    private fun savePagePreview(name:String){
+        if(android.os.Build.VERSION.SDK_INT<29)return
+        val bitmap=compose.onRoot().captureToImage().asAndroidBitmap()
+        val resolver=InstrumentationRegistry.getInstrumentation().targetContext.contentResolver
+        val values=android.content.ContentValues().apply{
+            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME,name)
+            put(android.provider.MediaStore.MediaColumns.MIME_TYPE,"image/png")
+            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,"Download/MotoDashV182")
+            put(android.provider.MediaStore.MediaColumns.IS_PENDING,1)
+        }
+        val uri=checkNotNull(resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,values))
+        checkNotNull(resolver.openOutputStream(uri)).use{assertTrue(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))}
+        resolver.update(uri,android.content.ContentValues().apply{put(android.provider.MediaStore.MediaColumns.IS_PENDING,0)},null,null)
     }
     @Test fun sharedHeaderGlyphsAreCompactAlignedAndIndividuallyClickable(){
         val opened=mutableListOf<String>()

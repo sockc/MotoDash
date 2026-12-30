@@ -34,7 +34,7 @@ import kotlin.math.roundToInt
     var revision by remember{mutableStateOf(0)}
     val current=remember(revision,statusSignal,v.selectedAddress){SmartPresence.settings(c)}
     val target=SmartPresence.target(c)
-    DeviceSwitch("Smart Presence 智能靠近唤醒",current.enabled,{value->
+    DeviceSwitch("智能唤醒",current.enabled,{value->
         // Re-use exactly the existing opt-in/revocation operations; persisted
         // threshold/delay/reboot/AA settings are not reset by this switch.
         if(value)SmartPresence.manualRearm(c) else SmartPresence.disable(c)
@@ -81,43 +81,45 @@ import kotlin.math.roundToInt
             },Handler(Looper.getMainLooper()))
         }catch(e:Exception){message="系统关联失败 · "+e.javaClass.simpleName}
     }
-    Surface(color=MaterialTheme.colorScheme.surfaceVariant.copy(alpha=.38f),shape=MaterialTheme.shapes.medium,modifier=Modifier.fillMaxWidth()){
-        Column(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=6.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
-                Column(Modifier.weight(1f)){
-                    Text("Smart Presence 智能靠近唤醒",fontWeight=FontWeight.SemiBold)
-                    Text("靠近已配对原车时唤醒",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Switch(current.enabled,{value->
-                    if(value){save();SmartPresence.manualRearm(c)}else SmartPresence.disable(c)
-                    revision++
-                },enabled=SmartPresence.supported()&&(current.enabled||target!=null))
-            }
+    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)){
+        DeviceSettingsGroup("","presence-master"){
+            DeviceSwitch("启用智能唤醒",current.enabled,{value->
+                if(value){save();SmartPresence.manualRearm(c)}else SmartPresence.disable(c)
+                revision++
+            },subtitle="靠近已配对原车时唤醒",enabled=SmartPresence.supported()&&(current.enabled||target!=null),tag="presence-enabled")
             if(!SmartPresence.supported())Text("需要 Android 12 或更高版本",fontSize=11.sp)
             else if(target==null)Text(if(SmartPresence.savedVehicle(c))"等待原车配对、BMS 或蓝牙权限" else "请先保存并配对原车蓝牙",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        DeviceSettingsGroup("唤醒条件","presence-conditions"){
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
                 Text("靠近信号阈值",fontSize=13.sp);Text("${threshold.roundToInt()} dBm",fontSize=13.sp)
             }
-            Slider(threshold,{threshold=it},modifier=Modifier.fillMaxWidth().height(32.dp),valueRange=-90f..-45f,steps=44,onValueChangeFinished={save()})
+            Slider(threshold,{threshold=it},modifier=Modifier.fillMaxWidth().height(40.dp),valueRange=-90f..-45f,steps=44,onValueChangeFinished={save()})
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
                 Text("靠近确认时间",fontSize=13.sp);Text("${seconds.roundToInt()} 秒",fontSize=13.sp)
             }
-            Slider(seconds,{seconds=it},modifier=Modifier.fillMaxWidth().height(32.dp),valueRange=1f..15f,steps=13,onValueChangeFinished={save()})
+            Slider(seconds,{seconds=it},modifier=Modifier.fillMaxWidth().height(40.dp),valueRange=1f..15f,steps=13,onValueChangeFinished={save()})
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text("离开确认时间",fontSize=13.sp);Text("30 秒",fontSize=13.sp)}
-            DeviceSwitch("重启自动恢复",current.reboot,{save(reboot=it)})
-            DeviceSwitch("Android Auto 协同",current.aa,{save(aa=it)})
+        }
+        DeviceSettingsGroup("恢复与协同","presence-recovery"){
+            DeviceSwitch("重启自动恢复",current.reboot,{save(reboot=it)},tag="presence-reboot")
+            DeviceSwitch("Android Auto 协同",current.aa,{save(aa=it)},tag="presence-aa")
+        }
+        DeviceSettingsGroup("原车与运行状态","presence-status"){
+            savedVehicleName?.let{Text(it,fontSize=13.sp,fontWeight=FontWeight.Medium)}
             if(current.enabled){
-                savedVehicleName?.let{Text("当前原车 · "+it,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)}
-                Text(SmartPresence.latestStatus(c),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(SmartPresence.latestStatus(c),fontSize=12.sp)
                 Text(SmartPresence.registrationSummary(c),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
                     if(!linked)OutlinedButton(onClick={associate()},enabled=target!=null,modifier=Modifier.weight(1f)){Text("关联当前原车",fontSize=11.sp)}
-                    else TextButton(onClick={SmartPresence.observe(c);revision++},modifier=Modifier.weight(1f)){Text("伴侣观察",fontSize=11.sp)}
+                    else OutlinedButton(onClick={SmartPresence.observe(c);revision++},modifier=Modifier.weight(1f)){Text("伴侣观察",fontSize=11.sp)}
                     OutlinedButton(onClick={SmartPresence.manualRearm(c);revision++},enabled=target!=null,modifier=Modifier.weight(1f)){Text("重新布防",fontSize=11.sp)}
                 }
-                UiHelp("不按信号强度自动换车。系统拒绝后台启动时，可停车后手动连接。","靠近唤醒说明")
+                UiHelp("不按信号强度自动换车。系统拒绝后台启动时，可停车后手动连接。","智能唤醒说明")
+            }else Text("智能唤醒已关闭",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            DeviceLink("复制智能唤醒诊断",tag="presence-copy-report"){
+                copyDeviceReport(c,"MotoDash 智能唤醒",SmartPresence.report(c))
             }
-            TextButton(onClick={c.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Smart Presence",SmartPresence.report(c)));message="已复制诊断"}){Text("复制靠近唤醒诊断")}
             if(message.isNotEmpty())Text(message,fontSize=11.sp)
         }
     }
