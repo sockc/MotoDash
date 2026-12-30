@@ -160,7 +160,7 @@ jobs:
             adb pull /sdcard/Download/MotoDashV182/RC820-device-status.png theme-render/RC820-device-status.png
             test -s theme-render/RC820-device-status.png
             for f in RC826-device-overview.png RC826-wake-permissions.png RC826-presence.png; do adb pull "/sdcard/Download/MotoDashV182/$f" "theme-render/$f"; test -s "theme-render/$f"; done
-            for scene in OFFLINE APPROACHING PREPARING RIDING TEMPORARY_STOP PARKED CHARGING CHARGE_PAUSED UNKNOWN light-riding narrow-largefont short-viewport; do f="RC830-$scene.png"; adb pull "/sdcard/Download/MotoDashV182/$f" "theme-render/$f"; test -s "theme-render/$f"; done
+            for scene in OFFLINE APPROACHING PREPARING RIDING TEMPORARY_STOP PARKED CHARGING CHARGE_PAUSED UNKNOWN light-riding narrow-largefont short-viewport RIDING-detail PARKED-detail CHARGING-detail; do f="RC830-$scene.png"; adb pull "/sdcard/Download/MotoDashV182/$f" "theme-render/$f"; test -s "theme-render/$f"; done
       - uses: actions/upload-artifact@v4
         with:
           name: v0.35-asset-smart-rc8.30-real-render

@@ -209,11 +209,11 @@ internal enum class HomeMonitorPage(val title:String){OVERVIEW("首页"),INSTRUM
     }
 }
 
-@Composable private fun SmartHomeHeader(data:HomeData,onDevices:()->Unit,onDeviceFocus:(String)->Unit,onNotices:()->Unit,onLayout:()->Unit){
+@Composable internal fun SmartHomeHeader(data:HomeData,onDevices:()->Unit,onDeviceFocus:(String)->Unit,onNotices:()->Unit,onLayout:()->Unit){
     val color=MaterialTheme.colorScheme.onSurface
     @Composable fun Name(modifier:Modifier){
         Row(modifier.testTag("home-device-status").clickable(onClick=onDevices),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center){
-            Text(data.vehicleTitle,fontSize=13.sp,fontWeight=FontWeight.Medium,maxLines=1,
+            Text(data.vehicleTitle,fontSize=13.sp,fontWeight=FontWeight.Medium,color=MaterialTheme.colorScheme.onBackground,maxLines=1,
                 overflow=TextOverflow.Ellipsis,textAlign=TextAlign.Center,modifier=Modifier.weight(1f))
             if(data.multiVehicle)Text("⌄",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -240,7 +240,7 @@ internal enum class HomeMonitorPage(val title:String){OVERVIEW("首页"),INSTRUM
         if(room<80.dp){
             Column(Modifier.fillMaxWidth()){
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                    Text("首页",fontSize=20.sp,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
+                    Text("首页",fontSize=20.sp,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.onBackground,modifier=Modifier.weight(1f))
                     Actions(Modifier)
                 }
                 Name(Modifier.fillMaxWidth().heightIn(min=32.dp))
@@ -249,7 +249,7 @@ internal enum class HomeMonitorPage(val title:String){OVERVIEW("首页"),INSTRUM
             val nameWidth=minOf(160.dp,room)
             val x=((maxWidth-nameWidth)/2).coerceIn(left,(maxWidth-right-nameWidth).coerceAtLeast(left))
             Box(Modifier.fillMaxWidth().heightIn(min=48.dp)){
-                Text("首页",fontSize=20.sp,fontWeight=FontWeight.Bold,modifier=Modifier.align(Alignment.CenterStart))
+                Text("首页",fontSize=20.sp,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.onBackground,modifier=Modifier.align(Alignment.CenterStart))
                 Name(Modifier.align(Alignment.CenterStart).offset(x=x).width(nameWidth).heightIn(min=40.dp))
                 Actions(Modifier.align(Alignment.CenterEnd))
             }
@@ -285,13 +285,30 @@ internal enum class HomeMonitorPage(val title:String){OVERVIEW("首页"),INSTRUM
     val remaining=display?.remaining?:shown?.remaining
     val tone=if(live)MetricTone.NORMAL else MetricTone.MUTED
     val socTone=MetricColorEngine.soc(soc,data.battery?.soc?.toDouble(),!live||display?.offline==true,data.battery?.protection?.let{it!=0L}==true,dynamicMetricColors())
-    HomeCard("电池概况","home-battery",onBattery){
+    val cardTitle=when(scene){SmartHomeScene.RIDING,SmartHomeScene.TEMPORARY_STOP->"骑行实时数据";SmartHomeScene.CHARGING,SmartHomeScene.CHARGE_PAUSED->"充电实时数据";SmartHomeScene.PARKED->"停车电池状态";else->"电池概况"}
+    HomeCard(cardTitle,"home-battery",onBattery){
         if(scene in setOf(SmartHomeScene.RIDING,SmartHomeScene.TEMPORARY_STOP)){
             val source=when{data.speed==null->"速度暂无有效数据";data.speedEstimated->"预估时速 · 不计入统计";else->data.d.speedSource?.label?:"速度来源待确认"}
             Row(Modifier.fillMaxWidth()){
                 HomeMetric(source,homeNum(data.speed,0)+" km/h",Modifier.weight(1f))
                 HomeMetric("实时功率",homeNum(data.battery?.power?.div(1000.0),2)+" kW",Modifier.weight(1f))
             }
+        }
+        if(scene in setOf(SmartHomeScene.RIDING,SmartHomeScene.TEMPORARY_STOP)){
+            val ride=SmartHomeCardsPresentation.activeRide(data)
+            if(ride!=null)HomeSmall("本次 "+homeNum(ride.km,2)+" km · 实测净耗 "+homeNum(ride.netAh,2)+" Ah",tone)
+        }
+        if(scene==SmartHomeScene.PARKED){
+            smartHomeLastRide(data)?.let{r->HomeSmall("最近骑行结束 "+r.endSoc+"% · "+homeNum(r.evidence?.lastAh,2)+" Ah",tone)}
+        }
+        if(scene in setOf(SmartHomeScene.CHARGING,SmartHomeScene.CHARGE_PAUSED)){
+            val charge=SmartHomeEvidence.chargeRecord(data)
+            val measured=charge?.takeIf{it.seconds.isFinite()&&it.seconds>0}
+            Row(Modifier.fillMaxWidth()){
+                HomeMetric(if(live)"本次实测充入" else "末次实测充入",homeNum(measured?.chargeAh,2)+" Ah",Modifier.weight(1f),tone)
+                HomeMetric("实测电量",homeNum(measured?.chargeWh?.div(1000),3)+" kWh",Modifier.weight(1f),tone)
+            }
+            if(charge!=null&&charge.id !in data.bills)HomeSmall("外部充电来源待确认")
         }
         data.batteryTitle?.let{HomeSmall(it)}
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
@@ -330,7 +347,9 @@ internal enum class HomeMonitorPage(val title:String){OVERVIEW("首页"),INSTRUM
                 }
             }
         }
-        DeviceLink("动态续航与能量",tag="home-energy",onClick=onEnergy)
+        Row(Modifier.fillMaxWidth().heightIn(min=40.dp).testTag("home-energy").clickable(onClick=onEnergy),verticalAlignment=Alignment.CenterVertically){
+            Text("动态续航与能量",fontSize=12.sp,color=MaterialTheme.colorScheme.primary,modifier=Modifier.weight(1f));Text("›",fontSize=17.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 @Composable private fun SmartHomePrepRow(label:String,ready:Boolean,waiting:String="等待"){
@@ -428,7 +447,7 @@ internal enum class HomeMonitorPage(val title:String){OVERVIEW("首页"),INSTRUM
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)){
         if(includeHeader)SmartHomeHeader(data,onDevices,onDeviceFocus,onNotices,onLayout)
         Row(Modifier.fillMaxWidth().heightIn(min=32.dp),verticalAlignment=Alignment.CenterVertically){
-            Text(scene.title,Modifier.weight(1f).testTag("smart-home-scene"),fontSize=15.sp,fontWeight=FontWeight.SemiBold)
+            Text(scene.title,Modifier.weight(1f).testTag("smart-home-scene"),fontSize=15.sp,fontWeight=FontWeight.SemiBold,color=MaterialTheme.colorScheme.onBackground)
             TextButton(onClick=onDiagnostic,contentPadding=PaddingValues(horizontal=4.dp,vertical=0.dp)){Text("场景诊断",fontSize=11.sp)}
         }
         if(!layout.smart)HomeSmall("固定布局 · 不自动重排")

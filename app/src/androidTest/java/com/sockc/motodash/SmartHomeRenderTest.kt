@@ -40,7 +40,8 @@ class SmartHomeRenderTest{
         val battery=if(live)if(charging)b.copy(current=-12.5,power=-967)else b else null
         val d=Dashboard(active=live,pack="fixture",battery=battery,speed=if(riding)if(scene==SmartHomeScene.TEMPORARY_STOP)0.0 else 53.0 else null,
             batteryAt=1000,gpsAt=1000,speedSource=if(riding)SpeedSource.VEHICLE else null,aaConnected=riding,recording=riding,tripLive=ride.takeIf{riding},session=charge.takeIf{charging})
-        return HomeData(d=d,vehicleTitle="小牛 FX 风速 · 演示",pack="fixture",battery=battery,snapshot=if(offline)OfflineBattery(b,wall-60000)else null,
+        val original=VehicleState(active=live,connected=riding||scene==SmartHomeScene.PARKED||scene==SmartHomeScene.PREPARING,status=if(live)"原车已连接" else "未连接",received=if(riding||scene==SmartHomeScene.PARKED)12 else 0)
+        return HomeData(d=d,vehicle=original,vehicleTitle="小牛 FX 风速 · 演示",pack="fixture",battery=battery,snapshot=if(offline)OfflineBattery(b,wall-60000)else null,
             display=BatteryDisplay(97.1,135.0,72.0,wall-1000,"BMS 参考",false,BatteryConfidence.LOW,offline),range=168.0,
             speed=d.speed,trip=ride.takeIf{riding},liveCharge=charge.takeIf{charging},rows=listOf(last)+listOfNotNull(charge.takeIf{charging}),
             history=SessionHistory(loaded=true,rows=listOf(last)),batteryTitle="主电池 · 演示",observationAt=1000)
@@ -66,17 +67,23 @@ class SmartHomeRenderTest{
         var short by mutableStateOf(false)
         compose.setContent{
             val d=fixture(scene)
-            val present=SmartHomePresence(enabled=true,radioOn=true,bindingValid=true,registered=true,visit="COMPLETED",confirmedNear=true,nearAt=900,
-                timeline=mapOf("service" to 10L,"bms" to 1200L,"rx" to 1700L,"speed" to 2100L,"aa" to 2500L),bmsLeadMs=1300L,speedLeadMs=400L)
+            val present=when(scene){
+                SmartHomeScene.OFFLINE->SmartHomePresence(enabled=true,radioOn=true,bindingValid=true,registered=true,visit="ARMED")
+                SmartHomeScene.APPROACHING->SmartHomePresence(enabled=true,radioOn=true,bindingValid=true,registered=true,visit="NEAR",confirmedNear=true,nearAt=900)
+                SmartHomeScene.PREPARING->SmartHomePresence(enabled=true,radioOn=true,bindingValid=true,registered=true,visit="STARTED",confirmedNear=true,nearAt=100,pending=true,reusedService=false,timeline=mapOf("service" to 10L,"bms" to 800L))
+                else->SmartHomePresence(enabled=true,radioOn=true,bindingValid=true,registered=true,visit="COMPLETED",completed=true)
+            }
             val density=LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(density.density,if(narrow)1.35f else density.fontScale)){
                 DashTheme(RidePreferences(day=light)){
-                    Column(Modifier.then(if(narrow)Modifier.width(300.dp) else Modifier.fillMaxWidth())
+                    androidx.compose.material3.Surface(Modifier.then(if(narrow)Modifier.width(300.dp) else Modifier.fillMaxWidth())
                         .then(if(short)Modifier.height(320.dp) else Modifier.fillMaxHeight())
-                        .background(MaterialTheme.colorScheme.background).testTag("smart-home-render-root").padding(10.dp)){
-                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)){
-                            HomeOverviewContent(d,emptyList(),true,false,{},{},{},{},{},{},{},{},{},scene=scene,presence=present,evidence=SmartHomeEvidence(now=1000L,assetKey="fixture",monitorActive=d.d.active,bmsLive=d.battery!=null,bmsConnected=d.battery!=null,rideActive=d.trip!=null,chargeActive=d.liveCharge!=null,aaConnected=d.d.aaConnected,presence=present))
-                        }
+                        .safeDrawingPadding().testTag("smart-home-render-root"),color=MaterialTheme.colorScheme.background,contentColor=MaterialTheme.colorScheme.onBackground){
+                        key(scene,narrow,short,light){Column(Modifier.fillMaxSize().padding(10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                            SmartHomeHeader(d,{},{_ ->},{},{})
+                            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                            HomeOverviewContent(d,emptyList(),true,false,{},{},{},{},{},{},{},{},{},scene=scene,presence=present,evidence=SmartHomeEvidence(now=1000L,assetKey="fixture",monitorActive=d.d.active,bmsLive=d.battery!=null,bmsConnected=d.battery!=null,rideActive=d.trip!=null,chargeActive=d.liveCharge!=null,aaConnected=d.d.aaConnected,vehicleConnected=d.vehicle.connected,vehicleRx=d.vehicle.received>0,vehicleSpeedFresh=d.trip!=null,presence=present),includeHeader=false)
+                        }}}
                     }
                 }
             }
@@ -93,6 +100,8 @@ class SmartHomeRenderTest{
                 else->Unit
             }
             save("RC830-"+value.name+".png")
+            val detailTag=when(value){SmartHomeScene.RIDING->"home-ride-active";SmartHomeScene.PARKED->"home-parking";SmartHomeScene.CHARGING->"home-charge-active";else->null}
+            if(detailTag!=null){compose.onNodeWithTag(detailTag).performScrollTo();save("RC830-"+value.name+"-detail.png")}
         }
         compose.runOnIdle{scene=SmartHomeScene.RIDING;light=true}
         save("RC830-light-riding.png")
