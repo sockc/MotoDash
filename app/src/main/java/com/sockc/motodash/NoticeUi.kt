@@ -12,7 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -30,18 +30,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 @Composable internal fun NoticeInbox(state:NoticeState,livePack:String?,close:()->Unit,open:(NoticeEntry)->Unit,markAll:()->Unit,history:()->Unit,settings:()->Unit,assetCatalog:AssetCatalog?=null,assetHistory:AssetHistorySnapshot?=null,markRows:((Set<String>)->Unit)?=null){
+    var filtersOpen by rememberSaveable{mutableStateOf(false)}
+    var dateText by rememberSaveable{mutableStateOf("")}
+    val day=remember(dateText){runCatching{java.time.LocalDate.parse(dateText)}.getOrNull()}
     var category by rememberSaveable{mutableStateOf<String?>(null)}
     var level by rememberSaveable{mutableStateOf<String?>(null)}
     var unreadOnly by rememberSaveable{mutableStateOf(false)}
     var assetFilter by remember{mutableStateOf(AssetHistoryFilter())}
-    val raw=remember(state.rows,category,level,unreadOnly){state.visibleRows.filter{
-        (!unreadOnly||it.unread)&&(category==null||it.kind.category.name==category)&&
+    val raw=remember(state.rows,category,level,unreadOnly,day){state.visibleRows.filter{
+        (day==null||java.time.Instant.ofEpochMilli(it.at).atZone(java.time.ZoneId.systemDefault()).toLocalDate()==day)&&(!unreadOnly||it.unread)&&(category==null||it.kind.category.name==category)&&
         (if(level!=null)it.level.name==level else it.level!=NoticeLevel.DATA||category==NoticeCategory.DATA.name)
     }}
     val attributed=remember(assetHistory,assetFilter,raw){assetHistory?.let{AssetHistoryReader.notices(it,raw,assetFilter)}}
     val rows=attributed?.map{it.value}?:raw
     val owners=attributed?.associate{it.value.id to it.owner}.orEmpty()
-    val filtered=category!=null||level!=null||!assetFilter.all
+    val filtered=category!=null||level!=null||!assetFilter.all||day!=null
     val selectedUnread=rows.filter{it.unread}.map{it.id}.toSet()
     BackHandler(onBack=close)
     Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background){
@@ -56,28 +59,37 @@ import androidx.compose.ui.unit.sp
                 FilterChip(unreadOnly,{unreadOnly=!unreadOnly},label={Text("未读 ${state.unread}")})
                 TextButton(onClick=markAll,enabled=state.unread>0,contentPadding=PaddingValues(horizontal=4.dp)){Text("全部已读",fontSize=12.sp)}
             }
-            if(assetCatalog!=null&&assetHistory!=null)AssetHistoryFilters(assetCatalog){assetFilter=it}
             Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){
                 FilterChip(level==null,{level=null},label={Text("全部通知")})
                 NoticeLevel.entries.forEach{k->FilterChip(level==k.name,{
                     level=k.name;if(k==NoticeLevel.DATA){unreadOnly=false;category=null}
                 },modifier=Modifier.testTag("notice-level-"+k.name),label={Text(k.label)})}
             }
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                TextButton(onClick={filtersOpen=!filtersOpen},contentPadding=PaddingValues(horizontal=2.dp)){Text(if(filtersOpen)"收起筛选" else "筛选"+(if(filtered)" · 已筛选" else ""),fontSize=12.sp)}
+                TextButton(onClick=history,contentPadding=PaddingValues(horizontal=4.dp)){Text("报警历史",fontSize=12.sp)}
+                Spacer(Modifier.weight(1f))
+                if(filtered&&markRows!=null)TextButton(onClick={markRows(selectedUnread)},enabled=selectedUnread.isNotEmpty()){Text("分类已读",fontSize=12.sp)}
+            }
+            if(assetCatalog!=null&&assetHistory!=null)AssetHistoryFilters(assetCatalog){assetFilter=it}
+            if(filtersOpen){
+            OutlinedTextField(dateText,{dateText=it.take(10)},label={Text("日期（YYYY-MM-DD，留空全部）")},singleLine=true,modifier=Modifier.fillMaxWidth(),isError=dateText.isNotBlank()&&day==null)
+            if(dateText.isNotBlank()&&day==null)Text("日期无效，暂不筛选日期",fontSize=11.sp,color=MaterialTheme.colorScheme.error)
             Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp)){
                 FilterChip(category==null,{category=null},label={Text("全部类别")})
                 NoticeCategory.entries.forEach{k->FilterChip(category==k.name,{category=k.name},label={Text(k.label)})}
             }
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                TextButton(onClick=history,contentPadding=PaddingValues(horizontal=2.dp)){Text("查看原始报警历史",fontSize=12.sp)}
-                Spacer(Modifier.weight(1f))
-                if(filtered&&markRows!=null)TextButton(onClick={markRows(selectedUnread)},enabled=selectedUnread.isNotEmpty()){Text("分类已读",fontSize=12.sp)}
-            }
             Text("已读≠恢复 · 数据不计未读",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             state.error?.let{Text(it,color=MaterialTheme.colorScheme.error,fontSize=12.sp)}
             if(!state.loaded)Text("正在读取…",fontSize=12.sp)
             else if(rows.isEmpty())Text(if(unreadOnly)"暂无未读通知" else "暂无此类通知",fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             LazyColumn(Modifier.weight(1f).fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)){
-                items(rows,key={it.id}){n->
+                itemsIndexed(rows,key={_,n->n.id}){index,n->
+                    val date=java.time.Instant.ofEpochMilli(n.at).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+                    if(index==0||java.time.Instant.ofEpochMilli(rows[index-1].at).atZone(java.time.ZoneId.systemDefault()).toLocalDate()!=date)
+                        Text(date.toString(),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+
                     val tone=when{
                         n.recovery||n.resolvedAt!=null->MetricTone.MUTED
                         n.level==NoticeLevel.SEVERE->MetricTone.RED
@@ -86,7 +98,7 @@ import androidx.compose.ui.unit.sp
                         else->MetricTone.NORMAL
                     }
                     Card(Modifier.fillMaxWidth().testTag("notice-"+n.id).clickable{open(n)}){
-                        Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                        Column(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=7.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
                             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
                                 if(n.unread)Box(Modifier.size(7.dp).background(MaterialTheme.colorScheme.primary,CircleShape))
                                 Text(n.title,Modifier.weight(1f),fontSize=14.sp,fontWeight=FontWeight.SemiBold,color=metricToneColor(tone))

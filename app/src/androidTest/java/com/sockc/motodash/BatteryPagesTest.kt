@@ -61,7 +61,10 @@ class BatteryPagesTest{
         }
         compose.onNodeWithText("查看附近采样").performClick()
         compose.onNodeWithText("事件详情").assertIsDisplayed()
+        compose.onNodeWithTag("event-inspector-tab-1").performClick()
         compose.onNodeWithText("±5分钟").assertIsDisplayed()
+        compose.onNodeWithTag("event-inspector-tab-2").performClick()
+        compose.onNodeWithTag("event-inspector-tab-0").performClick()
         compose.onNodeWithText("返回列表").performClick()
         compose.onNodeWithText("alarm-list-original").assertIsDisplayed()
         compose.onNodeWithText("事件详情").assertDoesNotExist()
