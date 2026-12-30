@@ -121,9 +121,9 @@ private fun source(data:HomeData):String = when{
     }
 }
 
-private data class ParkingEvidence(val observed:ParkingObservation?,val suspiciousCount:Int?)
+private data class SmartHomeParkingEvidence(val observed:ParkingObservation?,val suspiciousCount:Int?)
 private data class HomeParkingState(val recordId:String?=null,val loading:Boolean=false,
-    val failure:Boolean=false,val evidence:ParkingEvidence?=null)
+    val failure:Boolean=false,val evidence:SmartHomeParkingEvidence?=null)
 private val LocalHomeParking=compositionLocalOf<HomeParkingState?>{null}
 
 /** Only a bounded stored window is read. Depend on an actual current BMS sample bucket during
@@ -143,7 +143,7 @@ private val LocalHomeParking=compositionLocalOf<HomeParkingState?>{null}
     LaunchedEffect(key,limit,bucket){
         value=withContext(Dispatchers.IO){
             runCatching{
-                if(limit<=record.end)ParkingEvidence(null,null) else {
+                if(limit<=record.end)SmartHomeParkingEvidence(null,null) else {
                     val window=HistoryWindow(record.end,limit)
                     val samples=mutableListOf<CanonicalLogSample>()
                     BmsArchiveStore.visitCanonicalTelemetry(ctx,record.pack,window){samples+=it}
@@ -152,7 +152,7 @@ private val LocalHomeParking=compositionLocalOf<HomeParkingState?>{null}
                         BmsArchiveStore.anomalies(ctx,record.pack,window,others,record.id,includeLive=false)
                             .sumOf{a->a.selectedJumps.count{it.likelyCalibration}}
                     }.getOrNull()
-                    ParkingEvidence(observed,suspicious)
+                    SmartHomeParkingEvidence(observed,suspicious)
                 }
             }.fold({HomeParkingState(record.id,evidence=it)},{HomeParkingState(record.id,failure=true)})
         }
