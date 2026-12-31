@@ -70,7 +70,7 @@ internal object AaMode{
         FilterChip(selected=mode=="classic",onClick={switch(false)},label={Text("经典兼容")})
     }
     if(error||mode=="conflict")Text("入口状态未正常互斥，请重新选择一种模式",fontSize=12.sp)
-    if(mode=="classic")ClassicCarSettings() else if(mode=="native")SurfaceAnimationSettings()
+    if(mode=="classic")ClassicCarSettings()
     Text("车机配色",fontWeight=FontWeight.Medium)
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
         listOf("auto" to "自动","night" to "深色","day" to "浅色").forEach{(key,label)->

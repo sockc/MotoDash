@@ -18,12 +18,12 @@ internal object AssetVehicleProfiles{
     const val CACHE_ID="asset_current_vehicle"
     private val pictures=listOf("aa_wall_day.jpg","aa_wall_night.jpg")
     const val MAX_PAYLOAD=12*1024*1024
-    data class Payload(val settings:Map<String,Any>,val images:Map<String,ByteArray>)
+    data class Payload(val settings:Map<String,Any>,val images:Map<String,ByteArray>,val automation:AssetAutomationSettings?=null)
     fun empty()=JSONObject().put("settings",JSONObject()).put("images",JSONObject()).toString()
     fun decode(raw:String):Payload{
         require(raw.length<=MAX_PAYLOAD)
         val o=JSONObject(raw)
-        require(o.keys().asSequence().toSet()==setOf("settings","images"))
+        require(o.keys().asSequence().toSet() in setOf(setOf("settings","images"),setOf("settings","images","automation")))
         val settings=o.getJSONObject("settings")
         val values=settings.keys().asSequence().associateWith{key->ConfigBackup.instrumentValue(key,settings.get(key))}
         val images=o.getJSONObject("images")
@@ -36,7 +36,7 @@ internal object AssetVehicleProfiles{
             require(opts.outWidth in 1..2560&&opts.outHeight in 1..2560&&opts.outMimeType=="image/jpeg")
             bytes
         }
-        return Payload(values,pics)
+        return Payload(values,pics,if(o.has("automation"))AssetAutomationSettings.decode(o.getJSONObject("automation"))else null)
     }
     fun capture(c:Context):String{
         val p=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
@@ -47,7 +47,7 @@ internal object AssetVehicleProfiles{
             val file=File(c.filesDir,k)
             if(file.isFile){require(file.length() in 1..4L*1024*1024);images.put(k,Base64.encodeToString(file.readBytes(),Base64.NO_WRAP))}
         }
-        return JSONObject().put("settings",settings).put("images",images).toString().also{decode(it)}
+        return JSONObject().put("settings",settings).put("images",images).put("automation",AssetAutomationProfiles.capture(c).encode()).toString().also{decode(it)}
     }
     fun prepare(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE IF NOT EXISTS asset_vehicle_profiles(vehicle_id TEXT PRIMARY KEY NOT NULL REFERENCES asset_vehicles(id),payload TEXT NOT NULL,updated_ms INTEGER NOT NULL CHECK(updated_ms>0))""")

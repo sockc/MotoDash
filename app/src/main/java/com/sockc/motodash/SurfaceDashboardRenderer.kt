@@ -16,7 +16,7 @@ import kotlin.math.sin
 
 /** Original native dashboard. All text is contained inside the host-provided safe rectangle. */
 class SurfaceDashboardRenderer{
-    private val animationRenderer=SurfaceAnimationRenderer()
+    private val animationRenderer by lazy { SurfaceAnimationRenderer() }
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
     private val regular=Typeface.create("sans-serif",Typeface.NORMAL)
     private val medium=Typeface.create("sans-serif-medium",Typeface.NORMAL)
@@ -130,9 +130,17 @@ class SurfaceDashboardRenderer{
             if(animation!=null&&v.state!="warning"&&v.state!="protection"&&(!wide||page==SurfacePage.DASH)){
                 val safe=base.intersect(criticalBounds)
                 if(safe.usable){
-                    if(!wide&&validTop!=null)topFields(validTop,options.topMetrics,SurfaceFieldGroup.TOP)
-                    animationRenderer.draw(c,safe,wide,v,animation,day)
-                    return
+                    val content=when{
+                        wide->safe
+                        validTop!=null->{topFields(validTop,options.topMetrics,SurfaceFieldGroup.TOP);safe}
+                        else->{
+                            val height=min(SurfaceProbeLayout.statusHeight(safe.height,dpi),(safe.height*.10f).toInt()).coerceAtLeast(1)
+                            val band=ProbeRect(safe.left,safe.top,safe.right,safe.top+height)
+                            topFields(band,options.topMetrics,SurfaceFieldGroup.TOP)
+                            safe.copy(top=band.bottom)
+                        }
+                    }
+                    if(content.usable){animationRenderer.draw(c,content,wide,v,animation,day);return}
                 }
             }
             if(options.theme!=SurfaceView.POINTER){

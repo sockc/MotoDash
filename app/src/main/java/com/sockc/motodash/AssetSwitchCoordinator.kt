@@ -122,6 +122,8 @@ internal object AssetSwitchCoordinator{
         }catch(e:Throwable){Result.failure(e)}finally{busy.set(false);AssetOperationFence.leave(AssetOperationFence.Owner.SWITCH)}
     }
     internal fun replay(c:Context,forceProfile:Boolean=false){
+        check(AssetActivationPolicy.READY&&AssetCaptureRuntime.ENABLED&&AssetMigration.RUNTIME_ENABLED)
+        check(AssetOperationFence.held()&&AssetOperationFence.quiescent())
         NiuVehicleScope.invalidate()
         val (intent,profile)=SessionStore.backupAccess(c){db->
             val catalog=AssetCatalog.read(AssetRepository(db))
@@ -133,9 +135,22 @@ internal object AssetSwitchCoordinator{
             val raw=id?.let{AssetVehicleProfiles.read(db,it)}
             intent to (id to raw)
         }
-        if(forceProfile||AssetVehicleProfiles.cacheId(c)!=profile.first)AssetVehicleProfiles.applyCache(c,profile.first,profile.second?:AssetVehicleProfiles.empty())
+        val applyDisplay=forceProfile||AssetVehicleProfiles.cacheId(c)!=profile.first
+        val applyAutomation=forceProfile||AssetAutomationProfiles.cacheId(c)!=profile.first
+        val switched=AssetVehicleProfiles.cacheId(c)!=profile.first||AssetAutomationProfiles.cacheId(c)!=profile.first
+        val targetsChanged=AutoWake.saved(c)!=intent.targets.bmsAddress||AutoWake.vehicle(c)!=intent.targets.vehicleAddress
+        // Close stale queued wakes while the existing switch fence is held.
+        if(switched||targetsChanged||forceProfile)AutoWake.invalidatePending()
+        // Explicitly revoke old active presence consent on a changed vehicle.
+        // No restored profile is allowed to arm or copy that consent.
+        if(switched&&SmartPresence.settings(c).enabled)SmartPresence.disable(c,"车辆已切换 · 请重新布防")
+        if(applyDisplay)AssetVehicleProfiles.applyCache(c,profile.first,profile.second?:AssetVehicleProfiles.empty())
         check(syncTargets(c,intent.targets)){"连接缓存保存失败，保持采集关闭"}
-        SessionStore.backupAccess(c){db->if(intent.pending)AssetSwitchJournal.acknowledge(db,intent.revision);AssetProjectionCache.install(db)}
+        if(applyAutomation)AssetAutomationProfiles.applyVerifiedCache(c,profile.first,
+            profile.second?.let{AssetVehicleProfiles.decode(it).automation})
+        SessionStore.backupAccess(c){db->AssetProjectionCache.install(db)}
+        SmartPresence.vehicleBindingChanged(c)
+        SessionStore.backupAccess(c){db->if(intent.pending)AssetSwitchJournal.acknowledge(db,intent.revision)}
         check(prefs(c).edit().remove(PENDING).commit())
     }
     /** Only a verified local catalog can be reconciled after restore. A fresh

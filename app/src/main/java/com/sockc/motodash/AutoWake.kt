@@ -79,12 +79,14 @@ object AutoWake {
     fun vehicle(c:Context)=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
         .getString(VehicleProbeService.SAVED_ADDRESS,null)?.takeIf{BluetoothAdapter.checkBluetoothAddress(it)}
     private fun scope(c:Context,mac:String)=NiuVehicleScope.resolve(c,mac)?.let{it.profile+":"+it.binding}
-    private fun modeKey(bms:String)="phone_bms_mode_"+bms.uppercase(Locale.ROOT)
+    private fun modeKey(c:Context,bms:String)=if(AssetCaptureRuntime.ENABLED)AssetAutomationProfiles.modeCacheKey(c)
+        else "phone_bms_mode_"+bms.uppercase(Locale.ROOT)
     fun phoneMode(c:Context,bms:String?=saved(c)):BmsPhoneMode=BmsPhoneMode.resolve(
-        bms?.let{c.getSharedPreferences("motodash",Context.MODE_PRIVATE).getString(modeKey(it),null)},vehicle(c)!=null)
+        bms?.let{modeKey(c,it)}?.let{c.getSharedPreferences("motodash",Context.MODE_PRIVATE).getString(it,null)},vehicle(c)!=null)
     fun setPhoneMode(c:Context,bms:String,mode:BmsPhoneMode){
         if(!PresenceVisitGate.sameBms(bms,saved(c)))return
-        c.getSharedPreferences("motodash",Context.MODE_PRIVATE).edit().putString(modeKey(bms),mode.name).apply()
+        val key=modeKey(c,bms)?:return
+        c.getSharedPreferences("motodash",Context.MODE_PRIVATE).edit().putString(key,mode.name).apply()
         phoneConfigChanged()
     }
     fun phoneConfigChanged(){phoneEntry++;phoneWait=null;phoneAttempted=true}

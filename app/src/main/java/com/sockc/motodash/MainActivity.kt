@@ -578,7 +578,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     }
     if(page=="首页布局"){SmartHomeLayoutSettings{navigate("")};return}
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-        TextButton(onClick={navigate("")},contentPadding=PaddingValues(horizontal=4.dp,vertical=0.dp)){Text("‹ 返回",fontSize=13.sp)}
+        TextButton(onClick={navigate(if(page=="仪表配置"||page=="动画配置")"Android Auto" else "")},contentPadding=PaddingValues(horizontal=4.dp,vertical=0.dp)){Text("‹ 返回",fontSize=13.sp)}
         Text(page,fontWeight=FontWeight.SemiBold,fontSize=16.sp)
     }
     when(page){
@@ -589,21 +589,16 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text("屏幕常亮",Modifier.weight(1f),fontSize=14.sp);Switch(s.keepAwake,{update(s.copy(keepAwake=it))})}
         }
         "手机仪表"->PhoneMetricSettings(s,update)
-        "Android Auto"->{
-            Card(colors=CardDefaults.cardColors(containerColor=panel)){
-                Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
-                    DeviceDisclosure("车机连接与显示",AaMode.summary(LocalContext.current),"aa-display-options"){SurfaceProbePanel()}
-                }
-            }
-            Card(colors=CardDefaults.cardColors(containerColor=panel)){
-                Column(Modifier.fillMaxWidth().padding(10.dp)){
-                    DeviceDisclosure("独立电池计算",batteryDisplay.source,"aa-battery-engine"){
-                        BatteryEnginePanel(pack,rawBattery,batteryDisplay,liveBattery,prefs)
-                    }
-                }
+        "Android Auto"->AaConfigurationMenu(navigate)
+        "仪表配置"->{
+            DeviceDisclosure("车机连接与显示",AaMode.summary(LocalContext.current),"aa-display-options"){SurfaceProbePanel()}
+            // Keep the original independent battery calculation entry reachable.
+            DeviceDisclosure("独立电池计算",batteryDisplay.source,"aa-battery-engine"){
+                BatteryEnginePanel(pack,rawBattery,batteryDisplay,liveBattery,prefs)
             }
             Rc4SurfaceSettings()
         }
+        "动画配置"->SurfaceAnimationSettings()
         "数据管理与备份"->RideSettings(prefs,updatePrefs,pack,stopped,demo,"backup")
         "通知与提醒"->{
             NoticeSettingsPanel(pack)
@@ -1031,6 +1026,9 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         }
     }
     fun closeSettings(){
+        if(settingsPage=="仪表配置"||settingsPage=="动画配置"){
+            settingsPage="Android Auto";return
+        }
         settingsPage=""
         if(settingsFromDevice){settingsFromDevice=false;tab=3}
         else if(settingsFromNotice){settingsFromNotice=false;tab=0;noticeOpen=true}

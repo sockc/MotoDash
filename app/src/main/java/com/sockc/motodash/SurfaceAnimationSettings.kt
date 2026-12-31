@@ -1,9 +1,18 @@
 package com.sockc.motodash
 
+import android.graphics.Bitmap
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.nativeCanvas
@@ -14,67 +23,246 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
 import kotlinx.coroutines.delay
 
-/** Preview is synthetic and draw-only. Never publishes to MonitorService. */
+/** The AA landing page has only two configuration destinations. */
+@Composable internal fun AaConfigurationMenu(navigate:(String)->Unit){
+    val context=LocalContext.current
+    val o=SurfaceAnimationOptions.read(context)
+    val animationCount=listOf(o.boot,o.standby,o.charge).count{it}
+    listOf(
+        Triple("仪表配置",AaMode.summary(context)+" · 主题 / 预览","aa-instrument-config"),
+        Triple("动画配置","$animationCount/3 已开启 · 主题 / 预览","aa-animation-config")
+    ).forEach{(title,summary,tag)->
+        Card(Modifier.fillMaxWidth().testTag(tag).clickable{navigate(title)}){
+            Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically){
+                Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)){
+                    Text(title,fontWeight=FontWeight.SemiBold,fontSize=15.sp)
+                    Text(summary,color=MaterialTheme.colorScheme.onSurfaceVariant,fontSize=12.sp)
+                }
+                Text(" ›",fontSize=22.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+/** The instrument and animation editor use the same real host geometry policy. */
+internal object SurfaceSettingsGeometry{
+    fun resolve(wide:Boolean,size:Int,recorded:SurfaceGeometry?,calibrated:Boolean,preferNativeTabs:Boolean):SurfaceGeometry{
+        val geometry=when(size){
+            0->recorded?:SurfaceGeometry.sample(wide)
+            1->SurfaceGeometry.sample(wide)
+            2->SurfaceGeometry.sample(wide,800,480,160)
+            3->SurfaceGeometry.sample(wide,1024,600,160)
+            else->SurfaceGeometry.sample(wide,1280,720,160)
+        }
+        return geometry.copy(calibrated=calibrated,nativeTabs=SurfacePageLayout.nativeTabsSupported(geometry.hostApi,preferNativeTabs))
+    }
+    fun sizeLabel(size:Int,recorded:SurfaceGeometry?)=when(size){
+        0->recorded?.let{"最近实车 · ${it.width}×${it.height}"}?:"最近实车（未记录，使用640×410）"
+        1->"640×410";2->"800×480";3->"1024×600";else->"1280×720"
+    }
+}
+@Composable internal fun SurfacePreviewSize(size:Int,recorded:SurfaceGeometry?,onChange:(Int)->Unit){
+    SurfaceChoice("预览尺寸",size,listOf(0,1,2,3,4),{SurfaceSettingsGeometry.sizeLabel(it,recorded)},Modifier.fillMaxWidth().testTag("aa-preview-size"),onChange)
+}
+
+/** Pure fixture: never calls the collection service, session database or battery calculator. */
+internal object SurfaceAnimationPreviewSample{
+    fun snapshot(scene:SurfaceAnimationScene,day:Boolean,wall:Long):WebDashboardSnapshot{
+        val charge=scene==SurfaceAnimationScene.CHARGING
+        val full=scene==SurfaceAnimationScene.COMPLETE
+        val awaiting=scene==SurfaceAnimationScene.AWAITING
+        return WebDashboardSnapshot(0.0,3000,if(awaiting)null else if(charge)-1.02 else 0.0,3000,
+            if(full)100 else 68,102.0,12,if(awaiting)null else 81.6,if(awaiting)null else if(charge)-12.5 else 0.0,
+            if(full)135.0 else 91.8,135.0,25,29,0.0,null,emptyList(),if(awaiting)"waiting" else "online",day,
+            capacitySnapshotAt=if(awaiting)wall-10_000L else null)
+    }
+    fun frame(scene:SurfaceAnimationScene,o:SurfaceAnimationOptions,phase:Long,wall:Long):SurfaceAnimationFrame{
+        val isCharge=scene in listOf(SurfaceAnimationScene.CHARGING,SurfaceAnimationScene.PAUSED,SurfaceAnimationScene.AWAITING,SurfaceAnimationScene.COMPLETE)
+        val flowing=scene==SurfaceAnimationScene.CHARGING
+        val full=scene==SurfaceAnimationScene.COMPLETE
+        return SurfaceAnimationFrame(scene,o,phase,startWall=if(isCharge)wall-5_160_000 else null,
+            elapsedSeconds=if(isCharge)5160L else null,etaMinutes=if(flowing)208 else null,
+            finishWall=if(flowing)wall+208*60_000L else null,etaSource=if(flowing)"恒流参考" else null,
+            chargeAh=if(isCharge)if(full)61.2 else 18.0 else null,chargeWh=if(isCharge)if(full)4820.0 else 1450.0 else null,
+            full=full,effectiveSeconds=if(isCharge)4800L else null,
+            liveData=scene!=SurfaceAnimationScene.AWAITING,observedWall=wall)
+    }
+}
+
+/** Render into one reusable host-sized buffer. Draw the approved safe crop as
+ * with SurfaceThemePreview; no allocation of a full bitmap on each frame. */
+@Composable private fun AnimationPreviewCanvas(
+    geometry:SurfaceGeometry,scene:SurfaceAnimationScene,day:Boolean,o:SurfaceAnimationOptions,
+    options:SurfaceOptions,wallpaper:Bitmap?,phase:()->Long,wall:Long,modifier:Modifier=Modifier
+){
+    val viewport=checkNotNull(geometry.viewport())
+    val crop=viewport.crop
+    val renderer=remember{SurfaceDashboardRenderer()}
+    val buffer=remember(geometry.width,geometry.height){Bitmap.createBitmap(geometry.width,geometry.height,Bitmap.Config.ARGB_8888)}
+    val bitmapCanvas=remember(buffer){android.graphics.Canvas(buffer)}
+    val paint=remember{Paint(Paint.FILTER_BITMAP_FLAG)}
+    val source=remember(crop){Rect(crop.left,crop.top,crop.right,crop.bottom)}
+    val snapshot=remember(scene,day,wall){SurfaceAnimationPreviewSample.snapshot(scene,day,wall)}
+    Canvas(modifier.aspectRatio(crop.width.toFloat()/crop.height.coerceAtLeast(1))){
+        val frame=SurfaceAnimationPreviewSample.frame(scene,o,phase(),wall)
+        renderer.draw(bitmapCanvas,viewport.body,viewport.wide,SurfaceFrame(snapshot,snapshot.speed,snapshot.power),
+            day,options,wallpaper.takeIf{o.wallpaper},pagesEnabled=viewport.wide,nativeTabs=viewport.nativeTabs,
+            topBand=viewport.statusBand,dpi=viewport.dpi,criticalBounds=viewport.safe,now=phase(),
+            view=options.theme,animation=frame)
+        drawContext.canvas.nativeCanvas.drawBitmap(buffer,source,RectF(0f,0f,size.width,size.height),paint)
+    }
+}
+
+@Composable private fun AnimationThemeThumbnail(geometry:SurfaceGeometry,scene:SurfaceAnimationScene,day:Boolean,
+    o:SurfaceAnimationOptions,options:SurfaceOptions,wallpaper:Bitmap?,wall:Long){
+    BoxWithConstraints(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center){
+        val crop=checkNotNull(geometry.viewport()).crop
+        val ratio=crop.width.toFloat()/crop.height
+        AnimationPreviewCanvas(geometry,scene,day,o,options,wallpaper,{900L},wall,
+            Modifier.width(minOf(maxWidth,65.dp*ratio)))
+    }
+}
+
+private fun animationSceneLabel(scene:SurfaceAnimationScene)=when(scene){
+    SurfaceAnimationScene.BOOT->"开机"
+    SurfaceAnimationScene.STANDBY->"待骑行"
+    SurfaceAnimationScene.CHARGING->"充电"
+    SurfaceAnimationScene.PAUSED->"暂停"
+    SurfaceAnimationScene.AWAITING->"待确认"
+    SurfaceAnimationScene.COMPLETE->"充满"
+}
+private val standbyPreviews=listOf(SurfaceAnimationScene.BOOT,SurfaceAnimationScene.STANDBY)
+private val chargePreviews=listOf(SurfaceAnimationScene.CHARGING,SurfaceAnimationScene.PAUSED,SurfaceAnimationScene.AWAITING,SurfaceAnimationScene.COMPLETE)
+
 @Composable internal fun SurfaceAnimationSettings(){
     val context=LocalContext.current
+    val prefs=remember(context){context.getSharedPreferences("motodash",Context.MODE_PRIVATE)}
     var o by remember(context){mutableStateOf(SurfaceAnimationOptions.read(context))}
-    var wide by remember{mutableStateOf(true)}
-    var chargePreview by remember{mutableStateOf(false)}
-    var preview by remember{mutableStateOf(false)}
+    var options by remember(context){mutableStateOf(SurfaceOptions.read(context))}
+    var wide by rememberSaveable{mutableStateOf(true)}
+    var previewSize by rememberSaveable{mutableIntStateOf(0)}
+    var scene by rememberSaveable{mutableStateOf(SurfaceAnimationScene.STANDBY)}
     var phase by remember{mutableLongStateOf(0L)}
-    val prefs=remember(context){context.getSharedPreferences("motodash",android.content.Context.MODE_PRIVATE)}
-    val day=when(prefs.getString("aa_surface_theme","auto")){"day"->true;"night"->false;else->!androidx.compose.foundation.isSystemInDarkTheme()}
-    val renderer=remember{SurfaceDashboardRenderer()}
-    val wallpaper=remember(day,o.wallpaper,preview){if(o.wallpaper&&preview)SurfaceWallpaper.load(context,day)else null}
+    var replay by remember{mutableIntStateOf(0)}
+    var revision by remember{mutableIntStateOf(0)}
+    val systemDay=!isSystemInDarkTheme()
+    var day by rememberSaveable{mutableStateOf(when(prefs.getString("aa_surface_theme","auto")){
+        "day"->true;"night"->false;else->systemDay
+    })}
+    val reports by SurfaceProbeDiagnostics.saved.collectAsState()
+    LaunchedEffect(Unit){SurfaceProbeDiagnostics.load(context)}
+    DisposableEffect(prefs){
+        val listener=android.content.SharedPreferences.OnSharedPreferenceChangeListener{_,key->
+            if(key?.startsWith("aa_")==true){
+                o=SurfaceAnimationOptions.read(context)
+                options=SurfaceOptions.read(context)
+                revision++
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose{prefs.unregisterOnSharedPreferenceChangeListener(listener)}
+    }
+    val calibrated=remember(revision){prefs.getBoolean("aa_expand_top_calibrated",true)}
+    val nativeTabs=remember(revision){prefs.getBoolean("aa_native_tabs",true)}
+    val recorded=remember(reports,wide,calibrated){SurfaceGeometry.recorded(if(wide)reports.wide else reports.compact,wide,calibrated)}
+    val geometry=remember(wide,previewSize,recorded,calibrated,nativeTabs){SurfaceSettingsGeometry.resolve(wide,previewSize,recorded,calibrated,nativeTabs)}
+    val sampleGeometry=remember(wide,calibrated,nativeTabs){SurfaceSettingsGeometry.resolve(wide,1,null,calibrated,nativeTabs)}
+    val wallpaperRevision=remember(day,revision){SurfaceWallpaper.revision(context,day)}
+    val wallpaper=remember(day,o.wallpaper,wallpaperRevision){if(o.wallpaper)SurfaceWallpaper.load(context,day)else null}
     DisposableEffect(wallpaper){onDispose{wallpaper?.recycle()}}
-    fun change(next:SurfaceAnimationOptions){o=next;next.save(context)}
-    Text("车机动画主题",fontWeight=FontWeight.Medium,modifier=Modifier.testTag("aa-animation-settings"))
-    @Composable fun toggle(text:String,checked:Boolean,action:(Boolean)->Unit){
+    val wall=remember{System.currentTimeMillis()}
+    val chargeTab=scene in chargePreviews
+    fun change(transform:(SurfaceAnimationOptions)->SurfaceAnimationOptions){
+        // Re-read current vehicle's restored preferences before writing one edit.
+        val next=transform(SurfaceAnimationOptions.read(context))
+        next.save(context);o=next
+    }
+    @Composable fun toggle(text:String,value:Boolean,tag:String,transform:(SurfaceAnimationOptions,Boolean)->SurfaceAnimationOptions){
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             Text(text,Modifier.weight(1f),fontSize=13.sp)
-            Switch(checked,action)
+            Switch(value,{v->change{transform(it,v)}},modifier=Modifier.testTag(tag))
         }
     }
-    toggle("开机启动动画",o.boot){change(o.copy(boot=it))}
-    toggle("待骑行动画",o.standby){change(o.copy(standby=it))}
-    toggle("充电动画",o.charge){change(o.copy(charge=it))}
-    Text("开机 / 待骑行主题",fontSize=12.sp)
-    StandbyAnimationTheme.entries.chunked(2).forEach{row->
-        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            row.forEach{theme->FilterChip(o.standbyTheme==theme,{change(o.copy(standbyTheme=theme));chargePreview=false},label={Text(theme.label)},modifier=Modifier.weight(1f).testTag("aa-standby-"+theme.name))}
+    Text("车机动画主题",fontWeight=FontWeight.Medium,modifier=Modifier.testTag("aa-animation-settings"))
+    if(AaMode.state(context)!="native")Text("当前不是原生仪表模式。动画设置保留，切换原生仪表后生效。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){
+        FilterChip(!chargeTab,{scene=SurfaceAnimationScene.STANDBY},label={Text("开机与待骑行")},modifier=Modifier.weight(1f).testTag("aa-group-standby"))
+        FilterChip(chargeTab,{scene=SurfaceAnimationScene.CHARGING},label={Text("充电动画")},modifier=Modifier.weight(1f).testTag("aa-group-charge"))
+    }
+    if(chargeTab)toggle("充电动画",o.charge,"aa-enable-charge"){p,v->p.copy(charge=v)}
+    else{
+        toggle("开机启动动画",o.boot,"aa-enable-boot"){p,v->p.copy(boot=v)}
+        toggle("待骑行动画",o.standby,"aa-enable-standby"){p,v->p.copy(standby=v)}
+    }
+    Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){
+        FilterChip(wide,{wide=true},label={Text("全屏")},modifier=Modifier.weight(1f).testTag("aa-preview-wide"))
+        FilterChip(!wide,{wide=false},label={Text("分屏")},modifier=Modifier.weight(1f).testTag("aa-preview-split"))
+    }
+    SurfacePreviewSize(previewSize,recorded){previewSize=it}
+    Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){
+        FilterChip(!day,{day=false},label={Text("深色预览")},modifier=Modifier.weight(1f).testTag("aa-preview-night"))
+        FilterChip(day,{day=true},label={Text("浅色预览")},modifier=Modifier.weight(1f).testTag("aa-preview-day"))
+    }
+    Text("主题",fontWeight=FontWeight.SemiBold,fontSize=13.sp)
+    // Static renderer-based thumbnails do not create extra animation timers.
+    if(chargeTab){
+        ChargeAnimationTheme.entries.chunked(2).forEach{items->
+            Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                items.forEach{theme->
+                    Column(Modifier.weight(1f).clickable{change{it.copy(chargeTheme=theme)}}){
+                        AnimationThemeThumbnail(sampleGeometry,scene,day,o.copy(chargeTheme=theme),options,wallpaper,wall)
+                        FilterChip(o.chargeTheme==theme,{change{it.copy(chargeTheme=theme)}},label={Text(theme.label,fontSize=12.sp)},modifier=Modifier.fillMaxWidth().testTag("aa-charge-"+theme.name))
+                    }
+                }
+            }
+        }
+    }else{
+        StandbyAnimationTheme.entries.chunked(2).forEach{items->
+            Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                items.forEach{theme->
+                    Column(Modifier.weight(1f).clickable{change{it.copy(standbyTheme=theme)}}){
+                        AnimationThemeThumbnail(sampleGeometry,scene,day,o.copy(standbyTheme=theme),options,wallpaper,wall)
+                        FilterChip(o.standbyTheme==theme,{change{it.copy(standbyTheme=theme)}},label={Text(theme.label,fontSize=12.sp)},modifier=Modifier.fillMaxWidth().testTag("aa-standby-"+theme.name))
+                    }
+                }
+            }
         }
     }
-    Text("充电主题",fontSize=12.sp)
-    ChargeAnimationTheme.entries.chunked(2).forEach{row->
-        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            row.forEach{theme->FilterChip(o.chargeTheme==theme,{change(o.copy(chargeTheme=theme));chargePreview=true},label={Text(theme.label)},modifier=Modifier.weight(1f).testTag("aa-charge-"+theme.name))}
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+        Text("实时预览 · 演示数据",Modifier.weight(1f),fontWeight=FontWeight.SemiBold,fontSize=13.sp)
+        if(scene==SurfaceAnimationScene.BOOT)TextButton({replay++},modifier=Modifier.testTag("aa-boot-replay")){Text("重播")}
+    }
+    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+        (if(chargeTab)chargePreviews else standbyPreviews).forEach{item->
+            FilterChip(scene==item,{scene=item;if(item==SurfaceAnimationScene.BOOT)replay++},
+                label={Text(animationSceneLabel(item),fontSize=12.sp)},modifier=Modifier.testTag("aa-scene-"+item.name))
         }
     }
-    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-        SurfaceAnimationRate.entries.forEach{rate->FilterChip(o.rate==rate,{change(o.copy(rate=rate))},label={Text(rate.label)})}
+    // Only the main preview animates. Stop on static/paused/awaiting/complete
+    // and on leaving this screen. Boot is bounded and can be replayed.
+    LaunchedEffect(scene,o.rate,wide,replay,o.standbyTheme,o.chargeTheme){
+        phase=if(o.rate==SurfaceAnimationRate.STATIC)900L else 0L
+        if(o.rate!=SurfaceAnimationRate.STATIC&&scene in listOf(SurfaceAnimationScene.BOOT,SurfaceAnimationScene.STANDBY,SurfaceAnimationScene.CHARGING)){
+            while(scene!=SurfaceAnimationScene.BOOT||phase<1800L){
+                delay(o.rate.interval)
+                phase=if(scene==SurfaceAnimationScene.BOOT)(phase+o.rate.interval).coerceAtMost(1800L)else (phase+o.rate.interval)%4000L
+            }
+        }
     }
-    toggle("沿用车机壁纸",o.wallpaper){change(o.copy(wallpaper=it))}
-    toggle("每次车机启动随机主题",o.random){change(o.copy(random=it))}
-    OutlinedButton({preview=!preview},modifier=Modifier.fillMaxWidth().testTag("aa-animation-preview-toggle")){Text(if(preview)"收起预览"else "预览分屏 / 全屏动画")}
-    if(preview){
-        Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){
-            FilterChip(wide,{wide=true},label={Text("全屏")})
-            FilterChip(!wide,{wide=false},label={Text("分屏")})
-            FilterChip(!chargePreview,{chargePreview=false},label={Text("待骑行")})
-            FilterChip(chargePreview,{chargePreview=true},label={Text("充电")})
-        }
-        LaunchedEffect(o.rate,chargePreview,wide){
-            phase=0
-            if(o.rate!=SurfaceAnimationRate.STATIC)while(true){delay(o.rate.interval);phase+=o.rate.interval}
-        }
-        Canvas(Modifier.fillMaxWidth().aspectRatio(if(wide)2.61f else 1.09f).testTag("aa-animation-preview")){
-            val r=ProbeRect(0,0,size.width.toInt(),size.height.toInt())
-            val snapshot=WebDashboardSnapshot(0.0,3000,if(chargePreview)-1.02 else 0.0,3000,68,102.0,12,81.6,if(chargePreview)-12.5 else 0.0,91.8,135.0,25,29,0.0,null,emptyList(),"online",day)
-            val wall=1767168000000L
-            val scene=if(chargePreview)SurfaceAnimationScene.CHARGING else if(o.boot&&phase<1800)SurfaceAnimationScene.BOOT else SurfaceAnimationScene.STANDBY
-            val art=SurfaceAnimationFrame(scene,o,phase,wall-5160000,5160,208,wall+208*60000,"恒流参考",18.0,1450.0)
-            renderer.draw(drawContext.canvas.nativeCanvas,r,wide,SurfaceFrame(snapshot,snapshot.speed,snapshot.power),day,SurfaceOptions(),wallpaper,nativeTabs=true,animation=art)
-        }
-        Text("演示数据 · 不影响实时采集",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    BoxWithConstraints(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center){
+        val crop=checkNotNull(geometry.viewport()).crop
+        val ratio=crop.width.toFloat()/crop.height
+        val maxPreviewHeight=if(wide)245.dp else 290.dp
+        AnimationPreviewCanvas(geometry,scene,day,o,options,wallpaper,{phase},wall,
+            Modifier.width(minOf(maxWidth,maxPreviewHeight*ratio)).testTag("aa-animation-preview"))
     }
+    Text("预览与行驶数据隔离；配色和壁纸沿用仪表配置。随机主题开启时，车机启动随机选择，预览仍显示选定主题。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    Text("动画效果等级",fontSize=13.sp,fontWeight=FontWeight.SemiBold)
+    Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){
+        SurfaceAnimationRate.entries.forEach{rate->
+            FilterChip(o.rate==rate,{change{it.copy(rate=rate)}},label={Text(rate.label,fontSize=12.sp)},modifier=Modifier.weight(1f).testTag("aa-rate-"+rate.name))
+        }
+    }
+    toggle("沿用车机壁纸",o.wallpaper,"aa-animation-wallpaper"){p,v->p.copy(wallpaper=v)}
+    toggle("每次车机启动随机主题",o.random,"aa-animation-random"){p,v->p.copy(random=v)}
 }

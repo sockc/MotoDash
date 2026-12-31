@@ -7,8 +7,60 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import java.util.Locale
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlin.math.*
 
+/** Same-day times are concise; cross-day finish estimates remain unambiguous. */
+internal object SurfaceAnimationText {
+    fun time(at:Long?, referenceWall:Long, zone:ZoneId=ZoneId.systemDefault()):String {
+        if(at==null||at<=0||referenceWall<=0)return "—"
+        val date=Instant.ofEpochMilli(at).atZone(zone)
+        val today=Instant.ofEpochMilli(referenceWall).atZone(zone).toLocalDate()
+        val clock=date.format(DateTimeFormatter.ofPattern("HH:mm",Locale.ROOT))
+        return when(date.toLocalDate()){
+            today->clock
+            today.plusDays(1)->"明天 $clock"
+            else->date.format(DateTimeFormatter.ofPattern(if(date.year==today.year)"MM-dd HH:mm" else "yyyy-MM-dd HH:mm",Locale.ROOT))
+        }
+    }
+    fun elapsed(seconds:Long?):String=seconds?.takeIf{it>=0}?.let{
+        val minutes=it/60
+        if(minutes==0L)"${it}s" else if(minutes<60)"${minutes}m" else "${minutes/60}h ${minutes%60}m"
+    }?:"—"
+    data class ChargeFields(val status:String,val soc:Int?,val historical:Boolean,val metrics:List<Pair<String,String>>,val times:List<Pair<String,String>>)
+    fun chargeFields(v:WebDashboardSnapshot,a:SurfaceAnimationFrame,wall:Long,zone:ZoneId=ZoneId.systemDefault()):ChargeFields{
+        val live=a.liveData&&v.power?.isFinite()==true
+        val hasCapacity=live||v.capacitySnapshotAt?.let{it>0}==true
+        val flow=live&&a.scene==SurfaceAnimationScene.CHARGING&&v.power?.let{it<0}==true&&v.current?.let{it.isFinite()&&it<0}==true
+        val estimate=flow&&a.etaMinutes!=null&&a.etaMinutes>0&&a.finishWall!=null&&a.finishWall>=wall&&a.etaSource!=null
+        fun n(value:Double?,digits:Int,u:String)=value?.takeIf{it.isFinite()&&it>=0}?.let{String.format(Locale.ROOT,"%."+digits+"f",it)+u}?:"—"
+        val kw=v.power?.let{-it}.takeIf{flow}
+        val power=if(kw!=null&&kw.isFinite()&&kw>=0&&kw<1)n(kw*1000,0," W")else n(kw,2," kW")
+        val statusText=buildString{
+            append(status(if(a.scene==SurfaceAnimationScene.CHARGING&&!flow)SurfaceAnimationScene.AWAITING else a.scene,a.full))
+            if(!live)append(" · 数据过期")
+            else if(estimate)append(" · "+a.etaSource)
+            if(v.capacityEstimated&&hasCapacity)append(" · 容量估算")
+        }
+        return ChargeFields(statusText,v.soc?.takeIf{hasCapacity&&it in 0..100},!live,
+            listOf("充电功率" to power,"充电电流" to n(v.current?.let{-it}.takeIf{flow},1," A"),
+                "总电压" to n(v.voltage.takeIf{live},1," V"),"剩余容量" to n(v.remaining.takeIf{hasCapacity},1," Ah"),
+                "本次充入" to n(a.chargeAh,2," Ah"),"充入电量" to n(a.chargeWh?.div(1000),2," kWh")),
+            listOf("开始充电" to time(a.startWall,wall,zone),"有效充电" to elapsed(a.effectiveSeconds),
+                "总历时" to elapsed(a.elapsedSeconds),"预计剩余" to (if(estimate)SurfaceAnimationFrame.duration(a.etaMinutes)else "—"),
+                "预计充满" to (if(estimate)time(a.finishWall,wall,zone)else "—")))
+    }
+    fun status(scene:SurfaceAnimationScene,full:Boolean)=when(scene){
+        SurfaceAnimationScene.BOOT->"仪表启动"
+        SurfaceAnimationScene.STANDBY->"车辆已就绪"
+        SurfaceAnimationScene.CHARGING->"正在充电"
+        SurfaceAnimationScene.PAUSED->"充电暂停"
+        SurfaceAnimationScene.AWAITING->"充电状态待确认"
+        SurfaceAnimationScene.COMPLETE->if(full)"已充满"else "充电结束"
+    }
+}
 /** Actual host-safe view, shared by the AA renderer and settings preview. */
 class SurfaceAnimationRenderer {
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
@@ -18,13 +70,17 @@ class SurfaceAnimationRenderer {
         if(!r.usable)return
         val w=r.width.toFloat();val h=r.height.toFloat();val x=r.left.toFloat();val y=r.top.toFloat()
         val ink=if(day)Color.rgb(18,42,55)else Color.WHITE
-        val muted=if(day)Color.rgb(60,85,96)else Color.rgb(169,191,202)
-        val accent=if(a.isCharge){if(day)Color.rgb(0,119,78)else Color.rgb(64,225,158)}else{if(day)Color.rgb(11,91,164)else Color.rgb(62,205,244)}
+        val muted=if(day)Color.rgb(38,62,72)else Color.rgb(207,222,230)
+        val accent=when(a.scene){
+            SurfaceAnimationScene.PAUSED,SurfaceAnimationScene.AWAITING->if(day)Color.rgb(133,84,0)else Color.rgb(255,206,102)
+            SurfaceAnimationScene.CHARGING,SurfaceAnimationScene.COMPLETE->if(day)Color.rgb(0,112,70)else Color.rgb(64,235,158)
+            else->if(day)Color.rgb(11,91,164)else Color.rgb(62,205,244)
+        }
         val secondary=if(day)Color.rgb(94,67,173)else Color.rgb(158,115,255)
-        val panel=if(day)Color.argb(235,242,248,250)else Color.argb(220,17,30,39)
+        val panel=if(day)Color.argb(241,242,248,250)else Color.argb(238,12,24,33)
         val track=if(day)Color.rgb(202,220,228)else Color.rgb(48,69,81)
-        val phase=if(a.movingArt)(a.phaseMs%4000L)/4000f else 0f
-        val wave=sin(phase*2*PI).toFloat()
+        val animate=a.movingArt&&(!a.isCharge||a.liveData&&v.power?.let{it.isFinite()&&it<0}==true&&v.current?.let{it.isFinite()&&it<0}==true&&a.scene==SurfaceAnimationScene.CHARGING)
+        val phase=if(animate)(a.phaseMs%4000L)/4000f else 0f
         fun fill(color:Int){paint.style=Paint.Style.FILL;paint.color=color;paint.shader=null}
         fun stroke(color:Int,size:Float){fill(color);paint.style=Paint.Style.STROKE;paint.strokeWidth=size.coerceAtLeast(.6f);paint.strokeCap=Paint.Cap.ROUND}
         fun txt(s:String,cx:Float,baseline:Float,size:Float,width:Float,color:Int=ink,strong:Boolean=false){
@@ -38,29 +94,29 @@ class SurfaceAnimationRenderer {
         }
         fun line(l:Float,t:Float,rr:Float,b:Float,col:Int,size:Float){stroke(col,size);c.drawLine(l,t,rr,b,paint)}
         fun fmt(n:Double?,digits:Int,u:String)=n?.takeIf{it.isFinite()}?.let{String.format(Locale.ROOT,"%."+digits+"f",it)+u}?:"—"
-        val soc=v.soc?.takeIf{it in 0..100&&(!a.isCharge||v.power!=null)}
+        val charge=if(a.isCharge)SurfaceAnimationText.chargeFields(v,a,a.observedWall?:System.currentTimeMillis())else null
+        val soc=if(a.isCharge)charge?.soc else v.soc?.takeIf{it in 0..100}
         val ratio=(soc?:0)/100f
-        val status=when(a.scene){
-            SurfaceAnimationScene.BOOT->"仪表启动"
-            SurfaceAnimationScene.STANDBY->"车辆已就绪"
-            SurfaceAnimationScene.CHARGING->"正在充电"
-            SurfaceAnimationScene.PAUSED->"充电暂停 / 待确认"
-            SurfaceAnimationScene.COMPLETE->if(a.full)"已充满"else "充电结束"
-        }
-        val compact=!wide||w/h<1.55f
+        val status=charge?.status?:SurfaceAnimationText.status(a.scene,a.full)
+        // Host split is independently laid out. Side-by-side puts high-priority SOC and
+        // power on the same eye line even in the calibrated Elook split viewport.
+        val compact=!wide||w/h<1.45f
+        val stacked=w/h<.82f
         c.save()
         try{
             c.clipRect(r.left,r.top,r.right,r.bottom)
-            val gap=min(w,h)*.014f
+            val gap=min(w,h)*.012f
             rounded(x+gap,y+gap,x+w-gap,y+h-gap,panel,gap*3)
-            val headerH=h*.12f
-            txt(if(a.etaSource!=null)status+" · "+a.etaSource else status,x+w*.5f,y+h*.087f,min(h*.071f,w*.055f),w*.9f,accent,true)
-            val timesH=if(a.isCharge){if(compact)h*.30f else h*.26f}else 0f
+            val headerH=h*.105f
+            txt(status,x+w*.5f,y+h*.074f,min(h*.069f,w*.054f),w*.94f,accent,true)
+            val timesH=if(a.isCharge){if(compact)h*.28f else h*.22f}else 0f
             val bottom=y+h-timesH-gap
-            val visual=if(compact)RectF(x+w*.12f,y+headerH,x+w*.88f,y+headerH+(bottom-y-headerH)*.62f)
-                else RectF(x+gap,y+headerH,x+w*.41f,bottom-gap)
+            val bodyTop=y+headerH+gap
+            val bodyH=(bottom-bodyTop-gap).coerceAtLeast(1f)
+            val visual=if(stacked)RectF(x+gap,bodyTop,x+w-gap,bodyTop+bodyH*(if(a.isCharge).45f else .60f))
+                else RectF(x+gap,bodyTop,x+w*(if(compact).40f else .41f),bottom-gap)
             val cx=visual.centerX();val cy=visual.centerY()
-            val rad=min(visual.width(),visual.height())*.40f
+            val rad=min(visual.width(),visual.height())*(if(a.isCharge).46f else .43f)
             fun circle(radius:Float,color:Int,width:Float){stroke(color,width);c.drawCircle(cx,cy,radius,paint)}
             fun arc(radius:Float,start:Float,sweep:Float,color:Int,width:Float){
                 stroke(color,width);c.drawArc(RectF(cx-radius,cy-radius,cx+radius,cy+radius),start,sweep,false,paint)
@@ -72,20 +128,20 @@ class SurfaceAnimationRenderer {
                 when(a.options.standbyTheme){
                     StandbyAnimationTheme.HALO->{
                         circle(rad,track,rad*.12f)
-                        val sweep=if(a.scene==SurfaceAnimationScene.BOOT&&a.movingArt)(a.phaseMs/1800f).coerceIn(.08f,1f)*360f else 235f
+                        val sweep=if(a.scene==SurfaceAnimationScene.BOOT&&animate)(a.phaseMs/1800f).coerceIn(.08f,1f)*360f else 235f
                         arc(rad,-90f+phase*360f,sweep,accent,rad*.12f)
                         arc(rad,-90f+phase*360f+242f,100f,secondary,rad*.08f)
                         circle(rad*.83f,track,rad*.025f)
                     }
                     StandbyAnimationTheme.MECHANICAL->{
                         arc(rad,-220f,260f,track,rad*.045f)
-                        if(a.movingArt)arc(rad*.96f,-220f+phase*230f,25f,accent,rad*.025f)
+                        if(animate)arc(rad*.96f,-220f+phase*230f,25f,accent,rad*.025f)
                         for(i in 0..20){
                             val angle=(-220+i*13)*PI/180
                             val inner=rad*(if(i%5==0).81f else .91f)
                             line(cx+(cos(angle)*inner).toFloat(),cy+(sin(angle)*inner).toFloat(),cx+(cos(angle)*rad).toFloat(),cy+(sin(angle)*rad).toFloat(),if(i<=2)accent else muted,rad*.025f)
                         }
-                        val angle=(-220+if(a.scene==SurfaceAnimationScene.BOOT&&a.movingArt)sin((a.phaseMs/1800.0).coerceIn(0.0,1.0)*PI)*260 else 0.0)*PI/180
+                        val angle=(-220+if(a.scene==SurfaceAnimationScene.BOOT&&animate)sin((a.phaseMs/1800.0).coerceIn(0.0,1.0)*PI)*260 else 0.0)*PI/180
                         line(cx,cy,cx+(cos(angle)*rad*.72).toFloat(),cy+(sin(angle)*rad*.72).toFloat(),accent,rad*.045f)
                     }
                     StandbyAnimationTheme.PULSE->{
@@ -98,7 +154,7 @@ class SurfaceAnimationRenderer {
                     StandbyAnimationTheme.DIGITAL->{
                         rounded(cx-rad,cy+rad*.48f,cx+rad,cy+rad*.6f,track,rad*.05f)
                         if(soc!=null)rounded(cx-rad,cy+rad*.48f,cx-rad+2*rad*ratio,cy+rad*.6f,accent,rad*.05f)
-                        if(a.movingArt&&soc!=null&&ratio>0.05f){val pos=cx-rad+2*rad*ratio*phase;line(pos,cy+rad*.49f,pos,cy+rad*.59f,ink,rad*.018f)}
+                        if(animate&&soc!=null&&ratio>0.05f){val pos=cx-rad+2*rad*ratio*phase;line(pos,cy+rad*.49f,pos,cy+rad*.59f,ink,rad*.018f)}
                     }
                 }
                 // Numbers are actual data; the moving pointer is decorative only during the visible boot intro.
@@ -114,69 +170,63 @@ class SurfaceAnimationRenderer {
                         rounded(box.left,box.top,box.right,box.bottom,track,rad*.10f)
                         if(soc!=null&&ratio>0){
                             val inner=RectF(box.left+rad*.045f,box.top+rad*.045f,box.right-rad*.045f,box.bottom-rad*.045f)
-                            c.save();val clip=Path();clip.addRoundRect(inner,rad*.07f,rad*.07f,Path.Direction.CW);c.clipPath(clip)
+                            val save=c.save();try{
+                            val clip=Path();clip.addRoundRect(inner,rad*.07f,rad*.07f,Path.Direction.CW);c.clipPath(clip)
                             val top=inner.bottom-inner.height()*ratio
                             val liquid=Path();liquid.moveTo(inner.left,top)
                             for(i in 0..24){val xx=inner.left+inner.width()*i/24f
-                                val amp=if(a.movingArt)rad*.055f*min(ratio,1-ratio)*2 else 0f
+                                val amp=if(animate)rad*.055f*min(ratio,1-ratio)*2 else 0f
                                 liquid.lineTo(xx,top+sin(i*.40+phase*2*PI).toFloat()*amp)}
                             liquid.lineTo(inner.right,inner.bottom);liquid.lineTo(inner.left,inner.bottom);liquid.close()
-                            fill(accent);c.drawPath(liquid,paint);c.restore()
+                            fill(accent);c.drawPath(liquid,paint)
+                            }finally{c.restoreToCount(save)}
                         }
                     }
                     ChargeAnimationTheme.RING->{
-                        circle(rad,track,rad*.15f);if(soc!=null)arc(rad,-90f,ratio*360f,accent,rad*.15f)
-                        if(a.movingArt&&soc!=null)arc(rad*.77f,-90f+phase*360f,45f,secondary,rad*.045f)
+                        circle(rad*.98f,track,rad*.12f);if(soc!=null&&ratio>0)arc(rad*.98f,-90f,ratio*360f,accent,rad*.12f)
+                        if(animate&&soc!=null)arc(rad*.77f,-90f+phase*360f,45f,secondary,rad*.045f)
                     }
                     ChargeAnimationTheme.MATRIX->{
                         val cell=rad*.34f;val left=cx-2.5f*cell;val start=cy-rad*.65f
                         for(i in 0..9){val l=left+(i%5)*cell;val t=start+(i/5)*cell
-                            rounded(l,t,l+cell*.82f,t+cell*.78f,if(soc!=null&&i<floor(ratio*10).toInt()){if(a.movingArt&&i==(phase*floor(ratio*10)).toInt())secondary else accent}else track,cell*.13f)}
+                            rounded(l,t,l+cell*.82f,t+cell*.78f,if(soc!=null&&i<floor(ratio*10).toInt()){if(animate&&i==(phase*floor(ratio*10)).toInt())secondary else accent}else track,cell*.13f)}
                     }
                     ChargeAnimationTheme.BAR->{
                         rounded(cx-rad,cy+rad*.34f,cx+rad,cy+rad*.56f,track,rad*.09f)
                         if(soc!=null)rounded(cx-rad,cy+rad*.34f,cx-rad+rad*2*ratio,cy+rad*.56f,accent,rad*.09f)
-                        if(a.movingArt&&ratio>.08f)line(cx-rad+rad*2*ratio*(.15f+.8f*phase),cy+rad*.38f,cx-rad+rad*2*ratio*(.15f+.8f*phase),cy+rad*.52f,ink,rad*.022f)
+                        if(animate&&ratio>.08f)line(cx-rad+rad*2*ratio*(.15f+.8f*phase),cy+rad*.38f,cx-rad+rad*2*ratio*(.15f+.8f*phase),cy+rad*.52f,ink,rad*.022f)
                     }
                 }
                 val numberY=when(a.options.chargeTheme){ChargeAnimationTheme.MATRIX->cy+rad*.66f;ChargeAnimationTheme.BAR->cy+rad*.06f;else->cy+rad*.16f}
-                val primary=if(a.options.chargeTheme==ChargeAnimationTheme.LIQUID&&soc!=null&&ratio>.54f)Color.rgb(10,43,31)else ink
-                txt(soc?.let{"$it%"}?:"—",cx,numberY,rad*.62f,visual.width()*.82f,primary,true)
+                val liquid=a.options.chargeTheme==ChargeAnimationTheme.LIQUID
+                // A contrasting plate keeps SOC legible at the moving liquid boundary.
+                if(liquid)rounded(cx-rad*.57f,numberY-rad*.58f,cx+rad*.57f,numberY+rad*.16f,
+                    if(day)Color.argb(242,242,248,250)else Color.argb(242,12,24,33),rad*.08f)
+                txt(soc?.let{"$it%"}?:"—",cx,numberY,rad*.67f,if(liquid)rad*1.04f else visual.width()*.88f,ink,true)
             }
-            val fields=if(a.isCharge)listOf("充电功率" to fmt(v.power?.let{-it}?.takeIf{it>=0},2," kW"),
-                "充电电流" to fmt(v.current?.let{-it}?.takeIf{it>=0},1," A"),"总电压" to fmt(v.voltage,1," V"),
-                "本次充入" to fmt(a.chargeAh,2," Ah"),"充入电量" to fmt(a.chargeWh?.div(1000),2," kWh"),
-                "总历时" to SurfaceAnimationFrame.duration(a.elapsedSeconds?.div(60)?.toInt()))
-            else listOf("电量" to (v.soc?.let{"$it%"}?:"—"),"预计续航" to fmt(v.range,0," km"),"总电压" to fmt(v.voltage,1," V"),"电芯压差" to (v.delta?.let{"$it mV"}?:"—"))
-            val grid=if(compact)RectF(x+gap,visual.bottom,x+w-gap,bottom)else RectF(x+w*.42f,y+headerH,x+w-gap,bottom)
-            val cols=if(a.isCharge&&compact)3 else 2
-            val rows=(fields.size+cols-1)/cols
-            val cw=grid.width()/cols;val rh=grid.height()/rows
-            fields.forEachIndexed{i,field->
-                val mid=grid.left+(i%cols+.5f)*cw;val top=grid.top+i/cols*rh
-                txt(field.first,mid,top+rh*.31f,min(rh*.25f,cw*.14f),cw*.92f,muted)
-                txt(field.second,mid,top+rh*.76f,min(rh*.38f,cw*.22f),cw*.94f,ink,true)
-            }
-            if(a.isCharge){
-                line(x+2*gap,bottom,x+w-2*gap,bottom,track,1f)
-                val timeFields=listOf("开始充电" to SurfaceAnimationFrame.timestamp(a.startWall),
-                    "预计剩余时间" to SurfaceAnimationFrame.duration(a.etaMinutes),
-                    "预计充满时刻" to SurfaceAnimationFrame.timestamp(a.finishWall))
-                if(compact){
-                    val rh=(y+h-gap-bottom)/3
-                    timeFields.forEachIndexed{i,t->
-                        val by=bottom+(i+.63f)*rh
-                        txt(t.first,x+w*.25f,by,min(rh*.46f,w*.045f),w*.42f,muted)
-                        txt(t.second,x+w*.72f,by,min(rh*.58f,w*.054f),w*.50f,if(i==0)ink else accent,true)
-                    }
-                }else{
-                    val th=y+h-gap-bottom;val cw=w/3
-                    timeFields.forEachIndexed{i,t->
-                        val mid=x+(i+.5f)*cw
-                        txt(t.first,mid,bottom+th*.32f,min(th*.24f,cw*.11f),cw*.94f,muted)
-                        txt(t.second,mid,bottom+th*.70f,min(th*.32f,cw*.15f),cw*.95f,if(i==0)ink else accent,true)
-                    }
+            val fields=charge?.metrics?:listOf("电量" to (v.soc?.let{"$it%"}?:"—"),"预计续航" to fmt(v.range,0," km"),"总电压" to fmt(v.voltage,1," V"),"电芯压差" to (v.delta?.let{"$it mV"}?:"—"))
+            val grid=if(stacked)RectF(x+gap,visual.bottom+gap,x+w-gap,bottom-gap)
+                else RectF(visual.right+gap,bodyTop,x+w-gap,bottom-gap)
+            val cols=if(stacked&&w>=220f&&a.isCharge)3 else 2
+            fun drawFields(items:List<Pair<String,String>>,box:RectF,nCols:Int,time:Boolean=false){
+                val rows=(items.size+nCols-1)/nCols
+                val cw=box.width()/nCols;val rh=box.height()/rows
+                items.forEachIndexed{i,field->
+                    val mid=box.left+(i%nCols+.5f)*cw;val top=box.top+i/nCols*rh
+                    // Larger, bold values and a high-contrast muted label; all widths fit
+                    // the actual safe viewport and remain bounded for small split hosts.
+                    txt(field.first,mid,top+rh*.31f,min(rh*.28f,cw*.145f),cw*.93f,muted)
+                    val color=if(time&&i>=3&&field.second!="—")accent else ink
+                    txt(field.second,mid,top+rh*.79f,min(rh*.44f,cw*.25f),cw*.96f,color,true)
                 }
+            }
+            drawFields(fields,grid,cols)
+            if(charge!=null){
+                line(x+2*gap,bottom,x+w-2*gap,bottom,track,max(1f,h*.003f))
+                val timeGrid=RectF(x+gap,bottom+gap,x+w-gap,y+h-gap)
+                // All five time values are visible without opening detail or
+                // inventing a charging deadline from a paused/expired sample.
+                drawFields(charge.times,timeGrid,if(!compact)5 else if(w>=220f)3 else 2,true)
             }
         }finally{c.restore()}
     }

@@ -220,6 +220,8 @@ internal object AssetPreflightRunner{
                 appendLine("双车辆 / 双电池 / 双 BMS / 双原车 BLE：隔离副本通过")
                 appendLine("查看与监控分离、切换日志核验、旧回调拒绝：通过")
                 appendLine("合成骑行与充电归属、模型键、原始归属与来源指纹：通过")
+                appendLine("两车辆仪表 / 动画设置及昼夜壁纸载荷 A→B→A：隔离副本通过")
+                appendLine("双车辆自动连接与靠近参数载荷（不含布防授权）：隔离副本通过")
                 appendLine("连接缓存实际回写与真机运行：未测试")
                 appendLine("实际车辆 BLE、BMS、充电与 Android Auto：未测试")
                 appendLine("真实迁移与采集开关：关闭")

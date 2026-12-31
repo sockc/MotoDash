@@ -82,7 +82,7 @@ import java.util.Locale
     if(mode==RecordMode.MANUAL)OutlinedButton(enabled=d.active,onClick={MonitorService.manualRide.value=!manual}){Text(if(manual)"结束手动记录" else "开始手动记录")}
     UiHelp("最近结束原因："+(d.rideEndReason?:"—")+"。有效 BMS 和速度连续约3秒有负载的移动才开始记录；5分钟无有效骑行速度或 BMS 断流超过90秒结束。断流不补算里程/电量。充电和电池健康独立。","行程记录说明")
 }
-@Composable private fun <T> SurfaceChoice(label:String,value:T,choices:List<T>,name:(T)->String,modifier:Modifier=Modifier,onChange:(T)->Unit){
+@Composable internal fun <T> SurfaceChoice(label:String,value:T,choices:List<T>,name:(T)->String,modifier:Modifier=Modifier,onChange:(T)->Unit){
     var open by remember{mutableStateOf(false)}
     Box(modifier){
         Surface(Modifier.fillMaxWidth().clickable{open=true},shape=MaterialTheme.shapes.small,color=MaterialTheme.colorScheme.surfaceVariant){
@@ -119,19 +119,10 @@ import java.util.Locale
     val reports by SurfaceProbeDiagnostics.saved.collectAsState()
     LaunchedEffect(Unit){SurfaceProbeDiagnostics.load(c)}
     val calibrated=prefs.getBoolean("aa_expand_top_calibrated",true)
+    val preferNativeTabs=prefs.getBoolean("aa_native_tabs",true)
     fun recordedGeometry(full:Boolean)=SurfaceGeometry.recorded(if(full)reports.wide else reports.compact,full,calibrated)
-    fun previewGeometry(full:Boolean):SurfaceGeometry{
-        val recorded=recordedGeometry(full)
-        return when(previewSize){
-            0->recorded?:SurfaceGeometry.sample(full).copy(calibrated=calibrated)
-            1->SurfaceGeometry.sample(full).copy(calibrated=calibrated)
-            2->SurfaceGeometry.sample(full,800,480,160)
-            3->SurfaceGeometry.sample(full,1024,600,160)
-            else->SurfaceGeometry.sample(full,1280,720,160)
-        }
-    }
-    val geometry=previewGeometry(wide)
-    val fullGeometry=previewGeometry(true)
+    val geometry=SurfaceSettingsGeometry.resolve(wide,previewSize,recordedGeometry(wide),calibrated,preferNativeTabs)
+    val fullGeometry=SurfaceSettingsGeometry.resolve(true,previewSize,recordedGeometry(true),calibrated,preferNativeTabs)
     val curve=options.isCurve(wide)
     val styled=options.theme!=SurfaceView.POINTER&&!curve
     var day by remember{mutableStateOf(false)}
@@ -178,15 +169,12 @@ import java.util.Locale
     val groups=if(curve){if(wide)listOf(SurfaceFieldGroup.CURVE_WIDE)else listOf(SurfaceFieldGroup.CURVE_TOP,SurfaceFieldGroup.CURVE_COMPACT)}
         else if(styled){if(wide)listOf(SurfaceFieldGroup.STYLED_WIDE)else listOf(SurfaceFieldGroup.TOP,SurfaceFieldGroup.STYLED_COMPACT)}
         else if(wide)listOf(SurfaceFieldGroup.PRIMARY,SurfaceFieldGroup.SIDE)else listOf(SurfaceFieldGroup.TOP,SurfaceFieldGroup.PRIMARY,SurfaceFieldGroup.BOTTOM)
-    Text("车机仪表设置",fontWeight=FontWeight.Bold)
+    Text("仪表主题与实时预览",fontWeight=FontWeight.Bold)
     Column(verticalArrangement=Arrangement.spacedBy(3.dp)){
         Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){
             listOf(true,false).forEach{v->FilterChip(selected=wide==v,onClick={wide=v},label={Text(if(v)"全屏" else "分屏")},modifier=Modifier.weight(1f))}
         }
-        SurfaceChoice("预览尺寸",previewSize,listOf(0,1,2,3,4),{n->when(n){
-            0->recordedGeometry(wide)?.let{"最近实车 · ${it.width}×${it.height}"}?:"最近实车（未记录，使用640×410）"
-            1->"640×410";2->"800×480";3->"1024×600";else->"1280×720"
-        }},Modifier.fillMaxWidth()){previewSize=it}
+        SurfacePreviewSize(previewSize,recordedGeometry(wide)){previewSize=it}
         SurfaceView.choices(SurfacePage.DASH).chunked(3).forEach{themes->
             Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
                 themes.forEach{target->

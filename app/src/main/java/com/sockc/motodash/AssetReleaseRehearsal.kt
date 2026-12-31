@@ -1,6 +1,10 @@
 package com.sockc.motodash
 
 import android.database.sqlite.SQLiteDatabase
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.util.Base64
+import java.io.ByteArrayOutputStream
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
@@ -26,6 +30,42 @@ internal object AssetReleaseRehearsal {
             }
         }
         return digest.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
+    }
+
+    /** Synthetic display-only fixture. This is serialized into the restored scratch
+     * catalog, never written into the owner's wallpaper or preference files. */
+    internal fun profileFixture(a:Boolean):String {
+        fun jpeg(color:Int):String {
+            val image=Bitmap.createBitmap(8,8,Bitmap.Config.ARGB_8888)
+            return try {
+                image.eraseColor(color)
+                ByteArrayOutputStream().use{out->
+                    check(image.compress(Bitmap.CompressFormat.JPEG,90,out))
+                    Base64.encodeToString(out.toByteArray(),Base64.NO_WRAP)
+                }
+            }finally{image.recycle()}
+        }
+        val settings=JSONObject()
+            .put("aa_anim_boot",a).put("aa_anim_standby",!a).put("aa_anim_charge",a)
+            .put("aa_anim_standby_theme",if(a)"HALO" else "DIGITAL")
+            .put("aa_anim_charge_theme",if(a)"RING" else "BAR")
+            .put("aa_anim_rate",if(a)"LOW" else "STATIC")
+            .put("aa_anim_wallpaper",a).put("aa_anim_random",!a)
+            .put("aa_surface_theme",if(a)"day" else "night")
+            .put("aa_dashboard_theme",if(a)"GT" else "CYBER")
+            .put("aa_native_tabs",a)
+            .put("aa_wall_brightness",if(a)10 else 35)
+            .put("aa_wall_opacity",if(a)95 else 80)
+             .put("aa_theme_GT_styled_wide",if(a)"CURRENT,AVERAGE,TRIP_DISTANCE,VOLTAGE,DELTA,TEMP" else "VOLTAGE,CURRENT,DELTA,TEMP,TRIP_AH,TRIP_EFF")
+            .put("aa_theme_GT_styled_compact",if(a)"TRIP_DISTANCE,AVERAGE,CURRENT,TRIP_EFF" else "VOLTAGE,DELTA,REMAIN,TEMP")
+            .put("aa_theme_CYBER_styled_wide",if(a)"VOLTAGE,CURRENT,DELTA,TEMP" else "REMAIN,TRIP_AH,TRIP_EFF,DELTA")
+            .put("aa_theme_CYBER_styled_compact",if(a)"TRIP_DISTANCE,AVERAGE,CURRENT,TRIP_EFF" else "CURRENT,VOLTAGE,DELTA,TEMP")
+        val images=JSONObject()
+            .put("aa_wall_day.jpg",jpeg(if(a)Color.RED else Color.BLUE))
+            .put("aa_wall_night.jpg",jpeg(if(a)Color.GREEN else Color.YELLOW))
+        val automation=if(a)AssetAutomationSettings(phoneAuto=true,carAuto=false,phoneMode=BmsPhoneMode.SIGNAL,presenceThreshold=-68,presenceConfirm=4,presenceReboot=false,presenceAa=true)
+            else AssetAutomationSettings(phoneAuto=false,carAuto=true,phoneMode=BmsPhoneMode.DIRECT,presenceThreshold=-82,presenceConfirm=8,presenceReboot=true,presenceAa=false)
+        return JSONObject().put("settings",settings).put("images",images).put("automation",automation.encode()).toString()
     }
 
     fun verify(db:SQLiteDatabase,now:Long) {
@@ -82,13 +122,21 @@ internal object AssetReleaseRehearsal {
             check(AssetSwitchJournal.read(db)==intent.copy(pending=false))
         }
         val originalProfiles=initial.vehicles.associate{it.id to AssetVehicleProfiles.read(db,it.id)}
-        val pa=JSONObject().put("settings",JSONObject().put("aa_anim_standby_theme","HALO").put("aa_anim_charge_theme","RING")).put("images",JSONObject()).toString()
-        val pb=JSONObject().put("settings",JSONObject().put("aa_anim_standby_theme","DIGITAL").put("aa_anim_charge_theme","BAR")).put("images",JSONObject()).toString()
+        val pa=profileFixture(true);val pb=profileFixture(false)
+        val aDisplay=AssetVehicleProfiles.decode(pa);val bDisplay=AssetVehicleProfiles.decode(pb)
+        check(aDisplay.settings.keys==bDisplay.settings.keys&&aDisplay.settings!=bDisplay.settings)
+        check(aDisplay.automation!=null&&bDisplay.automation!=null&&aDisplay.automation!=bDisplay.automation)
+        check(aDisplay.images.keys==bDisplay.images.keys&&aDisplay.images.all{(k,v)->!v.contentEquals(bDisplay.images.getValue(k))})
+        fun verifySelectedDisplay(k:Kit,expected:String){
+            check(topology().selection.vehicle==k.vehicle.id)
+            check(AssetVehicleProfiles.read(db,k.vehicle.id)==expected)
+        }
         AssetVehicleProfiles.save(db,a.vehicle.id,pa,at++)
         // Leave B initially unconfigured: never copy A's or the migrated profile.
         check(AssetVehicleProfiles.read(db,b.vehicle.id)==null)
         AssetVehicleProfiles.save(db,b.vehicle.id,pb,at++)
         select(a)
+        verifySelectedDisplay(a,pa)
         val ta=topology()
         val router=AssetCaptureRouter(ta)
         val tokenA=checkNotNull(router.connect(CaptureSource.BMS,a.bms.id,a.bms.normalizedAddress,at++))
@@ -110,6 +158,7 @@ internal object AssetReleaseRehearsal {
         rejected(AssetCommand.SelectVehicle(b.vehicle.id),false)
         check(router.finish(pinA.id)==pinA)
         select(b)
+        verifySelectedDisplay(b,pb)
         check(router.transition(topology()))
         check(router.stamp(tokenA,at)==null&&router.stamp(speedA,at)==null)
         check(router.connect(CaptureSource.BMS,a.bms.id,a.bms.normalizedAddress,at)==null)
@@ -120,6 +169,7 @@ internal object AssetReleaseRehearsal {
         check(!router.transition(ta))
         check(router.finish(pinB.id)==pinB)
         select(a)
+        verifySelectedDisplay(a,pa)
         check(router.transition(topology())&&router.stamp(tokenB,at)==null)
         val reconnected=checkNotNull(router.connect(CaptureSource.BMS,a.bms.id,a.bms.normalizedAddress,at++))
         check(reconnected.scope==tokenA.scope&&reconnected!=tokenA)

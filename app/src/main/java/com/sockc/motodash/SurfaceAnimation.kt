@@ -27,12 +27,12 @@ data class SurfaceAnimationOptions(val boot:Boolean=true,val standby:Boolean=tru
         .putString("aa_anim_standby_theme",standbyTheme.name).putString("aa_anim_charge_theme",chargeTheme.name)
         .putString("aa_anim_rate",rate.name).putBoolean("aa_anim_wallpaper",wallpaper).putBoolean("aa_anim_random",random).apply()}
 }
-enum class SurfaceAnimationScene { BOOT, STANDBY, CHARGING, PAUSED, COMPLETE }
+enum class SurfaceAnimationScene { BOOT, STANDBY, CHARGING, PAUSED, AWAITING, COMPLETE }
 data class SurfaceAnimationFrame(val scene:SurfaceAnimationScene,val options:SurfaceAnimationOptions,
     val phaseMs:Long=0,val startWall:Long?=null,val elapsedSeconds:Long?=null,val etaMinutes:Int?=null,
     val finishWall:Long?=null,val etaSource:String?=null,val chargeAh:Double?=null,val chargeWh:Double?=null,
-    val full:Boolean=false){
-    val isCharge get()=scene in setOf(SurfaceAnimationScene.CHARGING,SurfaceAnimationScene.PAUSED,SurfaceAnimationScene.COMPLETE)
+    val full:Boolean=false,val liveData:Boolean=true,val effectiveSeconds:Long?=null,val observedWall:Long?=null){
+    val isCharge get()=scene in setOf(SurfaceAnimationScene.CHARGING,SurfaceAnimationScene.PAUSED,SurfaceAnimationScene.AWAITING,SurfaceAnimationScene.COMPLETE)
     val movingArt get()=options.rate!=SurfaceAnimationRate.STATIC&&scene in setOf(SurfaceAnimationScene.BOOT,SurfaceAnimationScene.STANDBY,SurfaceAnimationScene.CHARGING)
     companion object{
         fun timestamp(at:Long?):String=at?.takeIf{it>0}?.let{DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(it))}?:"—"
@@ -43,9 +43,9 @@ internal object SurfaceAnimationPolicy{
     fun chargeScene(phase:ChargePhase?,live:Boolean,flow:Boolean,motion:SmartHomeMotion,ride:Boolean,enabled:Boolean):SurfaceAnimationScene?{
         if(!enabled||ride||motion==SmartHomeMotion.MOVING||motion==SmartHomeMotion.POSSIBLE_MOVING)return null
         return when(phase){
-            ChargePhase.CHARGING->if(live&&flow)SurfaceAnimationScene.CHARGING else SurfaceAnimationScene.PAUSED
-            ChargePhase.PAUSED->SurfaceAnimationScene.PAUSED
-            ChargePhase.COMPLETE->if(live)SurfaceAnimationScene.COMPLETE else null
+            ChargePhase.CHARGING->if(live&&flow)SurfaceAnimationScene.CHARGING else SurfaceAnimationScene.AWAITING
+            ChargePhase.PAUSED->if(live&&!flow)SurfaceAnimationScene.PAUSED else SurfaceAnimationScene.AWAITING
+            ChargePhase.COMPLETE->if(live&&!flow)SurfaceAnimationScene.COMPLETE else null
             else->null
         }
     }
@@ -54,17 +54,23 @@ internal object SurfaceAnimationPolicy{
 /** Presentation only. Never starts a monitor, changes the session or infers a charge from current. */
 internal class SurfaceAnimationController {
     private var scope:String?=null
+    private var scopeSeen=false
     private var bootAt:Long?=null
     private var consumed=false
     private var rideSeen=false
     private val random=Random.Default
     private val randomStandby=StandbyAnimationTheme.entries.random(random)
     private val randomCharge=ChargeAnimationTheme.entries.random(random)
-    fun resetScope(key:String?){if(scope!=key){scope=key;bootAt=null;consumed=false;rideSeen=false}}
-    fun project(d:Dashboard,pack:String?,raw:Battery?,selected:BatteryDisplay?,latest:SessionRecord?,
-        historyLoaded:Boolean,billed:Set<String>,motion:SmartHomeMotion,now:Long,wall:Long,options:SurfaceAnimationOptions):SurfaceAnimationFrame?{
+    fun resetScope(key:String?){
+        if(key==null)return
+        if(!scopeSeen){scope=key;scopeSeen=true;return}
+        if(scope!=key){scope=key;bootAt=null;consumed=true;rideSeen=false}
+    }
+    @Synchronized fun project(d:Dashboard,pack:String?,raw:Battery?,selected:BatteryDisplay?,latest:SessionRecord?,
+        historyLoaded:Boolean,billed:Set<String>,motion:SmartHomeMotion,now:Long,wall:Long,options:SurfaceAnimationOptions,allowBoot:Boolean=true):SurfaceAnimationFrame?{
         resetScope(pack)
         val o=if(options.random)options.copy(standbyTheme=randomStandby,chargeTheme=randomCharge)else options
+        if(!options.boot||!allowBoot){consumed=true;bootAt=null}
         if(pack==null||!d.active){return null}
         val ride=(d.recording&&d.pack==pack)||d.tripLive?.let{it.kind==SessionKind.RIDE&&it.pack==pack}==true||
             d.session?.let{it.kind==SessionKind.RIDE&&it.pack==pack}==true
@@ -75,7 +81,7 @@ internal class SurfaceAnimationController {
         val awaiting=last?.takeIf{!live&&it.kind==SessionKind.CHARGE&&it.id !in billed&&it.evidence?.chargeProof?.open==true}
         val completed=last?.takeIf{live&&it.kind==SessionKind.CHARGE&&it.evidence?.chargeProof?.phase==ChargePhase.COMPLETE&&wall-it.end in 0..60_000L}
         val r=active?:awaiting?:completed
-        val phase=if(awaiting!=null)ChargePhase.PAUSED else r?.evidence?.chargeProof?.phase
+        val phase=r?.evidence?.chargeProof?.phase
         val flow=live&&raw!=null&&raw.current< -.1&&raw.power< -10
         val charge=SurfaceAnimationPolicy.chargeScene(phase,live,flow,motion,ride,o.charge)
         if(r!=null){
@@ -85,12 +91,14 @@ internal class SurfaceAnimationController {
             val bms=est?.bmsMinutes
             val eta=(bms?:est?.constantCurrentMinutes)?.takeIf{it in 1..1440}
             val source=if(eta==null)null else if(bms!=null)"BMS 估算" else "恒流参考"
-            return SurfaceAnimationFrame(charge,o,now,r.start,((wall-r.start)/1000).takeIf{wall>=r.start},
+            val totalEnd=if(charge==SurfaceAnimationScene.COMPLETE)r.end else wall
+            return SurfaceAnimationFrame(charge,o,now,r.start,((totalEnd-r.start)/1000).takeIf{totalEnd>=r.start},
                 eta,SurfaceAnimationPolicy.estimateFinish(wall,eta),source,r.chargeAh,r.chargeWh,
-                charge==SurfaceAnimationScene.COMPLETE&&r.endSoc>=100&&raw?.soc==100)
+                charge==SurfaceAnimationScene.COMPLETE&&r.endSoc>=100&&raw?.soc==100,
+                liveData=live,effectiveSeconds=r.seconds.takeIf{it.isFinite()&&it>=0}?.toLong(),observedWall=wall)
         }
         // Never use an absent/estimated speed as stationary, and never re-play at a traffic light.
-        if(rideSeen||motion!=SmartHomeMotion.STATIONARY||!live)return null
+        if(rideSeen||motion!=SmartHomeMotion.STATIONARY||!live){bootAt=null;return null}
         if(!consumed){
             consumed=true
             if(o.boot)bootAt=now
@@ -100,4 +108,31 @@ internal class SurfaceAnimationController {
         bootAt=null
         return if(o.standby)SurfaceAnimationFrame(SurfaceAnimationScene.STANDBY,o,now)else null
     }
+}
+
+// Per physical Surface: successful posting of a plain dashboard grants optional
+// animation. A failed enhancement is quarantined until a new Surface generation.
+internal class SurfaceAnimationRenderGate {
+    var normalPosted=false
+        private set
+    var failure:String?=null
+        private set
+    val mayAnimate get()=normalPosted&&failure==null
+    fun normalPostSucceeded(){normalPosted=true}
+    fun fail(reason:String){failure=reason}
+    fun reset(){normalPosted=false;failure=null}
+    /** Shared surface entry point; the caller reclaims partial canvas state in onFailure. */
+    fun render(enhanced:(()->Unit)?,plain:()->Unit,onFailure:(Throwable)->Unit):Boolean{
+        if(!mayAnimate||enhanced==null){plain();return false}
+        return try{enhanced();true}catch(t:Throwable){onFailure(t);plain();false}
+    }
+}
+
+
+/** Main-thread registration generation; worker callbacks are accepted only while
+ * their exact registration is the active one. Stop invalidates synchronously. */
+internal class SurfaceCallbackEpoch {
+    @Volatile private var generation=0L
+    @Synchronized fun next():Long=++generation
+    fun accepts(callback:Long,worker:Long,running:Boolean)=running&&callback==generation&&callback==worker
 }

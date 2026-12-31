@@ -16,6 +16,8 @@ class AssetPreflightTest{
             val report=AssetPreflightRunner.verify(c,directory)
             assertTrue(report.contains("双车辆 / 双电池 / 双 BMS / 双原车 BLE：隔离副本通过"))
             assertTrue(report.contains("合成骑行与充电归属、模型键、原始归属与来源指纹：通过"))
+            assertTrue(report.contains("两车辆仪表 / 动画设置及昼夜壁纸载荷 A→B→A：隔离副本通过"))
+            assertTrue(report.contains("双车辆自动连接与靠近参数载荷（不含布防授权）：隔离副本通过"))
             assertTrue(report.contains("结果：PASS"));assertTrue(report.contains("真实迁移与采集开关：关闭"))
             assertEquals(before,SessionStore.all(c))
             assertFalse(AssetMigration.RUNTIME_ENABLED);assertFalse(AssetCaptureRuntime.ENABLED);assertFalse(AssetActivationPolicy.READY)
