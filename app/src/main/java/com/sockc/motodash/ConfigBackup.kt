@@ -23,7 +23,7 @@ internal object ConfigBackup{
     private val wallpapers=listOf("aa_wall_day.jpg","aa_wall_night.jpg")
     private fun type(key:String):String?{
         val k=if(pack.matches(key))key.substring(70) else key
-        return when{ k in ints->"i";k in floats->"f";k in bools->"b";k in strings||fields.matches(key)||pages.matches(key)||channel.matches(key)->"s";else->null }
+        return when{ k in ints->"i";k in floats->"f";k in bools->"b";k in strings||fields.matches(key)||pages.matches(key)||channel.matches(key)||HomeAppearanceStore.isProfileKey(key)||HomeFxSettings.matches(key)->"s";else->null }
     }
     private fun normalize(key:String,value:Any):Any{
         val k=if(pack.matches(key))key.substring(70)else key
@@ -32,7 +32,7 @@ internal object ConfigBackup{
                 require(when(k){"reserve"->n in 0..40;"alert_delta"->n in 5..1000;"alert_temp"->n in 20..100;"alert_soc"->n in 1..50;"aa_wall_brightness"->n in 0..40;"aa_wall_opacity"->n in 75..100;"aa_speed_scale"->n in 20..200;"aa_power_scale"->n in 1..40;"aa_gt_regen_limit"->n in 1..10;"aa_gt_accent_mode"->n in 0..9;"aa_gt_speed_alert"->n==0||n in 20..200;"aa_curve_seconds"->n in listOf(30,60,180,300);else->NoticePrefs.allowedInt(k,n)});n}
             "f"->{require(value is Number);val n=value.toFloat();require(n.isFinite()&&if(k=="nominal_v")n in 12f..150f else n in 1f..1000f);n}
             "b"->{require(value is Boolean);value}
-            "s"->{require(value is String&&value.length<=2048);if(k=="aa_gauge_palette")require(GaugeColors.decode(value)!=null);if(k==SmartHomeLayoutStore.KEY)require(SmartHomeLayout.decode(value)!=null);if(k=="aa_anim_standby_theme")require(StandbyAnimationTheme.entries.any{it.name==value});if(k=="aa_anim_charge_theme")require(ChargeAnimationTheme.entries.any{it.name==value});if(k=="aa_anim_rate")require(SurfaceAnimationRate.entries.any{it.name==value});value}
+            "s"->{require(value is String&&value.length<=2048);if(k=="aa_gauge_palette")require(GaugeColors.decode(value)!=null);if(k==SmartHomeLayoutStore.KEY)require(SmartHomeLayout.decode(value)!=null);if(HomeAppearanceStore.isProfileKey(key))require(HomeVehicleAppearance.decode(value)!=null);if(HomeFxSettings.matches(key))require(HomeFxTheme.entries.any{it.name==value});if(k=="aa_anim_standby_theme")require(StandbyAnimationTheme.entries.any{it.name==value});if(k=="aa_anim_charge_theme")require(ChargeAnimationTheme.entries.any{it.name==value});if(k=="aa_anim_rate")require(SurfaceAnimationRate.entries.any{it.name==value});value}
             else->error("Unsupported configuration")
         }
     }
@@ -46,6 +46,12 @@ internal object ConfigBackup{
     @Volatile private var pending:Payload?=null
     private fun stopped()=AssetOperationFence.quiescent()&&!LocalBackup.state.value.busy&&!AssetPreflightRunner.state.value.running
     private fun prefs(c:Context)=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
+    private fun validPicture(name:String,bytes:ByteArray):Boolean{
+        if(HomeAppearanceStore.isImageName(name))return HomeAppearanceStore.validImage(bytes)
+        if(name !in wallpapers||bytes.size !in 1..4*1024*1024)return false
+        val opts=BitmapFactory.Options().apply{inJustDecodeBounds=true};BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts)
+        return opts.outWidth in 1..2560&&opts.outHeight in 1..2560&&opts.outMimeType=="image/jpeg"
+    }
     private fun sha(s:String)=java.security.MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it.toInt() and 255)}
     @Synchronized fun start(c:Context,uri:Uri,read:Boolean){
         if(state.value.busy||pending!=null||AssetRestoreGuard.pending(c)!=null)return
@@ -69,19 +75,30 @@ internal object ConfigBackup{
                     val o=JSONObject(body);val settings=o.getJSONObject("settings");val images=o.getJSONObject("images")
                     val values=settings.keys().asSequence().associateWith{normalize(it,settings.get(it))}
                     val pics=images.keys().asSequence().associateWith{k->
-                        require(k in wallpapers);val data=Base64.decode(images.getString(k),Base64.NO_WRAP);require(data.size in 1..4*1024*1024)
-                        val opts=BitmapFactory.Options().apply{inJustDecodeBounds=true};BitmapFactory.decodeByteArray(data,0,data.size,opts)
-                        require(opts.outWidth in 1..2560&&opts.outHeight in 1..2560&&opts.outMimeType=="image/jpeg");data
+                        require(k in wallpapers||HomeAppearanceStore.isImageName(k))
+                        val data=Base64.decode(images.getString(k),Base64.NO_WRAP)
+                        require(validPicture(k,data));data
                     }
                     val payload=Payload(values,pics);pending=payload;awaiting=true
                     val old=prefs(c).all
                     state.value=Status(preview=Preview(values.count{it.key !in old},values.count{it.key in old&&old[it.key]!=it.value},values.count{old[it.key]==it.value},pics.size,pics.count{(k,v)->val f=File(c.filesDir,k);f.exists()&&(f.length()!=v.size.toLong()||!f.readBytes().contentEquals(v))}))
                 }else{
                     val settings=JSONObject();prefs(c).all.forEach{(k,v)->if(type(k)!=null&&v!=null)runCatching{settings.put(k,normalize(k,v))}}
-                    val images=JSONObject();wallpapers.forEach{k->val file=File(c.filesDir,k);if(file.isFile){require(file.length() in 1..4L*1024*1024);val bytes=file.readBytes();require(bytes.size in 1..4*1024*1024);val opts=BitmapFactory.Options().apply{inJustDecodeBounds=true};BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts);require(opts.outWidth in 1..2560&&opts.outHeight in 1..2560&&opts.outMimeType=="image/jpeg");images.put(k,Base64.encodeToString(bytes,Base64.NO_WRAP))}}
+                    val images=JSONObject()
+                    val pictureNames=wallpapers+(c.filesDir.listFiles()?.map{it.name}?.filter(HomeAppearanceStore::isImageName)?:emptyList())
+                    pictureNames.distinct().forEach{k->
+                        val file=File(c.filesDir,k)
+                        if(file.isFile){
+                            require(file.length() in 1..4L*1024*1024)
+                            val bytes=AtomicFile(file).readFully()
+                            require(validPicture(k,bytes));images.put(k,Base64.encodeToString(bytes,Base64.NO_WRAP))
+                        }
+                    }
                     val body=JSONObject().put("settings",settings).put("images",images).toString()
-                    c.contentResolver.openOutputStream(uri,"wt")!!.bufferedWriter(Charsets.UTF_8).use{it.write(JSONObject().put("format","MotoDashConfig").put("version",1).put("payload",body).put("sha256",sha(body)).toString())}
-                    state.value=Status(busy=true,message="配置备份完成 · "+settings.length()+" 项 · "+images.length()+" 张壁纸")
+                    val output=JSONObject().put("format","MotoDashConfig").put("version",1).put("payload",body).put("sha256",sha(body)).toString()
+                    require(output.toByteArray(Charsets.UTF_8).size<=12*1024*1024)
+                    c.contentResolver.openOutputStream(uri,"wt")!!.bufferedWriter(Charsets.UTF_8).use{it.write(output)}
+                    state.value=Status(busy=true,message="配置备份完成 · "+settings.length()+" 项 · "+images.length()+" 张图片")
                 }
             }.onFailure{awaiting=false;pending=null;state.value=Status(busy=true,message="配置文件校验/导出失败，未恢复设置")}
             if(!awaiting){AssetOperationFence.leave(owner);state.value=state.value.copy(busy=false)}
@@ -100,10 +117,10 @@ internal object ConfigBackup{
                     val f=File(c.filesDir,k);if(replace||!f.exists()){
                         val target=AtomicFile(f);val stream=target.startWrite()
                         try{stream.write(bytes);target.finishWrite(stream)}catch(t:Throwable){target.failWrite(stream);throw t}
-                        editor.putLong(if(k.contains("day"))"aa_wall_day_revision"else "aa_wall_night_revision",System.nanoTime());images++
+                        editor.putLong(if(HomeAppearanceStore.isImageName(k))HomeAppearanceStore.imageRevisionKey(k)else if(k.contains("day"))"aa_wall_day_revision"else "aa_wall_night_revision",System.nanoTime());images++
                     }
                 }
-                check(editor.commit());state.value=Status(busy=true,message="恢复 "+count+" 项配置、"+images+" 张壁纸；请重新打开 App 与车机使设置生效")
+                check(editor.commit());state.value=Status(busy=true,message="恢复 "+count+" 项配置、"+images+" 张图片；请重新打开 App 与车机使设置生效")
             }.onFailure{state.value=Status(busy=true,message="配置恢复未完整完成，请重新导入；历史记录未修改")}
             AssetOperationFence.leave(AssetOperationFence.Owner.CONFIG_BACKUP)
             state.value=state.value.copy(busy=false)
