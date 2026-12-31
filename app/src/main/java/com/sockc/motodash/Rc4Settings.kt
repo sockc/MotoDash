@@ -31,6 +31,8 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.Locale
 
 @Composable fun Rc4RideSettings(){
@@ -96,6 +98,24 @@ import java.util.Locale
         }
     }
 }
+// One optional phone-preview render at a time, never on the AA/Compose main thread.
+// Each key owns its result; a superseded job cannot publish into a newer selection.
+private val phoneInstrumentPreviewLock=Mutex()
+@Composable private fun rememberInstrumentPreview(
+    wide:Boolean,options:SurfaceOptions,day:Boolean,wallpaper:android.graphics.Bitmap?,scene:Int,
+    geometry:SurfaceGeometry,view:SurfaceView=SurfaceView.POINTER
+):SurfaceThemePreview.Result?{
+    val result=remember(wide,options,day,wallpaper,scene,geometry,view){mutableStateOf<SurfaceThemePreview.Result?>(null)}
+    LaunchedEffect(result){
+        result.value=withContext(Dispatchers.Default){
+            phoneInstrumentPreviewLock.withLock{
+                runCatching{SurfaceThemePreview.render(wide,options,day,wallpaper,scene,geometry,view)}.getOrNull()
+            }
+        }
+    }
+    return result.value
+}
+
 @Composable fun Rc4SurfaceSettings(){
     val c=LocalContext.current
     val scope=rememberCoroutineScope()
@@ -178,7 +198,7 @@ import java.util.Locale
         SurfaceView.choices(SurfacePage.DASH).chunked(3).forEach{themes->
             Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
                 themes.forEach{target->
-                    val preview=remember(wide,target,day,geometry,options.gaugeColors,options.dynamicColors,options.speedLimit,options.powerLimit){SurfaceThemePreview.render(wide,SurfaceOptions().withTheme(target).copy(gaugeColors=options.gaugeColors,dynamicColors=options.dynamicColors,speedLimit=options.speedLimit,powerLimit=options.powerLimit),day,null,geometry=geometry)}
+                    val preview=rememberInstrumentPreview(wide,SurfaceOptions().withTheme(target).copy(gaugeColors=options.gaugeColors,dynamicColors=options.dynamicColors,speedLimit=options.speedLimit,powerLimit=options.powerLimit),day,null,0,geometry)
                     Column(Modifier.weight(1f).clickable{SurfaceViewOptions.selectTheme(c,target);options=SurfaceOptions.read(c)}){
                         SurfacePreviewImage(preview,Modifier.fillMaxWidth(),65.dp){SurfaceViewOptions.selectTheme(c,target);options=SurfaceOptions.read(c)}
                         FilterChip(selected=options.theme==target,onClick={SurfaceViewOptions.selectTheme(c,target);options=SurfaceOptions.read(c)},label={Text(target.label,fontSize=10.sp)},modifier=Modifier.fillMaxWidth())
@@ -194,7 +214,7 @@ import java.util.Locale
         Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(3.dp)){
             (listOf("正常","高负载","低电量","回收","无数据","预估")+if(options.theme==SurfaceView.GT)listOf("无车速","充电","保护")else emptyList()).forEachIndexed{i,name->FilterChip(selected=scene==i,onClick={scene=i},label={Text(name,fontSize=11.sp)})}
         }
-        val rendered=remember(wide,options,day,wallpaper,scene,geometry){SurfaceThemePreview.render(wide,options,day,wallpaper,scene,geometry)}
+        val rendered=rememberInstrumentPreview(wide,options,day,wallpaper,scene,geometry)
         SurfacePreviewImage(rendered,Modifier.fillMaxWidth(),if(wide)180.dp else 210.dp){edit=it}
         if(zoom)androidx.compose.ui.window.Dialog(onDismissRequest={zoom=false},properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false)){
             Card(Modifier.fillMaxWidth().padding(12.dp)){Column(Modifier.padding(8.dp)){
@@ -280,7 +300,7 @@ import java.util.Locale
     }
     if(page!=SurfacePage.DASH){
         var previewView by remember(page){mutableStateOf(SurfaceView.choices(page).first())}
-        val detail=remember(geometry,options,day,wallpaper,previewView){SurfaceThemePreview.render(true,options,day,wallpaper,geometry=geometry,view=previewView)}
+        val detail=rememberInstrumentPreview(true,options,day,wallpaper,0,geometry,previewView)
         SurfaceChoice("详情预览 · 模拟数据",previewView,SurfaceView.choices(page),{it.label},Modifier.fillMaxWidth()){previewView=it}
         SurfacePreviewImage(detail,Modifier.fillMaxWidth(),180.dp){}
     }
@@ -299,7 +319,13 @@ import java.util.Locale
     TextButton(onClick={save(SurfaceView.defaults(page))}){Text("恢复当前导航默认视图",fontSize=12.sp)}
 }
 
-@Composable private fun SurfacePreviewImage(rendered:SurfaceThemePreview.Result,modifier:Modifier,maxHeight:androidx.compose.ui.unit.Dp=460.dp,onField:(SurfaceFieldSlot)->Unit){
+@Composable private fun SurfacePreviewImage(rendered:SurfaceThemePreview.Result?,modifier:Modifier,maxHeight:androidx.compose.ui.unit.Dp=460.dp,onField:(SurfaceFieldSlot)->Unit){
+    if(rendered==null){
+        Box(modifier.heightIn(min=minOf(maxHeight,65.dp)),contentAlignment=Alignment.Center){
+            Text("预览尚未生成",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        return
+    }
     val ratio=rendered.bitmap.width.toFloat()/rendered.bitmap.height
     val current by rememberUpdatedState(onField)
     BoxWithConstraints(modifier,contentAlignment=Alignment.Center){

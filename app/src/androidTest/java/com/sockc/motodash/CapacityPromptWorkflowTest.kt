@@ -124,4 +124,54 @@ class CapacityPromptWorkflowTest{
         assertEquals(held,AdvancedStore.load(c,pack).run)
         assertTrue(AdvancedStore.load(c,pack).reports.isEmpty())
     }
+    /** The tracker confirms charging only after the onset; keep the last real
+     * discharge sample and start new measurement only on explicit acceptance. */
+    private fun transition():Pair<SessionRecord,CapacityRun>{
+        val t=SystemClock.elapsedRealtime();val w=System.currentTimeMillis()
+        AdvancedStore.sample(c,pack,sample(t-1000,w-1000,5.0,79))
+        assertTrue(AdvancedStore.start(c,pack,false,135.0))
+        AdvancedStore.sample(c,pack,sample(t-500,w-500,5.0,78))
+        val anchor=checkNotNull(AdvancedStore.load(c,pack).run)
+        val r=rec(w-25,w,ChargePhase.CHARGING)
+        emit(sample(t,w,-8.0),r)
+        assertEquals(anchor,CapacityPrompts.load(c,pack)!!.dischargeEnd)
+        return r to anchor
+    }
+    @Test fun dischargeToChargeUsesExactAnchorAndDoesNotBackfill()=clean{
+        val (r,anchor)=transition()
+        assertTrue(CapacityPrompts.load(c,pack)!!.pendingStart)
+        assertTrue(AdvancedStore.load(c,pack).reports.isEmpty())
+        CapacityPrompts.invalidate()
+        assertEquals(anchor,CapacityPrompts.load(c,pack)!!.dischargeEnd)
+        assertNotNull(CapacityPrompts.choose(c,pack,r.id,NoticeKind.CAPACITY_START,true,pack,135.0))
+        // Re-establish live receiving evidence after reminder reload.
+        android.os.SystemClock.sleep(5)
+        val fresh=sample(SystemClock.elapsedRealtime(),System.currentTimeMillis(),-8.0)
+        emit(fresh,r)
+        assertNull(CapacityPrompts.choose(c,pack,r.id,NoticeKind.CAPACITY_START,true,pack,135.0))
+        val state=AdvancedStore.load(c,pack)
+        assertEquals(anchor.copy(finished=true),state.reports.single())
+        assertTrue(state.run!!.charge)
+        assertEquals(fresh.wall,state.run!!.start)
+        assertEquals(0.0,state.run!!.netAh,0.0)
+        assertNotNull(CapacityPrompts.choose(c,pack,r.id,NoticeKind.CAPACITY_START,true,pack,135.0))
+        AdvancedStore.invalidate()
+        assertEquals(anchor.copy(finished=true),AdvancedStore.load(c,pack).reports.single())
+        assertTrue(AdvancedStore.load(c,pack).run!!.charge)
+    }
+    @Test fun closeOnlyPreservesDischargeWithoutStartingCharge()=clean{
+        val (r,anchor)=transition()
+        assertNull(CapacityPrompts.choose(c,pack,r.id,NoticeKind.CAPACITY_START,false,pack,135.0,closeOnly=true))
+        val state=AdvancedStore.load(c,pack)
+        assertNull(state.run)
+        assertEquals(anchor.copy(finished=true),state.reports.single())
+    }
+    @Test fun ignoreLeavesExistingDischargeAndNoDuplicateReport()=clean{
+        val (r,_)=transition()
+        val held=AdvancedStore.load(c,pack).run
+        assertNull(CapacityPrompts.choose(c,pack,r.id,NoticeKind.CAPACITY_START,false,pack,135.0))
+        assertEquals(held,AdvancedStore.load(c,pack).run)
+        assertTrue(AdvancedStore.load(c,pack).reports.isEmpty())
+    }
+
 }

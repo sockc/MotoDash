@@ -11,11 +11,14 @@ data class AdvancedState(val run:CapacityRun?=null,val reports:List<CapacityRun>
 object AdvancedStore{
     val state=MutableStateFlow<Map<String,AdvancedState>>(emptyMap())
     private val last=mutableMapOf<String,MeasureSample>()
+    // Exact prior detector snapshot, before a possible stationary external-charge onset.
+    // It is only offered after PersistentChargeTracker confirms an actual session.
+    private val dischargeBoundary=mutableMapOf<String,CapacityRun>()
     private data class Endpoint(val sample:MeasureSample,val observation:ChargeCounterObservation)
     private val endpoints=mutableMapOf<String,Endpoint>()
     private val persisted=mutableMapOf<String,Long>()
     private var activePack:String?=null
-    @Synchronized fun invalidate(){state.value=emptyMap();last.clear();endpoints.clear();persisted.clear();activePack=null}
+    @Synchronized fun invalidate(){state.value=emptyMap();last.clear();dischargeBoundary.clear();endpoints.clear();persisted.clear();activePack=null}
     private fun prefs(c:Context)=c.getSharedPreferences("motodash_advanced_v1",Context.MODE_PRIVATE)
     private fun JSONObject.n(k:String)=if(isNull(k))null else optDouble(k).takeIf{it.isFinite()}
     internal fun runJson(r:CapacityRun)=JSONObject().apply{
@@ -68,7 +71,7 @@ object AdvancedStore{
         if(s.error!=null||s.run!=null||k!=activePack||android.os.SystemClock.elapsedRealtime()-p.at !in 0..3000)return false
         val b=p.battery
         val r=CapacityRun(p.wall,p.wall,charge,rated,b.soc,b.soc,b.remaining,b.remaining,b.counters.chargeAh,b.counters.dischargeAh,b.counters.chargeAh,b.counters.dischargeAh,trackingGaps=true,startVoltage=b.voltage,endVoltage=b.voltage,detectorProof=beginProof(k,p))
-        val n=s.copy(run=r);if(!save(c,k,n,true))return false;state.value=state.value+(k to n);return true
+        val n=s.copy(run=r);if(!save(c,k,n,true))return false;state.value=state.value+(k to n);dischargeBoundary.remove(k);return true
     }
     /** Exact physical endpoint used by the existing capacity detector. No reconstruction of a prior charge. */
     @Synchronized internal fun checkpoint(c:Context,k:String,wall:Long,rated:Double):CapacityPromptAnchor?{
@@ -80,6 +83,36 @@ object AdvancedStore{
         val r=CapacityRun(p.wall,p.wall,false,rated,b.soc,b.soc,b.remaining,b.remaining,b.counters.chargeAh,b.counters.dischargeAh,b.counters.chargeAh,b.counters.dischargeAh,
             trackingGaps=true,startVoltage=b.voltage,endVoltage=b.voltage,detectorProof=beginProof(k,p))
         return CapacityPromptAnchor(r,s.run?.takeIf{it.charge&&it.end==wall})
+    }
+    private fun stationaryInput(p:MeasureSample)=!p.riding&&p.speed?.kmh?.let{it>=2}!=true&&p.battery.current<-.1&&p.battery.power< -10
+    @Synchronized internal fun dischargeCheckpoint(c:Context,k:String,since:Long):CapacityRun?{
+        val live=last[k]?:return null
+        if(activePack!=k||!stationaryInput(live))return null
+        val run=load(c,k).run?:return null
+        return dischargeBoundary[k]?.takeIf{!run.charge&&it.start==run.start&&!it.finished&&it.end<=since&&it.end<=run.end}
+    }
+    /** Save the actual pre-charge checkpoint and optionally start a distinct charge run
+     * at a fresh accepted sample. One durable AdvancedStore commit; never backfill. */
+    @Synchronized internal fun confirmDischargeEndpoint(c:Context,k:String,anchor:CapacityRun,startCharge:Boolean,rated:Double):Boolean{
+        if(anchor.charge||anchor.finished||anchor.start<=0||anchor.end<anchor.start)return false
+        val s=load(c,k);if(s.error!=null)return false
+        val finished=anchor.copy(finished=true)
+        if(s.reports.any{it==finished}){
+            // Retry after the durable detector commit but before the reminder commit.
+            return !startCharge||s.run?.let{it.charge&&it.start>=anchor.end}==true
+        }
+        val run=s.run?.takeIf{!it.charge&&it.start==anchor.start&&it.end>=anchor.end}?:return false
+        val p=last[k]?.takeIf{activePack==k&&android.os.SystemClock.elapsedRealtime()-it.at in 0..3000&&stationaryInput(it)&&it.wall>=anchor.end}?:return false
+        if(!rated.isFinite()||rated<=0||s.reports.any{!it.charge&&it.start==run.start})return false
+        val b=p.battery
+        if(!b.remaining.isFinite()||!b.voltage.isFinite()||b.soc !in 0..100)return false
+        val next=if(startCharge)CapacityRun(p.wall,p.wall,true,rated,b.soc,b.soc,b.remaining,b.remaining,
+            b.counters.chargeAh,b.counters.dischargeAh,b.counters.chargeAh,b.counters.dischargeAh,trackingGaps=true,
+            startVoltage=b.voltage,endVoltage=b.voltage,detectorProof=beginProof(k,p))else null
+        val n=s.copy(run=next,reports=listOf(finished)+s.reports)
+        if(!save(c,k,n,true))return false
+        state.value=state.value+(k to n);dischargeBoundary.remove(k)
+        return true
     }
     @Synchronized internal fun startChargingPrompt(c:Context,k:String,rated:Double):Boolean{
         val p=last[k]?:return false
@@ -135,10 +168,10 @@ object AdvancedStore{
         val s=load(c,k);val r=s.run?:return
         val fresh=activePack==k&&last[k]?.let{android.os.SystemClock.elapsedRealtime()-it.at in 0..3000}==true
         val n=s.copy(run=null,reports=(listOf(r.finishAt(System.currentTimeMillis(),fresh))+s.reports))
-        state.value=state.value+(k to n);save(c,k,n)
+        state.value=state.value+(k to n);dischargeBoundary.remove(k);save(c,k,n)
     }
     @Synchronized fun pause(c:Context){
-        activePack?.let{k->state.value[k]?.let{save(c,k,it)};last.remove(k)};activePack=null
+        activePack?.let{k->state.value[k]?.let{save(c,k,it)};last.remove(k);dischargeBoundary.remove(k)};activePack=null
     }
     @Synchronized internal fun invalidateInterval(c:Context,k:String){pause(c);endpoints.remove(k)}
     @Synchronized internal fun invalidateAllIntervals(c:Context){pause(c);endpoints.clear()}
@@ -154,6 +187,12 @@ object AdvancedStore{
         if(observation==null)endpoints.remove(k)else endpoints[k]=Endpoint(p,observation)
         val m=if(sourceChanged||changedBoot)null else AdvancedMeasure.between(old,p)
         var r=s.run
+        if(sourceChanged||changedBoot||r==null||r.charge||!stationaryInput(p))dischargeBoundary.remove(k)
+        else if(old!=null&&!stationaryInput(old)&&m!=null&&old.wall==r.end&&p.wall>old.wall){
+            // No interpolation or counter reconstruction at the direction reversal.
+            // If the onset was missed, keep the existing run and require manual review.
+            dischargeBoundary[k]=r
+        }
         if(r!=null&&p.wall>=r.end){
             val verified=prior!=null&&observation!=null&&prior.sample.wall==r.end&&
                 prior.sample.battery.counters.chargeAh==r.endIn&&prior.sample.battery.counters.dischargeAh==r.endOut&&

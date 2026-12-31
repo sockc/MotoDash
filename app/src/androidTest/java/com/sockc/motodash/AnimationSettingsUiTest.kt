@@ -23,13 +23,18 @@ class AnimationSettingsUiTest{
             compose.onNodeWithText("Android Auto").performScrollTo().performClick()
             compose.onNodeWithTag("aa-instrument-config").assertExists()
             compose.onNodeWithTag("aa-animation-config").assertExists()
-            compose.onNodeWithTag("aa-animation-settings").assertDoesNotExist()
-            compose.onNodeWithTag("aa-instrument-config").performClick()
+            val instrumentTab=compose.onNodeWithTag("aa-instrument-config").assertIsSelected()
+            val animationTab=compose.onNodeWithTag("aa-animation-config").assertIsNotSelected()
+            val left=instrumentTab.fetchSemanticsNode().boundsInRoot
+            val right=animationTab.fetchSemanticsNode().boundsInRoot
+            assertEquals(left.top,right.top,1f)
+            assertEquals(left.width,right.width,1f)
+            assertTrue(left.right<=right.left)
             compose.onNodeWithTag("aa-display-options").assertExists()
             compose.onNodeWithTag("aa-battery-engine").assertExists()
             compose.onNodeWithTag("aa-animation-settings").assertDoesNotExist()
-            compose.runOnIdle{compose.activity.onBackPressedDispatcher.onBackPressed()}
-            compose.onNodeWithTag("aa-animation-config").performClick()
+            animationTab.performClick().assertIsSelected()
+            compose.onNodeWithTag("aa-display-options").assertDoesNotExist()
             compose.onNodeWithTag("aa-animation-settings").assertExists()
             compose.onNodeWithTag("aa-animation-preview").assertExists()
             compose.onNodeWithTag("aa-enable-boot").performScrollTo().assertIsDisplayed().performClick().assertIsOff()
@@ -38,6 +43,12 @@ class AnimationSettingsUiTest{
             compose.onNodeWithTag("aa-boot-replay").performScrollTo().assertIsDisplayed()
             compose.onNodeWithTag("aa-animation-preview").assert(
                 SemanticsMatcher.expectValue(SemanticsProperties.StateDescription,"开机"))
+            val aaBefore=MonitorService.data.value.aaConnected
+            try{
+                compose.runOnIdle{MonitorService.data.value=MonitorService.data.value.copy(aaConnected=true)}
+                compose.onNodeWithTag("aa-preview-paused").assertExists()
+                compose.onNodeWithTag("aa-boot-replay").assertIsNotEnabled()
+            }finally{compose.runOnIdle{MonitorService.data.value=MonitorService.data.value.copy(aaConnected=aaBefore)}}
             compose.onNodeWithTag("aa-group-charge").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
             compose.onNodeWithTag("aa-scene-CHARGING").assertIsSelected()
             compose.onNodeWithTag("aa-preview-split").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
@@ -66,10 +77,13 @@ class AnimationSettingsUiTest{
                 assertEquals(ChargeAnimationTheme.MATRIX,after.chargeTheme)
                 assertEquals(SurfaceAnimationRate.STATIC,after.rate)
                 assertEquals(ordinaryBefore,SurfaceOptions.read(context))
-                compose.activity.onBackPressedDispatcher.onBackPressed()
             }
-            compose.onNodeWithTag("aa-instrument-config").assertExists()
-            compose.onNodeWithTag("aa-animation-config").assertExists()
+            compose.onNodeWithTag("aa-instrument-config").performScrollTo().performClick().assertIsSelected()
+            compose.onNodeWithTag("aa-animation-settings").assertDoesNotExist()
+            compose.onNodeWithTag("aa-animation-preview").assertDoesNotExist()
+            compose.onNodeWithTag("aa-display-options").assertExists()
+            compose.onNodeWithTag("aa-animation-config").performScrollTo().performClick().assertIsSelected()
+            compose.onNodeWithTag("aa-scene-COMPLETE").assertIsSelected()
             compose.runOnIdle{compose.activity.onBackPressedDispatcher.onBackPressed()}
             compose.onNodeWithText("Android Auto").assertExists()
         }finally{compose.runOnIdle{before.save(context)}}

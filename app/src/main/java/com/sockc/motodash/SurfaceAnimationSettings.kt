@@ -6,6 +6,8 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -17,6 +19,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.platform.testTag
@@ -24,23 +28,27 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 
-/** The AA landing page has only two configuration destinations. */
-@Composable internal fun AaConfigurationMenu(navigate:(String)->Unit){
-    val context=LocalContext.current
-    val o=SurfaceAnimationOptions.read(context)
-    val animationCount=listOf(o.boot,o.standby,o.charge).count{it}
-    listOf(
-        Triple("仪表配置",AaMode.summary(context)+" · 主题 / 预览","aa-instrument-config"),
-        Triple("动画配置","$animationCount/3 已开启 · 主题 / 预览","aa-animation-config")
-    ).forEach{(title,summary,tag)->
-        Card(Modifier.fillMaxWidth().testTag(tag).clickable{navigate(title)}){
-            Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically){
-                Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)){
-                    Text(title,fontWeight=FontWeight.SemiBold,fontSize=15.sp)
-                    Text(summary,color=MaterialTheme.colorScheme.onSurfaceVariant,fontSize=12.sp)
+/** Two compact, equal-width tabs in a single settings page. */
+@Composable internal fun AaConfigurationMenu(animation:Boolean,select:(Boolean)->Unit){
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        listOf(Triple("仪表配置",R.drawable.aa_speed,"aa-instrument-config"),
+            Triple("动画配置",R.drawable.aa_power,"aa-animation-config")).forEachIndexed{index,(title,icon,tag)->
+            val selected=animation==(index==1)
+            val accent=MaterialTheme.colorScheme.primary
+            val ink=if(selected)accent else MaterialTheme.colorScheme.onSurface
+            OutlinedCard(Modifier.weight(1f).heightIn(min=48.dp).testTag(tag)
+                .selectable(selected=selected,role=Role.Tab,onClick={select(index==1)}),
+                colors=CardDefaults.outlinedCardColors(containerColor=if(selected)MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface),
+                border=BorderStroke(1.dp,if(selected)accent else MaterialTheme.colorScheme.outlineVariant)){
+                Row(Modifier.fillMaxWidth().heightIn(min=46.dp).padding(horizontal=6.dp,vertical=4.dp),
+                    horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically){
+                    Icon(painterResource(icon),contentDescription=null,tint=ink,modifier=Modifier.size(18.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(title,fontWeight=if(selected)FontWeight.SemiBold else FontWeight.Medium,fontSize=13.sp,color=ink)
                 }
-                Text(" ›",fontSize=22.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -101,6 +109,8 @@ internal object SurfaceAnimationPreviewSample{
     val crop=viewport.crop
     val renderer=remember{SurfaceDashboardRenderer()}
     val buffer=remember(geometry.width,geometry.height){Bitmap.createBitmap(geometry.width,geometry.height,Bitmap.Config.ARGB_8888)}
+    // Do not recycle a bitmap still potentially referenced by a hardware display list.
+    // Leaving the tab releases this composition's renderer, Canvas and buffer references.
     val bitmapCanvas=remember(buffer){android.graphics.Canvas(buffer)}
     val paint=remember{Paint(Paint.FILTER_BITMAP_FLAG)}
     val source=remember(crop){Rect(crop.left,crop.top,crop.right,crop.bottom)}
@@ -151,6 +161,11 @@ private val chargePreviews=listOf(SurfaceAnimationScene.CHARGING,SurfaceAnimatio
     var day by rememberSaveable{mutableStateOf(when(prefs.getString("aa_surface_theme","auto")){
         "day"->true;"night"->false;else->systemDay
     })}
+    val aaVisible by AutoWake.carVisible.collectAsState()
+    val aaConnected by remember{MonitorService.data.map{it.aaConnected}.distinctUntilChanged()}.collectAsState(initial=MonitorService.data.value.aaConnected)
+    val phoneVisible by MonitorService.phoneVisible.collectAsState()
+    val projected=aaVisible||aaConnected
+    val previewAllowed=phoneVisible&&!projected
     val reports by SurfaceProbeDiagnostics.saved.collectAsState()
     LaunchedEffect(Unit){SurfaceProbeDiagnostics.load(context)}
     DisposableEffect(prefs){
@@ -232,8 +247,9 @@ private val chargePreviews=listOf(SurfaceAnimationScene.CHARGING,SurfaceAnimatio
     }
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
         Text("实时预览 · 演示数据",Modifier.weight(1f),fontWeight=FontWeight.SemiBold,fontSize=13.sp)
-        if(scene==SurfaceAnimationScene.BOOT)TextButton({replay++},modifier=Modifier.testTag("aa-boot-replay")){Text("重播")}
+        if(scene==SurfaceAnimationScene.BOOT)TextButton({replay++},enabled=previewAllowed,modifier=Modifier.testTag("aa-boot-replay")){Text("重播")}
     }
+    if(projected)Text("车机连接中 · 手机预览已暂停动画",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.testTag("aa-preview-paused"))
     // Avoid nested horizontal/vertical scrolling here: a chip could be
     // visible to the inner scroll container but clipped by the settings page.
     // Four compact chips fit normal widths; reflow to two per row on narrow
@@ -256,9 +272,9 @@ private val chargePreviews=listOf(SurfaceAnimationScene.CHARGING,SurfaceAnimatio
     }
     // Only the main preview animates. Stop on static/paused/awaiting/complete
     // and on leaving this screen. Boot is bounded and can be replayed.
-    LaunchedEffect(scene,o.rate,wide,replay,o.standbyTheme,o.chargeTheme){
-        phase=if(o.rate==SurfaceAnimationRate.STATIC)900L else 0L
-        if(o.rate!=SurfaceAnimationRate.STATIC&&scene in listOf(SurfaceAnimationScene.BOOT,SurfaceAnimationScene.STANDBY,SurfaceAnimationScene.CHARGING)){
+    LaunchedEffect(scene,o.rate,wide,replay,o.standbyTheme,o.chargeTheme,previewAllowed){
+        phase=if(!previewAllowed||o.rate==SurfaceAnimationRate.STATIC)900L else 0L
+        if(previewAllowed&&o.rate!=SurfaceAnimationRate.STATIC&&scene in listOf(SurfaceAnimationScene.BOOT,SurfaceAnimationScene.STANDBY,SurfaceAnimationScene.CHARGING)){
             while(scene!=SurfaceAnimationScene.BOOT||phase<1800L){
                 delay(o.rate.interval)
                 phase=if(scene==SurfaceAnimationScene.BOOT)(phase+o.rate.interval).coerceAtMost(1800L)else (phase+o.rate.interval)%4000L

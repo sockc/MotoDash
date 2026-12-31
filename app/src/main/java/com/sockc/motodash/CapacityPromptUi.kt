@@ -16,11 +16,25 @@ import androidx.compose.ui.unit.sp
     val start=kind==NoticeKind.CAPACITY_START
     val available=if(start)p.pendingStart else p.pendingEnd
     if(!available)return
-    fun select(accept:Boolean){
-        message=CapacityPrompts.choose(c,p.pack,p.session,kind,accept,currentPack,rated)
+    val detectors by AdvancedStore.state.collectAsState()
+    val transition=start&&p.dischargeEnd!=null
+    val unresolvedDischarge=start&&p.dischargeEnd==null&&detectors[p.pack]?.run?.charge==false
+    fun select(accept:Boolean,closeOnly:Boolean=false){
+        message=CapacityPrompts.choose(c,p.pack,p.session,kind,accept,currentPack,rated,closeOnly)
         if(message==null)done()
     }
-    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+    if(transition){
+        val a=checkNotNull(p.dischargeEnd)
+        Text("放电端点 ${a.startSoc} → ${a.endSoc}% · 净放出 ${homeNum(a.netAh,3)} Ah · 覆盖 ${homeNum(a.coverage*100,0)}% · ${homeTime(a.end)}",fontSize=12.sp)
+        Button(onClick={select(true)},enabled=currentPack==p.pack&&live,modifier=Modifier.fillMaxWidth().testTag("capacity-prompt-start")){Text("结束放电并开启充电检测",fontSize=12.sp)}
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            OutlinedButton(onClick={select(false,true)},enabled=currentPack==p.pack&&live,modifier=Modifier.weight(1f).testTag("capacity-prompt-finish-discharge")){Text("仅结束放电",fontSize=12.sp)}
+            OutlinedButton(onClick={select(false)},enabled=currentPack==p.pack,modifier=Modifier.weight(1f).testTag("capacity-prompt-defer")){Text("本次忽略",fontSize=12.sp)}
+        }
+    }else if(unresolvedDischarge){
+        Text("已有放电检测，但缺少可靠的充电前端点。请查看容量检测并手动核验，原检测不会被覆盖。",color=MaterialTheme.colorScheme.error,fontSize=12.sp)
+        OutlinedButton(onClick={select(false)},enabled=currentPack==p.pack,modifier=Modifier.fillMaxWidth().testTag("capacity-prompt-defer")){Text("本次忽略",fontSize=12.sp)}
+    }else Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
         OutlinedButton(onClick={select(false)},enabled=currentPack==p.pack&&(start||live),modifier=Modifier.weight(1f).testTag("capacity-prompt-defer")){
             Text(if(start)"本次忽略" else "确认",fontSize=12.sp)
         }
@@ -43,8 +57,8 @@ import androidx.compose.ui.unit.sp
         val start=kind==NoticeKind.CAPACITY_START
         Card(Modifier.fillMaxWidth().testTag("home-capacity-prompt"),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.primaryContainer)){
             Column(Modifier.fillMaxWidth().padding(8.dp),verticalArrangement=Arrangement.spacedBy(2.dp)){
-                Text(if(start)"检测到充电，是否开启容量检测？" else "检测到停止充入，请确认是否充电结束",fontWeight=FontWeight.Bold,fontSize=15.sp,color=MaterialTheme.colorScheme.onPrimaryContainer)
-                Text(if(start)"从当前有效样本起测" else "沿用充电结束端点 · 无需立即骑行",fontSize=11.sp)
+                Text(if(start){if(p.dischargeEnd!=null)"检测到充电，是否结束放电检测？" else "检测到充电，是否开启容量检测？"} else "检测到停止充入，请确认是否充电结束",fontWeight=FontWeight.Bold,fontSize=15.sp,color=MaterialTheme.colorScheme.onPrimaryContainer)
+                Text(if(start){if(p.dischargeEnd!=null)"先保存放电端点 · 新检测从接受后的有效样本起测" else "从当前有效样本起测"} else "沿用充电结束端点 · 无需立即骑行",fontSize=11.sp)
                 p.anchor?.dischargeStart?.let{a->Text("端点 ${a.startSoc}% · ${homeNum(a.startAh,2)} Ah · ${homeNum(a.startVoltage,2)} V · ${homeTime(a.start)}",fontSize=11.sp)}
                 if(!live)Text("电池离线 · 等待恢复，不推断充满",fontSize=11.sp)
                 if(p.gap)Text("部分采样缺失 · 见证据",fontSize=11.sp)
@@ -75,7 +89,7 @@ import androidx.compose.ui.unit.sp
     LaunchedEffect(n.pack){CapacityPrompts.load(c,n.pack);AdvancedStore.load(c,n.pack)}
     val p=states[n.pack]?.takeIf{it.session==n.sessionId}
     val run=detectors[n.pack]?.run
-    AlertDialog(onDismissRequest=close,title={Text(n.title)},text={
+    AlertDialog(onDismissRequest=close,title={Text(if(n.kind==NoticeKind.CAPACITY_START&&p?.dischargeEnd!=null)"检测到充电 · 结束放电检测？" else n.title)},text={
         Column(verticalArrangement=Arrangement.spacedBy(7.dp)){
             Text(n.detail,fontSize=13.sp)
             Text(homeTime(n.at),fontSize=11.sp)
