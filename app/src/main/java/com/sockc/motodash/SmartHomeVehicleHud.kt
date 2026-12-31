@@ -4,6 +4,7 @@ import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
@@ -22,6 +23,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
@@ -32,7 +35,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
-private data class HudField(val label:String,val value:String,val action:()->Unit,val warning:Boolean=false)
+private data class HudField(val label:String,val value:String,val action:()->Unit,val warning:Boolean=false,val muted:Boolean=false)
 
 /** Static RC1 artwork; no frame clock, animation, remote request, BLE or AA callback. */
 @Composable internal fun SmartHomeVehicleHud(data:HomeData,layout:SmartHomeLayout,scene:SmartHomeScene,showMetrics:Boolean,
@@ -53,77 +56,75 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
         else->Color(0xff9477d7)
     }
     val primary=when{
-        isRiding->HudField(if(data.speedEstimated)"预估时速" else data.d.speedSource?.label?:"实时速度",
+        isRiding->HudField(if(data.speedEstimated)"预估时速" else data.d.speedSource?.label?:"速度",
             hudValue(data.speed,0,"km/h"),onInstrument)
-        isCharging->HudField(if(flowing)"充电功率" else "实时功率",hudValue(live?.power?.toDouble()?.let{if(flowing)abs(it)/1000 else it/1000},2,"kW"),onCharge)
-        SmartHomeMetric.RANGE in layout.metrics->HudField(if(live!=null)"预计续航" else "历史电量估算",
-            hudValue(data.range.takeIf{shown!=null},0,"km"),onEnergy)
+        isCharging->HudField(if(flowing)"充电功率" else "功率",hudValue(live?.power?.toDouble()?.let{if(flowing)abs(it)/1000 else it/1000},2,"kW"),onCharge)
+        SmartHomeMetric.RANGE in layout.metrics->HudField("估算续航",
+            hudValue(data.range.takeIf{shown!=null},0,"km"),onEnergy,muted=live==null)
         else->null
     }
     val fields=layout.metrics.mapNotNull{metric->
         when(metric){
             SmartHomeMetric.RANGE->if(isRiding||isCharging)HudField("预计续航",hudValue(data.range.takeIf{shown!=null},0,"km"),onEnergy)else null
-            SmartHomeMetric.POWER->if(isCharging)null else HudField("实时功率",hudValue(live?.power?.div(1000.0),2,"kW"),onInstrument)
-            SmartHomeMetric.VOLTAGE->HudField(if(live==null&&shown!=null)"上次电压" else "总电压",hudValue(shown?.voltage,1,"V"),onBattery)
-            SmartHomeMetric.CURRENT->HudField(if(flowing)"充电电流" else "实时电流",hudValue(live?.current?.let{if(flowing)abs(it)else it},1,"A"),onBattery)
-            SmartHomeMetric.REMAINING->HudField(if(live==null&&shown!=null)"上次容量" else "剩余容量",hudValue(shown?.remaining,1,"Ah"),onBattery)
-            SmartHomeMetric.DELTA->HudField(if(live==null&&shown!=null)"上次压差" else "电芯压差",hudValue(shown?.delta?.toDouble(),0,"mV"),onBattery,live!=null&&Reminder.DELTA in data.d.reminders)
-            SmartHomeMetric.TEMPERATURE->HudField(if(live==null&&shown!=null)"上次温度" else "电池温度",hudValue(shown?.let{(it.temperatures+listOf(it.mos,it.balanceTemp)).maxOrNull()?.toDouble()},0,"°C"),onBattery,live!=null&&Reminder.TEMP in data.d.reminders)
+            SmartHomeMetric.POWER->if(isCharging)null else HudField("功率",hudValue(live?.power?.div(1000.0),2,"kW"),onInstrument)
+            SmartHomeMetric.VOLTAGE->HudField("总电压",hudValue(shown?.voltage,1,"V"),onBattery,muted=live==null)
+            SmartHomeMetric.CURRENT->HudField(if(flowing)"充电电流" else "电流",hudValue(live?.current?.let{if(flowing)abs(it)else it},1,"A"),onBattery)
+            SmartHomeMetric.REMAINING->HudField("剩余容量",hudValue(shown?.remaining,1,"Ah"),onBattery,muted=live==null)
+            SmartHomeMetric.DELTA->HudField("电芯压差",hudValue(shown?.delta?.toDouble(),0,"mV"),onBattery,live!=null&&Reminder.DELTA in data.d.reminders,muted=live==null)
+            SmartHomeMetric.TEMPERATURE->HudField("电池温度",hudValue(shown?.let{(it.temperatures+listOf(it.mos,it.balanceTemp)).maxOrNull()?.toDouble()},0,"°C"),onBattery,live!=null&&Reminder.TEMP in data.d.reminders,muted=live==null)
         }
     }
-    // Place readings in the empty space above the bars/seat and below the wheels, never on a separate card.
+    // One portrait HUD: the image, ring and six metric anchors share the same bounds.
+    // The side scrims protect legibility without adding cards or reserving a second data grid.
     Column(Modifier.fillMaxWidth().testTag("home-vehicle-hud"),horizontalAlignment=Alignment.CenterHorizontally){
         BoxWithConstraints(Modifier.fillMaxWidth(),contentAlignment=Alignment.TopCenter){
             val width=maxWidth.coerceAtMost(500.dp)
-            val compact=width<340.dp||LocalDensity.current.fontScale>1.2f
-            val artWidth=width*(if(compact).86f else .91f)
+            val fontScale=LocalDensity.current.fontScale
+            val compact=width<340.dp||fontScale>1.2f
+            val artWidth=width*(if(compact).84f else .90f)
             val artHeight=artWidth*.945f
-            Column(Modifier.width(width).then(if(showMetrics)Modifier.testTag("home-battery")else Modifier),verticalArrangement=Arrangement.spacedBy(2.dp)){
+            val rowHeight=if(compact) (52.dp*fontScale.coerceAtLeast(1f)) else 52.dp
+            val topHeight=if(compact) (68.dp*fontScale.coerceAtLeast(1f)) else 68.dp
+            val anchors=if(showMetrics)fields else emptyList()
+            val rowCount=(anchors.size+1)/2
+            val stageHeight=if(showMetrics)maxOf(artHeight+36.dp,topHeight+rowHeight*rowCount+12.dp)else artHeight
+            val artTop=(stageHeight-artHeight).coerceAtLeast(0.dp)
+            val backdrop=MaterialTheme.colorScheme.background
+            Box(Modifier.width(width).height(stageHeight).then(if(showMetrics)Modifier.testTag("home-battery")else Modifier)){
+                Box(Modifier.align(Alignment.TopCenter).offset(y=artTop).size(artWidth,artHeight)){
+                    Canvas(Modifier.fillMaxSize()){
+                        val r=size.minDimension*.44f
+                        val center=Offset(size.width*.54f,size.height*.48f)
+                        drawCircle(Brush.radialGradient(listOf(tone.copy(alpha=.21f),tone.copy(alpha=0f)),center,r*1.18f),r*1.18f,center)
+                        drawCircle(tone.copy(alpha=.12f),r,center,style=Stroke(width=12.dp.toPx()))
+                        drawCircle(tone.copy(alpha=.35f),r*1.08f,center,style=Stroke(width=1.dp.toPx()))
+                        drawOval(tone.copy(alpha=.09f),Offset(size.width*.10f,size.height*.89f),androidx.compose.ui.geometry.Size(size.width*.82f,size.height*.075f))
+                    }
+                    HudArt(artWidth,Modifier.fillMaxSize())
+                }
                 if(showMetrics){
-                    Row(Modifier.fillMaxWidth().padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
+                    Row(Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(horizontal=4.dp),verticalAlignment=Alignment.Top,horizontalArrangement=Arrangement.SpaceBetween){
                         if(primary!=null)HudPrimary(primary,Modifier.weight(1f))else Spacer(Modifier.weight(1f))
                         HudSoc(soc,onBattery)
                     }
-                    data.batteryTitle?.let{Text(it,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)}
-                }
-                val upper=if(showMetrics)fields.take(4)else emptyList()
-                val lower=if(showMetrics)fields.drop(4)else emptyList()
-                if(compact&&upper.isNotEmpty())HudRows(upper)
-                // Normal portrait: upper metrics occupy the unused corners beside the handlebars.
-                val inset=if(!compact&&upper.isNotEmpty())62.dp else 0.dp
-                Box(Modifier.fillMaxWidth().height(artHeight+inset)){
-                    Box(Modifier.align(Alignment.BottomCenter).size(artWidth,artHeight)){
-                        Canvas(Modifier.fillMaxSize()){
-                            val r=size.minDimension*.44f
-                            val center=Offset(size.width*.54f,size.height*.48f)
-                            drawCircle(Brush.radialGradient(listOf(tone.copy(alpha=.21f),tone.copy(alpha=0f)),center,r*1.18f),r*1.18f,center)
-                            drawCircle(tone.copy(alpha=.12f),r,center,style=Stroke(width=12.dp.toPx()))
-                            drawCircle(tone.copy(alpha=.35f),r*1.08f,center,style=Stroke(width=1.dp.toPx()))
-                            drawOval(tone.copy(alpha=.09f),Offset(size.width*.10f,size.height*.89f),androidx.compose.ui.geometry.Size(size.width*.82f,size.height*.075f))
-                        }
-                        HudArt(artWidth,Modifier.fillMaxSize())
+                    anchors.forEachIndexed{i,field->
+                        val right=i%2==1
+                        val y=topHeight+if(rowCount<=1) 0.dp else (stageHeight-topHeight-rowHeight-8.dp).coerceAtLeast(0.dp)*(i/2).toFloat()/(rowCount-1).toFloat()
+                        val brush=if(right)Brush.horizontalGradient(listOf(Color.Transparent,backdrop.copy(alpha=.90f),backdrop.copy(alpha=.96f)))
+                            else Brush.horizontalGradient(listOf(backdrop.copy(alpha=.96f),backdrop.copy(alpha=.90f),Color.Transparent))
+                        HudMetric(field,Modifier.align(if(right)Alignment.TopEnd else Alignment.TopStart).offset(y=y)
+                            .width(width*(if(compact).34f else .30f)).background(brush).padding(horizontal=4.dp)
+                            .testTag("home-hud-field-"+i),right,compact)
                     }
-                    if(!compact&&upper.isNotEmpty()){
-                        Row(Modifier.fillMaxWidth().padding(horizontal=4.dp),horizontalArrangement=Arrangement.SpaceBetween){
-                            Column(Modifier.width(width*.35f),verticalArrangement=Arrangement.spacedBy(5.dp)){
-                                upper.filterIndexed{i,_->i%2==0}.forEach{HudMetric(it,Modifier.fillMaxWidth())}
-                            }
-                            Column(Modifier.width(width*.35f),horizontalAlignment=Alignment.End,verticalArrangement=Arrangement.spacedBy(5.dp)){
-                                upper.filterIndexed{i,_->i%2==1}.forEach{HudMetric(it,Modifier.fillMaxWidth(),true)}
-                            }
-                        }
-                    }
-                }
-                if(lower.isNotEmpty())HudRows(lower)
-                if(showMetrics){
-                    val note=if(live!=null)"实时 BMS" else if(saved!=null)"电池历史快照" else "未连接 · 暂无实测"
-                    Row(Modifier.fillMaxWidth().padding(horizontal=4.dp),horizontalArrangement=Arrangement.SpaceBetween){
-                        Text(note,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                        if(live==null&&saved!=null)Text("更新 "+homeTime(saved.capturedAt),fontSize=10.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    TextButton(onClick=onEnergy,modifier=Modifier.testTag("home-energy").align(Alignment.End),contentPadding=PaddingValues(horizontal=4.dp,vertical=0.dp)){Text("动态续航与能量 ›",fontSize=11.sp)}
                 }
             }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
+            Column(Modifier.weight(1f)){
+                data.batteryTitle?.let{Text(it,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)}
+                if(scene!=SmartHomeScene.OFFLINE)Text(scene.title,Modifier.testTag("smart-home-scene"),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
+            }
+            if(showMetrics)Text("续航详情 ›",Modifier.testTag("home-energy").clickable(onClick=onEnergy).padding(vertical=6.dp),fontSize=11.sp,color=MaterialTheme.colorScheme.primary)
         }
     }
 }
@@ -146,7 +147,7 @@ private fun hudValue(n:Double?,digits:Int,unit:String)=if(n==null||!n.isFinite()
 @Composable private fun HudPrimary(field:HudField,modifier:Modifier){
     Column(modifier.clickable(onClick=field.action)){
         Text(field.label,fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=2)
-        Text(field.value,fontSize=33.sp,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.onSurface,maxLines=1,overflow=TextOverflow.Ellipsis)
+        Text(field.value,fontSize=33.sp,fontWeight=FontWeight.Bold,color=if(field.muted)MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,maxLines=1,overflow=TextOverflow.Ellipsis)
     }
 }
 @Composable private fun HudSoc(soc:HomeHudSoc,onBattery:()->Unit){
@@ -164,7 +165,7 @@ private fun hudValue(n:Double?,digits:Int,unit:String)=if(n==null||!n.isFinite()
         HomeHudSocSource.HISTORY->"上次电量"
         else->"暂无电量"
     }
-    Column(Modifier.widthIn(max=122.dp).clickable(onClick=onBattery).testTag("home-hud-soc"),horizontalAlignment=Alignment.CenterHorizontally){
+    Column(Modifier.widthIn(max=94.dp).clickable(onClick=onBattery).testTag("home-hud-soc").semantics{contentDescription=(if(stale&&pct!=null)label+" · 已过期/时间未知" else label)},horizontalAlignment=Alignment.CenterHorizontally){
         Box(Modifier.size(68.dp),contentAlignment=Alignment.Center){
             Canvas(Modifier.fillMaxSize()){
                 val stroke=4.dp.toPx()
@@ -188,21 +189,14 @@ private fun hudValue(n:Double?,digits:Int,unit:String)=if(n==null||!n.isFinite()
                 }
             }
         }
-        Text(if(stale&&pct!=null)label+" · 已过期/时间未知" else label,fontSize=10.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,textAlign=TextAlign.Center,maxLines=3,overflow=TextOverflow.Ellipsis)
     }
 }
-@Composable private fun HudMetric(field:HudField,modifier:Modifier,end:Boolean=false){
+@Composable private fun HudMetric(field:HudField,modifier:Modifier,end:Boolean=false,compact:Boolean=false){
     Column(modifier.clickable(onClick=field.action).padding(vertical=1.dp),horizontalAlignment=if(end)Alignment.End else Alignment.Start){
         Text(field.label,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=2)
-        Text(field.value,fontSize=19.sp,fontWeight=FontWeight.SemiBold,color=if(field.warning)metricToneColor(MetricTone.ORANGE) else MaterialTheme.colorScheme.onSurface,maxLines=1,overflow=TextOverflow.Ellipsis)
-    }
-}
-@Composable private fun HudRows(fields:List<HudField>){
-    fields.chunked(2).forEach{group->
-        Row(Modifier.fillMaxWidth().padding(horizontal=4.dp),horizontalArrangement=Arrangement.spacedBy(12.dp)){
-            group.forEachIndexed{i,field->HudMetric(field,Modifier.weight(1f),i==1)}
-            if(group.size==1)Spacer(Modifier.weight(1f))
-        }
+        Text(field.value,fontSize=if(compact)15.sp else 17.sp,fontWeight=FontWeight.SemiBold,
+            color=if(field.warning)metricToneColor(MetricTone.ORANGE) else if(field.muted||field.value=="—")MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+            maxLines=1,overflow=TextOverflow.Ellipsis)
     }
 }
 
