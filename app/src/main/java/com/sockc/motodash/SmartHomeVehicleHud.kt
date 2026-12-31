@@ -14,6 +14,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -81,7 +82,7 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
                 if(showMetrics){
                     Row(Modifier.fillMaxWidth().padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
                         if(primary!=null)HudPrimary(primary,Modifier.weight(1f))else Spacer(Modifier.weight(1f))
-                        HudSoc(soc,tone,onBattery)
+                        HudSoc(soc,onBattery)
                     }
                     data.batteryTitle?.let{Text(it,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)}
                 }
@@ -148,8 +149,15 @@ private fun hudValue(n:Double?,digits:Int,unit:String)=if(n==null||!n.isFinite()
         Text(field.value,fontSize=33.sp,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.onSurface,maxLines=1,overflow=TextOverflow.Ellipsis)
     }
 }
-@Composable private fun HudSoc(soc:HomeHudSoc,tone:Color,onBattery:()->Unit){
+@Composable private fun HudSoc(soc:HomeHudSoc,onBattery:()->Unit){
     val pct=soc.percent
+    val stale=soc.stale(System.currentTimeMillis())
+    val tone=when{
+        stale->MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha=.68f)
+        soc.source==HomeHudSocSource.BMS->Color(0xff28b98a)
+        soc.source==HomeHudSocSource.CLOUD->Color(0xff479bdd)
+        else->MaterialTheme.colorScheme.onSurfaceVariant
+    }
     val label=when(soc.source){
         HomeHudSocSource.BMS->"BMS 实时"
         HomeHudSocSource.CLOUD->if(soc.at!=null)"云端 · "+homeTime(soc.at) else "云端 · 上报时间未知"
@@ -165,9 +173,22 @@ private fun hudValue(n:Double?,digits:Int,unit:String)=if(n==null||!n.isFinite()
                 drawArc(tone.copy(alpha=.16f),0f,360f,false,origin,extent,style=Stroke(stroke))
                 if(pct!=null)drawArc(tone,-90f,pct*3.6f,false,origin,extent,style=Stroke(stroke,cap=StrokeCap.Round))
             }
-            Text(pct?.let{"$it%"}?:"—",fontSize=21.sp,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.onSurface,maxLines=1)
+            Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(1.dp)){
+                Text(pct?.let{"$it%"}?:"—",fontSize=21.sp,fontWeight=FontWeight.Bold,color=tone,maxLines=1)
+                if(soc.source==HomeHudSocSource.CLOUD)Canvas(Modifier.size(17.dp,12.dp).testTag("home-hud-cloud")){
+                    val x=size.width;val y=size.height
+                    val cloud=Path().apply{
+                        moveTo(.24f*x,.88f*y)
+                        cubicTo(.02f*x,.88f*y,.02f*x,.42f*y,.28f*x,.39f*y)
+                        cubicTo(.33f*x,.05f*y,.68f*x,.02f*y,.76f*x,.42f*y)
+                        cubicTo(1.03f*x,.41f*y,1.02f*x,.88f*y,.78f*x,.88f*y)
+                        close()
+                    }
+                    drawPath(cloud,tone,style=Stroke(width=1.4.dp.toPx(),cap=StrokeCap.Round))
+                }
+            }
         }
-        Text(label,fontSize=10.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,textAlign=TextAlign.Center,maxLines=2,overflow=TextOverflow.Ellipsis)
+        Text(if(stale&&pct!=null)label+" · 已过期/时间未知" else label,fontSize=10.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,textAlign=TextAlign.Center,maxLines=3,overflow=TextOverflow.Ellipsis)
     }
 }
 @Composable private fun HudMetric(field:HudField,modifier:Modifier,end:Boolean=false){
@@ -183,4 +204,9 @@ private fun hudValue(n:Double?,digits:Int,unit:String)=if(n==null||!n.isFinite()
             if(group.size==1)Spacer(Modifier.weight(1f))
         }
     }
+}
+
+/** No content provider is wired in RC1, so this slot creates no UI or blank area. */
+@Composable internal fun HomeCloudControlsBetweenVehicleAndHistory(vehicle:AssetId?,slot:HomeCloudControlSlot?,content:(@Composable (HomeCloudControlSlot)->Unit)?=null){
+    if(vehicle!=null&&slot!=null&&slot.vehicle==vehicle&&slot.capabilities.isNotEmpty()&&content!=null)content(slot)
 }

@@ -97,7 +97,7 @@ internal data class HomeData(
     val trip:SessionRecord?=null,val liveCharge:SessionRecord?=null,val history:SessionHistory=SessionHistory(),
     val rows:List<SessionRecord> = emptyList(),val bills:Map<String,ChargeBill> = emptyMap(),val links:Map<String,ChargeLink> = emptyMap(),val unread:Int=0,val notices:List<NoticeEntry> = emptyList(), val multiVehicle:Boolean=false,
     val batteryTitle:String?=null,val assetScoped:Boolean=false,val assetKey:String?=pack,val observationAt:Long=0L,
-    val vehicleId:AssetId?=null,val batteryId:AssetId?=null,val cloudSoc:HomeCloudSoc?=null
+    val vehicleId:AssetId?=null,val batteryId:AssetId?=null,val cloudSoc:HomeCloudSoc?=null,val cloudControls:HomeCloudControlSlot?=null
 )
 @Composable internal fun HomeOverview(data:HomeData,onDevices:()->Unit,onBattery:()->Unit,onEnergy:()->Unit,onCharge:()->Unit,onRide:()->Unit,
     onAlarms:()->Unit,onInstrument:()->Unit,onOverlay:()->Unit,onNotices:()->Unit=onAlarms,onDeviceFocus:(String)->Unit={onDevices()},onCurves:()->Unit={},onCapacity:()->Unit=onBattery){
@@ -383,6 +383,8 @@ internal enum class HomeMonitorPage(val title:String){OVERVIEW("首页"),INSTRUM
         CapacityHomePrompt(data.pack,data.battery!=null,data.prefs.ratedAh)
         val modules=layout.modules(scene.name)
         SmartHomeVehicleHud(data,layout,scene,SmartHomeModule.BATTERY in modules,onBattery,onEnergy,onInstrument,onCharge)
+        // Future authorized controls sit between the vehicle and riding/history modules.
+        HomeCloudControlsBetweenVehicleAndHistory(data.vehicleId,data.cloudControls)
         SmartHomeParkingProvider(data,showEvidence=modules.any{it==SmartHomeModule.RECENT||(it==SmartHomeModule.PARKING&&scene==SmartHomeScene.PARKED)}){
         modules.forEach{module->
             key(module){

@@ -7,7 +7,14 @@ internal data class HomeCloudSoc(
     val reportedAt:Long?,val queriedAt:Long
 )
 internal enum class HomeHudSocSource { BMS, CLOUD, HISTORY, NONE }
-internal data class HomeHudSoc(val percent:Int?,val source:HomeHudSocSource,val at:Long?=null)
+internal data class HomeHudSoc(val percent:Int?,val source:HomeHudSocSource,val at:Long?=null){
+    /** Freshness is about the measurement/report, never the cloud query. */
+    fun stale(now:Long):Boolean=when(source){
+        HomeHudSocSource.BMS->false // caller supplies only fresh BMS frames
+        HomeHudSocSource.CLOUD,HomeHudSocSource.HISTORY->at==null||at<=0||at>now||now-at>=2L*60*60*1000
+        HomeHudSocSource.NONE->true
+    }
+}
 
 internal object HomeHudSocPolicy {
     /** Future client may ask only while the home is visible and BLE is genuinely offline.

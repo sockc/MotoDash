@@ -15,6 +15,15 @@ class HomeHudSocPolicyTest{
         assertTrue(HomeHudSocPolicy.mayQuery(true,false,15_000,false))
         assertTrue(HomeHudSocPolicy.mayQuery(true,false,0,true))
     }
+    @Test fun anyHistoricalSourceExpiresAtTwoHours(){
+        val now=10_000_000L
+        for(source in listOf(HomeHudSocSource.CLOUD,HomeHudSocSource.HISTORY)){
+            assertFalse(HomeHudSoc(78,source,now-7_199_999).stale(now))
+            assertTrue(HomeHudSoc(78,source,now-7_200_000).stale(now))
+            assertTrue(HomeHudSoc(78,source,null).stale(now))
+        }
+        assertFalse(HomeHudSoc(78,HomeHudSocSource.BMS).stale(now))
+    }
     @Test fun offlineCloudOnlyForMatchingAssetAndReportTimeNotQueryTime(){
         assertEquals(HomeHudSoc(78,HomeHudSocSource.CLOUD,100),HomeHudSocPolicy.select(null,false,v,b,cloud,65,90,200))
         assertEquals(HomeHudSoc(78,HomeHudSocSource.CLOUD,null),HomeHudSocPolicy.select(null,false,v,b,cloud.copy(reportedAt=null),65,90,200))
