@@ -215,6 +215,7 @@ internal object SmartHomeLayoutStore{
                 Text("当前安全警告不可隐藏。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+        HomeFxThemeSettings()
         Text("模块显示与排序",fontWeight=FontWeight.Medium)
         if(layout.smart)Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp)){
             SmartHomeLayoutGroup.entries.forEach{g->FilterChip(chosen==g,{group=g.name},label={Text(g.title)},modifier=Modifier.testTag("home-layout-scene-"+g.name))}
