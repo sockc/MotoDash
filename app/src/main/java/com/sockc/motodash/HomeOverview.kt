@@ -136,7 +136,7 @@ internal data class HomeData(
     Column(Modifier.fillMaxSize(),verticalArrangement=Arrangement.spacedBy(4.dp)){
         if(layoutOpen){
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(configScroll)){
-                SmartHomeLayoutSettings{layoutOpen=false}
+                SmartHomeLayoutSettings(data.vehicleId,data.vehicleTitle,data.d.aaConnected){layoutOpen=false}
                 TextButton(onClick={diagnosticOpen=true},modifier=Modifier.fillMaxWidth().testTag("home-scene-diagnostic")){Text("智能首页诊断")}
             }
         }else{
@@ -375,8 +375,9 @@ internal enum class HomeMonitorPage(val title:String){OVERVIEW("首页"),INSTRUM
         SmartHomeSafety(data,onAlarms,onNotices)
         // User-actionable capacity prompts are independent of module customization.
         CapacityHomePrompt(data.pack,data.battery!=null,data.prefs.ratedAh)
-        val modules=layout.modules(scene.name)
-        SmartHomeVehicleHud(data,layout,scene,SmartHomeModule.BATTERY in modules,onBattery,onEnergy,onInstrument,onCharge,evidence)
+        val completed=HomeSceneUi.recentCompletion(data,evidence,System.currentTimeMillis())
+        val modules=HomeSceneUi.modules(layout,scene,evidence,completed)
+        SmartHomeVehicleHud(data,layout,scene,SmartHomeModule.BATTERY in modules,onBattery,onEnergy,onInstrument,onCharge,evidence,completed)
         // Future authorized controls sit between the vehicle and riding/history modules.
         HomeCloudControlsBetweenVehicleAndHistory(data.vehicleId,data.cloudControls)
         SmartHomeParkingProvider(data,showEvidence=modules.any{it==SmartHomeModule.RECENT||(it==SmartHomeModule.PARKING&&scene==SmartHomeScene.PARKED)}){
@@ -387,11 +388,12 @@ internal enum class HomeMonitorPage(val title:String){OVERVIEW("首页"),INSTRUM
                     SmartHomeModule.PREPARATION->if(scene in setOf(SmartHomeScene.APPROACHING,SmartHomeScene.PREPARING))SmartHomePreparation(data,evidence,presence,onDiagnostic)
                     SmartHomeModule.RIDE->if(scene in setOf(SmartHomeScene.RIDING,SmartHomeScene.TEMPORARY_STOP)||data.trip!=null)SmartHomeRideCard(data,showCore=SmartHomeModule.BATTERY !in modules||scene !in setOf(SmartHomeScene.RIDING,SmartHomeScene.TEMPORARY_STOP),onRide=onRide)
                     SmartHomeModule.PARKING->if(scene==SmartHomeScene.PARKED)SmartHomeParkingCard(data,onLastRide)
-                    SmartHomeModule.CHARGE->if(scene in setOf(SmartHomeScene.CHARGING,SmartHomeScene.CHARGE_PAUSED)||data.liveCharge!=null)SmartHomeChargeCard(data,onCharge)
+                    SmartHomeModule.CHARGE->if(completed?.kind==SessionKind.CHARGE)SmartHomeCompletionCard(completed,data,onCharge)
+                        else if(scene in setOf(SmartHomeScene.CHARGING,SmartHomeScene.CHARGE_PAUSED)||data.liveCharge!=null)SmartHomeChargeCard(data,onCharge)
                     SmartHomeModule.CAPACITY->SmartHomeCapacityCard(data,onCapacity)
                     SmartHomeModule.SHORTCUTS->SmartHomeShortcuts(data,layout,onDevices,onBattery,onEnergy,onCharge,onRide,onInstrument,onOverlay,onCurves)
                     SmartHomeModule.TODAY->SmartHomeTodayCard(data,onRide)
-                    SmartHomeModule.RECENT->SmartHomeRecentCard(data,onLastRide)
+                    SmartHomeModule.RECENT->if(completed?.kind==SessionKind.RIDE)SmartHomeCompletionCard(completed,data,onLastRide)else SmartHomeRecentCard(data,onLastRide)
                 }
             }
         }
