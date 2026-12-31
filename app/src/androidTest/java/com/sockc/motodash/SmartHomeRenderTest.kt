@@ -48,6 +48,7 @@ class SmartHomeRenderTest{
     }
     private fun save(name:String){
         if(android.os.Build.VERSION.SDK_INT<29)return
+        compose.waitUntil(5000){runCatching{compose.onNodeWithTag("home-vehicle-image").assertExists()}.isSuccess}
         val bitmap=compose.onNodeWithTag("smart-home-render-root").captureToImage().asAndroidBitmap()
         val resolver=InstrumentationRegistry.getInstrumentation().targetContext.contentResolver
         val values=android.content.ContentValues().apply{

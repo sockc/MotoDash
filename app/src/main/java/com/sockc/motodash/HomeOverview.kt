@@ -96,7 +96,8 @@ internal data class HomeData(
     val speed:Double?=null,val speedEstimated:Boolean=false,val prefs:RidePreferences=RidePreferences(),
     val trip:SessionRecord?=null,val liveCharge:SessionRecord?=null,val history:SessionHistory=SessionHistory(),
     val rows:List<SessionRecord> = emptyList(),val bills:Map<String,ChargeBill> = emptyMap(),val links:Map<String,ChargeLink> = emptyMap(),val unread:Int=0,val notices:List<NoticeEntry> = emptyList(), val multiVehicle:Boolean=false,
-    val batteryTitle:String?=null,val assetScoped:Boolean=false,val assetKey:String?=pack,val observationAt:Long=0L
+    val batteryTitle:String?=null,val assetScoped:Boolean=false,val assetKey:String?=pack,val observationAt:Long=0L,
+    val vehicleId:AssetId?=null,val batteryId:AssetId?=null,val cloudSoc:HomeCloudSoc?=null
 )
 @Composable internal fun HomeOverview(data:HomeData,onDevices:()->Unit,onBattery:()->Unit,onEnergy:()->Unit,onCharge:()->Unit,onRide:()->Unit,
     onAlarms:()->Unit,onInstrument:()->Unit,onOverlay:()->Unit,onNotices:()->Unit=onAlarms,onDeviceFocus:(String)->Unit={onDevices()},onCurves:()->Unit={},onCapacity:()->Unit=onBattery){
@@ -277,81 +278,6 @@ internal enum class HomeMonitorPage(val title:String){OVERVIEW("首页"),INSTRUM
         if(recovery!=null)Text("异常已观察恢复 · "+recovery.kind.label,fontSize=11.sp,color=metricToneColor(MetricTone.GREEN),modifier=Modifier.testTag("home-recovery"))
     }
 }
-@Composable private fun SmartHomeBattery(data:HomeData,layout:SmartHomeLayout,scene:SmartHomeScene,onBattery:()->Unit,onEnergy:()->Unit){
-    val live=data.battery!=null
-    val shown=data.battery?:data.snapshot?.battery
-    val display=data.display?.takeIf{shown!=null}
-    val soc=display?.soc?:shown?.soc?.toDouble()
-    val remaining=display?.remaining?:shown?.remaining
-    val tone=if(live)MetricTone.NORMAL else MetricTone.MUTED
-    val socTone=MetricColorEngine.soc(soc,data.battery?.soc?.toDouble(),!live||display?.offline==true,data.battery?.protection?.let{it!=0L}==true,dynamicMetricColors())
-    val cardTitle=when(scene){SmartHomeScene.RIDING,SmartHomeScene.TEMPORARY_STOP->"骑行实时数据";SmartHomeScene.CHARGING,SmartHomeScene.CHARGE_PAUSED->"充电实时数据";SmartHomeScene.PARKED->"停车电池状态";else->"电池概况"}
-    HomeCard(cardTitle,"home-battery",onBattery){
-        if(scene in setOf(SmartHomeScene.RIDING,SmartHomeScene.TEMPORARY_STOP)){
-            val source=when{data.speed==null->"速度暂无有效数据";data.speedEstimated->"预估时速 · 不计入统计";else->data.d.speedSource?.label?:"速度来源待确认"}
-            Row(Modifier.fillMaxWidth()){
-                HomeMetric(source,homeNum(data.speed,0)+" km/h",Modifier.weight(1f))
-                HomeMetric("实时功率",homeNum(data.battery?.power?.div(1000.0),2)+" kW",Modifier.weight(1f))
-            }
-        }
-        if(scene in setOf(SmartHomeScene.RIDING,SmartHomeScene.TEMPORARY_STOP)){
-            val ride=SmartHomeCardsPresentation.activeRide(data)
-            if(ride!=null)HomeSmall("本次 "+homeNum(ride.km,2)+" km · 实测净耗 "+homeNum(ride.netAh,2)+" Ah",tone)
-        }
-        if(scene==SmartHomeScene.PARKED){
-            smartHomeLastRide(data)?.let{r->HomeSmall("最近骑行结束 "+r.endSoc+"% · "+homeNum(r.evidence?.lastAh,2)+" Ah",tone)}
-        }
-        if(scene in setOf(SmartHomeScene.CHARGING,SmartHomeScene.CHARGE_PAUSED)){
-            val charge=SmartHomeEvidence.chargeRecord(data)
-            val measured=charge?.takeIf{it.seconds.isFinite()&&it.seconds>0}
-            Row(Modifier.fillMaxWidth()){
-                HomeMetric(if(live)"本次实测充入" else "末次实测充入",homeNum(measured?.chargeAh,2)+" Ah",Modifier.weight(1f),tone)
-                HomeMetric("实测电量",homeNum(measured?.chargeWh?.div(1000),3)+" kWh",Modifier.weight(1f),tone)
-            }
-            if(charge!=null&&charge.id !in data.bills)HomeSmall("外部充电来源待确认")
-        }
-        data.batteryTitle?.let{HomeSmall(it)}
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            Column(Modifier.weight(1f)){
-                Text((if(display?.estimated==true&&soc!=null)"≈" else "")+homeNum(soc,if(display?.estimated==true)1 else 0)+"%",fontSize=30.sp,fontWeight=FontWeight.Bold,color=metricToneColor(socTone),maxLines=1)
-                if(SmartHomeMetric.REMAINING in layout.metrics)HomeSmall(homeNum(remaining)+" / "+homeNum(data.prefs.ratedAh)+" Ah · 额定",tone)
-            }
-            if(SmartHomeMetric.RANGE in layout.metrics)Column(Modifier.weight(1f),horizontalAlignment=Alignment.End){
-                Text(homeNum(data.range.takeIf{shown!=null},0)+" km",fontSize=24.sp,fontWeight=FontWeight.Bold,color=metricToneColor(socTone),maxLines=1,overflow=TextOverflow.Ellipsis)
-                HomeSmall(if(live)"动态估算续航" else "历史电量估算",tone)
-            }
-        }
-        if(soc!=null)LinearProgressIndicator(progress={(soc/100).toFloat().coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth(),color=metricToneColor(socTone))
-        if(!live){
-            HomeSmall(if(shown!=null)"电池历史快照" else "未连接 · 暂无实测")
-            data.snapshot?.let{HomeSmall("更新 "+homeTime(it.capturedAt))}
-        }else HomeSmall(listOfNotNull(display?.source,display?.confidence?.label,(display?.at)?.let{"更新 "+homeTime(it)}).joinToString(" · ").ifEmpty{"实时 BMS"})
-        if(display?.estimated==true&&data.battery?.let{it.soc<=20||it.protection!=0L}==true)HomeSmall("BMS "+data.battery?.soc+"% · 安全优先",MetricTone.ORANGE)
-        val riding=scene in setOf(SmartHomeScene.RIDING,SmartHomeScene.TEMPORARY_STOP)
-        val extra=layout.metrics.filter{it !in setOf(SmartHomeMetric.REMAINING,SmartHomeMetric.RANGE)&&(!riding||it!=SmartHomeMetric.POWER)}
-        if(extra.isNotEmpty())Column(Modifier.fillMaxWidth().testTag("home-live-metrics")){
-            extra.chunked(3).forEach{row->
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                    row.forEach{metric->
-                        val value=when(metric){
-                            SmartHomeMetric.VOLTAGE->homeNum(shown?.voltage,2)+" V"
-                            SmartHomeMetric.CURRENT->homeNum(data.battery?.current,1)+" A"
-                            SmartHomeMetric.POWER->homeNum(data.battery?.power?.div(1000.0),2)+" kW"
-                            SmartHomeMetric.DELTA->homeNum(shown?.delta?.toDouble(),0)+" mV"
-                            SmartHomeMetric.TEMPERATURE->homeNum(shown?.let{(it.temperatures+listOf(it.mos,it.balanceTemp)).maxOrNull()?.toDouble()},0)+" °C"
-                            else->"—"
-                        }
-                        HomeMetric(metric.title,value,Modifier.weight(1f),if(live&&metric==SmartHomeMetric.DELTA&&Reminder.DELTA in data.d.reminders)MetricTone.ORANGE else tone)
-                    }
-                    repeat(3-row.size){Spacer(Modifier.weight(1f))}
-                }
-            }
-        }
-        Row(Modifier.fillMaxWidth().heightIn(min=40.dp).testTag("home-energy").clickable(onClick=onEnergy),verticalAlignment=Alignment.CenterVertically){
-            Text("动态续航与能量",fontSize=12.sp,color=MaterialTheme.colorScheme.primary,modifier=Modifier.weight(1f));Text("›",fontSize=17.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
 @Composable private fun SmartHomePrepRow(label:String,ready:Boolean,waiting:String="等待"){
     Row(Modifier.fillMaxWidth().heightIn(min=28.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
         Box(Modifier.size(7.dp).background(metricToneColor(if(ready)MetricTone.GREEN else MetricTone.MUTED),CircleShape))
@@ -456,11 +382,12 @@ internal enum class HomeMonitorPage(val title:String){OVERVIEW("首页"),INSTRUM
         // User-actionable capacity prompts are independent of module customization.
         CapacityHomePrompt(data.pack,data.battery!=null,data.prefs.ratedAh)
         val modules=layout.modules(scene.name)
+        SmartHomeVehicleHud(data,layout,scene,SmartHomeModule.BATTERY in modules,onBattery,onEnergy,onInstrument,onCharge)
         SmartHomeParkingProvider(data,showEvidence=modules.any{it==SmartHomeModule.RECENT||(it==SmartHomeModule.PARKING&&scene==SmartHomeScene.PARKED)}){
         modules.forEach{module->
             key(module){
                 when(module){
-                    SmartHomeModule.BATTERY->SmartHomeBattery(data,layout,scene,onBattery,onEnergy)
+                    SmartHomeModule.BATTERY->Unit // The vehicle HUD is always at the top; metric visibility remains configurable.
                     SmartHomeModule.PREPARATION->if(scene in setOf(SmartHomeScene.APPROACHING,SmartHomeScene.PREPARING))SmartHomePreparation(data,evidence,presence,onDiagnostic)
                     SmartHomeModule.RIDE->if(scene in setOf(SmartHomeScene.RIDING,SmartHomeScene.TEMPORARY_STOP)||data.trip!=null)SmartHomeRideCard(data,showCore=SmartHomeModule.BATTERY !in modules||scene !in setOf(SmartHomeScene.RIDING,SmartHomeScene.TEMPORARY_STOP),onRide=onRide)
                     SmartHomeModule.PARKING->if(scene==SmartHomeScene.PARKED)SmartHomeParkingCard(data,onLastRide)

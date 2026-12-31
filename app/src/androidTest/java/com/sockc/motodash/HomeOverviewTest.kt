@@ -63,6 +63,7 @@ class HomeOverviewTest{
         }
         compose.onNodeWithTag("home-alerts").assertExists()
         compose.onNodeWithTag("home-battery").assertDoesNotExist()
+        compose.onNodeWithTag("home-vehicle-hud").assertExists()
         compose.onNodeWithText("电芯压差提醒").assertExists().performClick()
         compose.runOnIdle{assertEquals(1,alarms)}
     }
