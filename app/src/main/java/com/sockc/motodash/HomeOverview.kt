@@ -135,7 +135,10 @@ internal data class HomeData(
     }
     Column(Modifier.fillMaxSize(),verticalArrangement=Arrangement.spacedBy(4.dp)){
         if(layoutOpen){
-            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(configScroll)){SmartHomeLayoutSettings{layoutOpen=false}}
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(configScroll)){
+                SmartHomeLayoutSettings{layoutOpen=false}
+                TextButton(onClick={diagnosticOpen=true},modifier=Modifier.fillMaxWidth().testTag("home-scene-diagnostic")){Text("智能首页诊断")}
+            }
         }else{
             SmartHomeHeader(data,onDevices,onDeviceFocus,onNotices){layoutOpen=true}
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(contentScroll).testTag("smart-home-scroll"),verticalArrangement=Arrangement.spacedBy(6.dp)){
@@ -259,10 +262,7 @@ internal enum class HomeMonitorPage(val title:String){OVERVIEW("首页"),INSTRUM
 }
 @Composable private fun SmartHomeSafety(data:HomeData,onAlarms:()->Unit,onNotices:()->Unit){
     val b=data.battery
-    if(b==null){
-        Text("离线 · 当前异常未知",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.testTag("home-safety-unknown"))
-        return
-    }
+    if(b==null)return // Connection indicators already show offline; no false healthy status.
     val active=remember(b,data.d.reminders){HomePresentation.active(b,data.d.reminders)}
     val rangeWarning=data.notices.firstOrNull{it.pack==data.pack&&it.open&&it.kind==NoticeKind.RANGE_LOW&&data.range!=null}
     if(active.isNotEmpty()||rangeWarning!=null){
@@ -372,12 +372,6 @@ internal enum class HomeMonitorPage(val title:String){OVERVIEW("首页"),INSTRUM
     onLayout:()->Unit={},onCapacity:()->Unit=onBattery,onLastRide:()->Unit=onRide,onDiagnostic:()->Unit={},includeHeader:Boolean=true){
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)){
         if(includeHeader)SmartHomeHeader(data,onDevices,onDeviceFocus,onNotices,onLayout)
-        Row(Modifier.fillMaxWidth().heightIn(min=32.dp),verticalAlignment=Alignment.CenterVertically){
-            Text(scene.title,Modifier.weight(1f).testTag("smart-home-scene"),fontSize=15.sp,fontWeight=FontWeight.SemiBold,color=MaterialTheme.colorScheme.onBackground)
-            TextButton(onClick=onDiagnostic,contentPadding=PaddingValues(horizontal=4.dp,vertical=0.dp)){Text("场景诊断",fontSize=11.sp)}
-        }
-        if(!layout.smart)HomeSmall("固定布局 · 不自动重排")
-        if(scene==SmartHomeScene.OFFLINE)HomeSmall(if(presence.enabled)"智能唤醒已开启 · "+presence.statusText else "智能唤醒未开启")
         SmartHomeSafety(data,onAlarms,onNotices)
         // User-actionable capacity prompts are independent of module customization.
         CapacityHomePrompt(data.pack,data.battery!=null,data.prefs.ratedAh)
