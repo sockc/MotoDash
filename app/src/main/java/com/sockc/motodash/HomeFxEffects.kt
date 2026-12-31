@@ -91,7 +91,7 @@ internal object HomeFxSettings{
 
 /** Single low-rate draw-only clock. Static image is a separate composable.
  * No animation frame subscription when hidden or in the background. */
-@Composable internal fun HomeFxRing(tone:Color,mode:HomeFxMode?,theme:HomeFxTheme,modifier:Modifier=Modifier){
+@Composable internal fun HomeFxRing(tone:Color,mode:HomeFxMode?,theme:HomeFxTheme,modifier:Modifier=Modifier,appearance:HomeVehicleAppearance=HomeVehicleAppearance()){
     val view=LocalView.current
     val c=LocalContext.current
     val owner=remember(view){view.findViewTreeLifecycleOwner()}
@@ -106,12 +106,12 @@ internal object HomeFxSettings{
     val allowed=remember(c){runCatching{Settings.Global.getFloat(c.contentResolver,Settings.Global.ANIMATOR_DURATION_SCALE,1f)>0f}.getOrDefault(false)}
     val running=mode!=null&&theme!=HomeFxTheme.OFF&&resumed&&visible&&allowed
     val phase=remember{mutableFloatStateOf(0f)}
-    LaunchedEffect(running,mode,theme){
+    LaunchedEffect(running,mode,theme,appearance.speed){
         phase.floatValue=0f
         if(running){
             val start=SystemClock.elapsedRealtime()
             while(true){
-                phase.floatValue=((SystemClock.elapsedRealtime()-start)%4000L)/4000f
+                phase.floatValue=(((SystemClock.elapsedRealtime()-start)*appearance.speed/100L)%4000L)/4000f
                 delay(HomeFxPolicy.FRAME_DELAY_MS)
             }
         }
@@ -120,12 +120,14 @@ internal object HomeFxSettings{
         val rect=coordinates.boundsInWindow()
         visible=coordinates.isAttached&&rect.width>0f&&rect.height>0f&&rect.height>=coordinates.size.height*.35f
     }.testTag(if(running)"home-fx-running" else "home-fx-static")){
+        val light=appearance.brightness/100f
+        val thickness=appearance.thickness/100f
         val r=size.minDimension*.44f
         val center=Offset(size.width*.54f,size.height*.48f)
-        drawCircle(Brush.radialGradient(listOf(tone.copy(alpha=.21f),tone.copy(alpha=0f)),center,r*1.18f),r*1.18f,center)
-        drawCircle(tone.copy(alpha=.12f),r,center,style=Stroke(width=12.dp.toPx()))
-        drawCircle(tone.copy(alpha=.35f),r*1.08f,center,style=Stroke(width=1.dp.toPx()))
-        drawOval(tone.copy(alpha=.09f),Offset(size.width*.10f,size.height*.89f),Size(size.width*.82f,size.height*.075f))
+        drawCircle(Brush.radialGradient(listOf(tone.copy(alpha=.21f*light),tone.copy(alpha=0f)),center,r*1.18f),r*1.18f,center)
+        drawCircle(tone.copy(alpha=.12f*light),r,center,style=Stroke(width=(12f*thickness).dp.toPx()))
+        drawCircle(tone.copy(alpha=.35f*light),r*1.08f,center,style=Stroke(width=1.dp.toPx()))
+        drawOval(tone.copy(alpha=.09f*light),Offset(size.width*.10f,size.height*.89f),Size(size.width*.82f,size.height*.075f))
         if(running){
             val t=phase.floatValue
             val wave=(.5+.5*sin(t*2*PI)).toFloat()
@@ -134,18 +136,18 @@ internal object HomeFxSettings{
             val extent=Size(rr*2,rr*2)
             when(theme){
                 HomeFxTheme.HALO->{
-                    drawCircle(tone.copy(alpha=.16f+wave*.32f),r*(.98f+wave*.07f),center,style=Stroke(width=(5f+wave*3f).dp.toPx()))
-                    drawCircle(tone.copy(alpha=.18f+wave*.26f),r*1.09f,center,style=Stroke(width=1.5.dp.toPx()))
+                    drawCircle(tone.copy(alpha=(.16f+wave*.32f)*light),r*(.98f+wave*.07f),center,style=Stroke(width=((5f+wave*3f)*thickness).dp.toPx()))
+                    drawCircle(tone.copy(alpha=(.18f+wave*.26f)*light),r*1.09f,center,style=Stroke(width=1.5.dp.toPx()))
                 }
                 HomeFxTheme.ARC->{
-                    drawArc(tone.copy(alpha=.22f),-90f,360f,false,origin,extent,style=Stroke(7.dp.toPx()))
-                    repeat(3){i->drawArc(tone.copy(alpha=.76f-i*.18f),t*360f+i*120f-90f,54f,false,origin,extent,style=Stroke(6.dp.toPx(),cap=StrokeCap.Round))}
+                    drawArc(tone.copy(alpha=.22f*light),-90f,360f,false,origin,extent,style=Stroke((7f*thickness).dp.toPx()))
+                    repeat(3){i->drawArc(tone.copy(alpha=(.76f-i*.18f)*light),t*360f+i*120f-90f,54f,false,origin,extent,style=Stroke((6f*thickness).dp.toPx(),cap=StrokeCap.Round))}
                 }
                 HomeFxTheme.PULSE->{
                     repeat(8){i->
                         val a=(t+i/8f)*2*PI
                         val pos=Offset(center.x+rr*cos(a).toFloat(),center.y+rr*sin(a).toFloat())
-                        drawCircle(tone.copy(alpha=.34f+(i%3)*.18f),(1.8f+(i%3)*.8f).dp.toPx(),pos)
+                        drawCircle(tone.copy(alpha=(.34f+(i%3)*.18f)*light),((1.8f+(i%3)*.8f)*thickness).dp.toPx(),pos)
                     }
                 }
                 HomeFxTheme.OFF->Unit
