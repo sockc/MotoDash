@@ -3,6 +3,7 @@ package com.sockc.motodash
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -39,18 +40,19 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
 
 /** Static vehicle image; low-rate phone-only ring is separately lifecycle-gated. */
 @Composable internal fun SmartHomeVehicleHud(data:HomeData,layout:SmartHomeLayout,scene:SmartHomeScene,showMetrics:Boolean,
-    onBattery:()->Unit,onEnergy:()->Unit,onInstrument:()->Unit,onCharge:()->Unit,evidence:SmartHomeEvidence?=null){
+    onBattery:()->Unit,onEnergy:()->Unit,onInstrument:()->Unit,onCharge:()->Unit,evidence:SmartHomeEvidence?=null,completed:SessionRecord?=null){
     val live=data.battery
     val saved=data.snapshot
     val shown=live?:saved?.battery
     val soc=HomeHudSocPolicy.select(live?.soc,data.d.active,data.vehicleId,data.batteryId,data.cloudSoc,
         saved?.battery?.soc,saved?.capturedAt,System.currentTimeMillis())
-    val isRiding=scene==SmartHomeScene.RIDING||scene==SmartHomeScene.TEMPORARY_STOP
-    val isCharging=scene==SmartHomeScene.CHARGING||scene==SmartHomeScene.CHARGE_PAUSED
+    val isRiding=(scene==SmartHomeScene.RIDING||scene==SmartHomeScene.TEMPORARY_STOP)&&completed==null&&(evidence==null||evidence.rideActive)
+    val isCharging=(scene==SmartHomeScene.CHARGING||scene==SmartHomeScene.CHARGE_PAUSED)&&completed==null&&(evidence==null||evidence.chargeActive||evidence.chargeAwaitingObservation)
     val flowing=scene==SmartHomeScene.CHARGING&&live?.current?.let{it<0}==true
-    val themes=rememberHomeFxThemes()
+    val appearance=rememberHomeAppearance(data.vehicleId)
+    val config=appearance.config
     val fxMode=HomeFxPolicy.mode(scene,evidence,live?.current,data.d.aaConnected)
-    val fxTheme=fxMode?.let{themes[it]}?:HomeFxTheme.OFF
+    val fxTheme=fxMode?.let{config.theme(it)}?:HomeFxTheme.OFF
     val tone=when(scene){
         SmartHomeScene.CHARGING->Color(0xff32bd92)
         SmartHomeScene.CHARGE_PAUSED->Color(0xffc79a4b)
@@ -58,6 +60,7 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
         SmartHomeScene.OFFLINE,SmartHomeScene.UNKNOWN->MaterialTheme.colorScheme.onSurfaceVariant
         else->Color(0xff9477d7)
     }
+    val ringTone=if(fxMode!=null)config.color.tint?:tone else tone
     val primary=when{
         isRiding->HudField(if(data.speedEstimated)"预估时速" else data.d.speedSource?.label?:"速度",
             hudValue(data.speed,0,"km/h"),onInstrument)
@@ -77,6 +80,8 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
             SmartHomeMetric.TEMPERATURE->HudField("电池温度",hudValue(shown?.let{(it.temperatures+listOf(it.mos,it.balanceTemp)).maxOrNull()?.toDouble()},0,"°C"),onBattery,live!=null&&Reminder.TEMP in data.d.reminders,muted=live==null)
         }
     }
+    val activeRide=SmartHomeCardsPresentation.activeRide(data).takeIf{isRiding&&evidence?.rideActive==true}
+    val sceneFields=fields+listOfNotNull(activeRide?.let{HudField("本次里程",hudValue(it.km.takeIf{_->it.seconds>0},2,"km"),onInstrument)})
     // One portrait HUD: the image, ring and six metric anchors share the same bounds.
     // The side scrims protect legibility without adding cards or reserving a second data grid.
     Column(Modifier.fillMaxWidth().testTag("home-vehicle-hud"),horizontalAlignment=Alignment.CenterHorizontally){
@@ -88,15 +93,15 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
             val artHeight=artWidth*.945f
             val rowHeight=if(compact) (52.dp*fontScale.coerceAtLeast(1f)) else 52.dp
             val topHeight=if(compact) (68.dp*fontScale.coerceAtLeast(1f)) else 68.dp
-            val anchors=if(showMetrics)fields else emptyList()
+            val anchors=if(showMetrics)sceneFields else emptyList()
             val rowCount=(anchors.size+1)/2
             val stageHeight=if(showMetrics)maxOf(artHeight+36.dp,topHeight+rowHeight*rowCount+12.dp)else artHeight
             val artTop=(stageHeight-artHeight).coerceAtLeast(0.dp)
             val backdrop=MaterialTheme.colorScheme.background
             Box(Modifier.width(width).height(stageHeight).then(if(showMetrics)Modifier.testTag("home-battery")else Modifier)){
-                Box(Modifier.align(Alignment.TopCenter).offset(y=artTop).size(artWidth,artHeight)){
-                    HomeFxRing(tone,fxMode,fxTheme,Modifier.fillMaxSize())
-                    HudArt(artWidth,Modifier.fillMaxSize())
+                Box(Modifier.align(Alignment.TopCenter).offset(y=artTop).size(artWidth,artHeight).clipToBounds()){
+                    HomeFxRing(ringTone,fxMode,fxTheme,Modifier.fillMaxSize(),config)
+                    HomeVehicleArt(data.vehicleId,appearance,artWidth,Modifier.align(Alignment.Center).offset(y=config.offset.dp).size(artWidth*(config.scale/100f),artHeight*(config.scale/100f)))
                 }
                 if(showMetrics){
                     // One continuous soft edge gradient replaces the conspicuous horizontal scrim seams.
@@ -118,7 +123,7 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
         Row(Modifier.fillMaxWidth().padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
             Column(Modifier.weight(1f)){
                 data.batteryTitle?.let{Text(it,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)}
-                if(scene!=SmartHomeScene.OFFLINE)Text(scene.title,Modifier.testTag("smart-home-scene"),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
+                HomeSceneUi.title(scene,evidence,completed)?.let{Text(it,Modifier.testTag("smart-home-scene"),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)}
             }
             if(showMetrics)Text("续航详情 ›",Modifier.testTag("home-energy").clickable(onClick=onEnergy).padding(vertical=6.dp),fontSize=11.sp,color=MaterialTheme.colorScheme.primary)
         }
@@ -147,19 +152,6 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
     }
 }
 private fun hudValue(n:Double?,digits:Int,unit:String)=if(n==null||!n.isFinite())"—" else homeNum(n,digits)+" "+unit
-
-@Composable private fun HudArt(width:Dp,modifier:Modifier){
-    val c=LocalContext.current
-    val pixels=with(LocalDensity.current){width.roundToPx()}
-    val sample=if(pixels<=645)2 else 1
-    val art by produceState<ImageBitmap?>(null,c,sample){
-        value=withContext(Dispatchers.IO){runCatching{
-            BitmapFactory.decodeResource(c.resources,R.drawable.home_fx_vehicle,BitmapFactory.Options().apply{inSampleSize=sample})
-                ?.asImageBitmap()
-        }.getOrNull()}
-    }
-    art?.let{Image(it,contentDescription="FX 幻影紫车辆外观",modifier=modifier.testTag("home-vehicle-image"),contentScale=ContentScale.Fit)}
-}
 
 @Composable private fun HudPrimary(field:HudField,modifier:Modifier){
     Column(modifier.clickable(onClick=field.action)){
