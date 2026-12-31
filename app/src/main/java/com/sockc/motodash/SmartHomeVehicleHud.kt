@@ -37,9 +37,9 @@ import kotlin.math.abs
 
 private data class HudField(val label:String,val value:String,val action:()->Unit,val warning:Boolean=false,val muted:Boolean=false)
 
-/** Static RC1 artwork; no frame clock, animation, remote request, BLE or AA callback. */
+/** Static vehicle image; low-rate phone-only ring is separately lifecycle-gated. */
 @Composable internal fun SmartHomeVehicleHud(data:HomeData,layout:SmartHomeLayout,scene:SmartHomeScene,showMetrics:Boolean,
-    onBattery:()->Unit,onEnergy:()->Unit,onInstrument:()->Unit,onCharge:()->Unit){
+    onBattery:()->Unit,onEnergy:()->Unit,onInstrument:()->Unit,onCharge:()->Unit,evidence:SmartHomeEvidence?=null){
     val live=data.battery
     val saved=data.snapshot
     val shown=live?:saved?.battery
@@ -48,6 +48,9 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
     val isRiding=scene==SmartHomeScene.RIDING||scene==SmartHomeScene.TEMPORARY_STOP
     val isCharging=scene==SmartHomeScene.CHARGING||scene==SmartHomeScene.CHARGE_PAUSED
     val flowing=scene==SmartHomeScene.CHARGING&&live?.current?.let{it<0}==true
+    val themes=rememberHomeFxThemes()
+    val fxMode=HomeFxPolicy.mode(scene,evidence,live?.current,data.d.aaConnected)
+    val fxTheme=fxMode?.let{themes[it]}?:HomeFxTheme.OFF
     val tone=when(scene){
         SmartHomeScene.CHARGING->Color(0xff32bd92)
         SmartHomeScene.CHARGE_PAUSED->Color(0xffc79a4b)
@@ -92,17 +95,12 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
             val backdrop=MaterialTheme.colorScheme.background
             Box(Modifier.width(width).height(stageHeight).then(if(showMetrics)Modifier.testTag("home-battery")else Modifier)){
                 Box(Modifier.align(Alignment.TopCenter).offset(y=artTop).size(artWidth,artHeight)){
-                    Canvas(Modifier.fillMaxSize()){
-                        val r=size.minDimension*.44f
-                        val center=Offset(size.width*.54f,size.height*.48f)
-                        drawCircle(Brush.radialGradient(listOf(tone.copy(alpha=.21f),tone.copy(alpha=0f)),center,r*1.18f),r*1.18f,center)
-                        drawCircle(tone.copy(alpha=.12f),r,center,style=Stroke(width=12.dp.toPx()))
-                        drawCircle(tone.copy(alpha=.35f),r*1.08f,center,style=Stroke(width=1.dp.toPx()))
-                        drawOval(tone.copy(alpha=.09f),Offset(size.width*.10f,size.height*.89f),androidx.compose.ui.geometry.Size(size.width*.82f,size.height*.075f))
-                    }
+                    HomeFxRing(tone,fxMode,fxTheme,Modifier.fillMaxSize())
                     HudArt(artWidth,Modifier.fillMaxSize())
                 }
                 if(showMetrics){
+                    // One continuous soft edge gradient replaces the conspicuous horizontal scrim seams.
+                    if(anchors.isNotEmpty())Box(Modifier.matchParentSize().background(Brush.horizontalGradient(0f to backdrop.copy(alpha=.72f),.18f to backdrop.copy(alpha=.12f),.29f to Color.Transparent,.71f to Color.Transparent,.82f to backdrop.copy(alpha=.12f),1f to backdrop.copy(alpha=.72f))))
                     Row(Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(horizontal=4.dp),verticalAlignment=Alignment.Top,horizontalArrangement=Arrangement.SpaceBetween){
                         if(primary!=null)HudPrimary(primary,Modifier.weight(1f))else Spacer(Modifier.weight(1f))
                         HudSoc(soc,onBattery)
@@ -110,10 +108,8 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
                     anchors.forEachIndexed{i,field->
                         val right=i%2==1
                         val y=topHeight+if(rowCount<=1) 0.dp else (stageHeight-topHeight-rowHeight-8.dp).coerceAtLeast(0.dp)*(i/2).toFloat()/(rowCount-1).toFloat()
-                        val brush=if(right)Brush.horizontalGradient(listOf(Color.Transparent,backdrop.copy(alpha=.90f),backdrop.copy(alpha=.96f)))
-                            else Brush.horizontalGradient(listOf(backdrop.copy(alpha=.96f),backdrop.copy(alpha=.90f),Color.Transparent))
                         HudMetric(field,Modifier.align(if(right)Alignment.TopEnd else Alignment.TopStart).offset(y=y)
-                            .width(width*(if(compact).34f else .30f)).background(brush).padding(horizontal=4.dp)
+                            .width(width*(if(compact).34f else .30f)).padding(horizontal=4.dp)
                             .testTag("home-hud-field-"+i),right,compact)
                     }
                 }
@@ -126,9 +122,30 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
             }
             if(showMetrics)Text("续航详情 ›",Modifier.testTag("home-energy").clickable(onClick=onEnergy).padding(vertical=6.dp),fontSize=11.sp,color=MaterialTheme.colorScheme.primary)
         }
+        if(showMetrics&&isCharging)HomeFxChargeTimes(data,evidence,scene)
     }
 }
 
+@Composable private fun HomeFxChargeTimes(data:HomeData,evidence:SmartHomeEvidence?,scene:SmartHomeScene){
+    val record=SmartHomeEvidence.chargeRecord(data)
+    val now=System.currentTimeMillis()
+    val b=data.battery
+    val mins=if(scene==SmartHomeScene.CHARGING&&evidence?.bmsLive==true&&evidence.chargeActive&&!evidence.chargePaused&&
+        !evidence.rideActive&&evidence.motion==SmartHomeMotion.STATIONARY&&record!=null&&b!=null)
+        HomeFxPolicy.remainingMinutes(b.capacity,b.remaining,b.current) else null
+    fun clock(at:Long)=java.text.SimpleDateFormat("MM-dd HH:mm",java.util.Locale.getDefault()).format(java.util.Date(at))
+    val start=record?.start?.takeIf{it in 1L..now}?.let{clock(it)}?:"—"
+    val duration=mins?.let{if(it/60>0)"${it/60}h ${it%60}m" else "${it}m"}?:"—"
+    val finish=mins?.let{clock(now+it*60000L)}?:"—"
+    Row(Modifier.fillMaxWidth().padding(horizontal=4.dp,vertical=4.dp).testTag("home-fx-charge-times"),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        listOf("开始充电" to start,"预计剩余" to duration,"预计充满" to finish).forEach{(label,value)->
+            Column(Modifier.weight(1f)){
+                Text(label,fontSize=10.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1)
+                Text(value,fontSize=13.sp,fontWeight=FontWeight.SemiBold,color=MaterialTheme.colorScheme.onSurface,maxLines=2)
+            }
+        }
+    }
+}
 private fun hudValue(n:Double?,digits:Int,unit:String)=if(n==null||!n.isFinite())"—" else homeNum(n,digits)+" "+unit
 
 @Composable private fun HudArt(width:Dp,modifier:Modifier){
