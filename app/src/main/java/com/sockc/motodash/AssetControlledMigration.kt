@@ -312,7 +312,7 @@ internal object AssetControlledMigration{
         }
         return LegacyDigest.sha(j.toString())
     }
-    private fun <T> snapshot(c:Context,dir:File,guard:()->Unit,action:(SQLiteDatabase,LegacyAssetSource)->T):T{
+    private fun <T> snapshot(c:Context,dir:File,guard:()->Unit,rawOnly:Boolean=false,action:(SQLiteDatabase,LegacyAssetSource)->T):T{
         // Independently drain both workers; do not nest calls to the two worker executors.
         SessionStore.backupAccess(c){Unit};BmsArchiveStore.backupAccess(c){Unit}
         guard()
@@ -321,7 +321,14 @@ internal object AssetControlledMigration{
             SQLiteDatabase.openOrCreateDatabase(tmp,null).use{archive->
                 BmsArchiveStore.backupAccess(c){db->AssetPreflightRunner.clone(db,archive,listOf("logs","cells","telemetry"))}
                 guard()
-                SessionStore.backupAccess(c){db->guard();action(db,LegacySqliteSource.forContext(c,db,archive))}
+                SessionStore.backupAccess(c){db->
+                    guard()
+                    // Rollback can establish raw-row identity without parsing a
+                    // damaged or changed setting/wallpaper. Never restore prefs.
+                    val source=if(rawOnly)LegacySqliteSource(db,archive,emptyMap(),LegacyDefaults(null,null,null,null,null,false))
+                        else LegacySqliteSource.forContext(c,db,archive)
+                    action(db,source)
+                }
             }
         }finally{SQLiteDatabase.deleteDatabase(tmp)}
     }
@@ -395,13 +402,17 @@ internal object AssetControlledMigration{
         val actual=runCatching{j.read()}.getOrNull()
         progress(c,"核验原始记录并撤销本次元数据")
         val presenceBefore=runCatching{presenceSha(c)}.getOrNull()
-        val before=snapshot(c,dir,guard){db,source->AssetControlledStage.rollback(db,source,actual,guard)}
-        val after=snapshot(c,dir,guard){db,source->
+        // Optional full fingerprints are informative, never a prerequisite for
+        // aborting metadata when settings or wallpaper are no longer readable.
+        val fullBefore=runCatching{snapshot(c,dir,guard){_,source->AssetControlledStage.proof(source).manifest.digest}}.getOrNull()
+        val before=snapshot(c,dir,guard,rawOnly=true){db,source->AssetControlledStage.rollback(db,source,actual,guard)}
+        snapshot(c,dir,guard,rawOnly=true){db,source->
             val p=AssetControlledStage.proof(source)
             check(AssetControlledStage.pristine(db)&&p.rawSha==before.rawSha){"原始记录校验失败，保持停采集"}
             p
         }
-        val settingsSame=before.manifest==after.manifest&&presenceBefore!=null&&runCatching{presenceSha(c)}.getOrNull()==presenceBefore
+        val fullAfter=runCatching{snapshot(c,dir,guard){_,source->AssetControlledStage.proof(source).manifest.digest}}.getOrNull()
+        val settingsSame=fullBefore!=null&&fullBefore==fullAfter&&presenceBefore!=null&&runCatching{presenceSha(c)}.getOrNull()==presenceBefore
         // Raw data is retained as-is; preferences/consent are never replayed from backup.
         guard();j.release()
         return "已安全撤销本次新增资产元数据并核验原始 SQLite 行不变："+before.rawSha+

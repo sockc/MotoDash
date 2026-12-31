@@ -75,7 +75,7 @@ class AssetControlledStageTest{
                 // A legitimate raw/settings change must not be rolled back to an old backup;
                 // retry is refused, but explicit metadata-only rollback preserves the current rows.
                 s.execSQL("INSERT INTO sessions VALUES ('newer',1.5)")
-                val changed=source(s,"newer-setting")
+                val changed=this@AssetControlledStageTest.source(s,"newer-setting")
                 assertTrue(runCatching{AssetControlledStage.stage(s,changed,original,profile,backup,t+3000)}.isFailure)
                 val before=AssetControlledStage.proof(changed)
                 assertEquals(before,AssetControlledStage.rollback(s,changed,original))
