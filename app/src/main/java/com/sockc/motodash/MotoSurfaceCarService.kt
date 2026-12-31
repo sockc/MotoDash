@@ -200,12 +200,15 @@ private class SurfaceProbeScreen(context:CarContext,initialTrace:SurfaceLifecycl
     private var artExecutor:java.util.concurrent.ExecutorService?=null
     private var artRequestedOptions:SurfaceAnimationOptions?=null
     private var artRequestedPack:String?=null
+    private var artRequestedViewport:SurfaceViewport?=null
+    private val fxSpriteCache=SurfaceFxSpriteCache()
+    private val fxBudget=SurfaceFxFrameBudget()
     private var artLastRequestAt:Long?=null
     private var pendingArtFailure=false
     private var animationPostAt:Long?=null
     private var animationPostKey:String?=null
     private var lastLayoutWide:Boolean?=null
-    private fun clearArt(){artWork.invalidate();artLastRequestAt=null;animationFrame=null;animationInterval=null;animationPostAt=null;animationPostKey=null;trace=trace.copy(animationScene="—",animationTheme="—",animationFps=null)}
+    private fun clearArt(){artWork.invalidate();artRequestedViewport=null;fxBudget.reset();artLastRequestAt=null;animationFrame=null;animationInterval=null;animationPostAt=null;animationPostKey=null;trace=trace.copy(animationScene="—",animationTheme="—",animationFps=null)}
     private fun optionalFailure(phase:String,t:Throwable){
         // Resource/class linkage failures and animation OOM are recoverable here;
         // do not swallow fatal VM/thread termination.
@@ -236,7 +239,7 @@ private class SurfaceProbeScreen(context:CarContext,initialTrace:SurfaceLifecycl
         val layout=SurfaceProbeLayout.calculate(width,height,dpi,visible,stable)
         return current(workerEpoch)&&surface?.isValid==true&&layout!=null&&touchArea==layout.bounds&&pages.available(layout.wide)
     }
-    private fun changed(changed:Boolean){if(changed){syncNativeTab();publish("页面切换");render()}}
+    private fun changed(changed:Boolean){if(changed){if(pages.page!=SurfacePage.DASH)clearArt();syncNativeTab();publish("页面切换");render()}}
     private var hostDark=true
     private var themeMode="auto"
     private var options=SurfaceOptions()
@@ -434,16 +437,23 @@ private class SurfaceProbeScreen(context:CarContext,initialTrace:SurfaceLifecycl
         if(!animationGate.readyAt(now))return
         try{
             val opts=SurfaceAnimationOptions.read(carContext)
-            if(opts!=artRequestedOptions||pack!=artRequestedPack){
-                clearArt();artRequestedOptions=opts;artRequestedPack=pack
+            if(!opts.boot&&!opts.standby&&!opts.charge){if(artRequestedViewport!=null)clearArt();animationSession.noAnimation();return}
+            val viewport=surfaceGeometry().viewport()?:return
+            if(viewport.wide&&pages.page!=SurfacePage.DASH){if(artRequestedViewport!=null)clearArt();return}
+            val motion=SmartHomeMotion.valueOf(VehicleMotion.assess(now).state.name)
+            if(d.recording||d.tripLive!=null||motion in setOf(SmartHomeMotion.MOVING,SmartHomeMotion.POSSIBLE_MOVING)){
+                if(artRequestedViewport!=null)clearArt()
+                animationSession.controller.noteRide()
+                return
             }
-            if(!opts.boot&&!opts.standby&&!opts.charge){animationSession.noAnimation();return}
+            if(opts!=artRequestedOptions||pack!=artRequestedPack||viewport!=artRequestedViewport){
+                clearArt();artRequestedOptions=opts;artRequestedPack=pack;artRequestedViewport=viewport
+            }
             if(artWork.overdue(now)){
                 optionalFailure("animation project timeout",IllegalStateException("optional worker deadline"))
                 return
             }
             if(artLastRequestAt?.let{now-it<250L}==true)return
-            val motion=SmartHomeMotion.valueOf(VehicleMotion.assess(now).state.name)
             val wall=System.currentTimeMillis()
             val loaded=SessionStore.state.value.let{it.loaded&&it.error==null}
             val billed=ChargeBills.state.value.keys.toSet()
@@ -458,7 +468,11 @@ private class SurfaceProbeScreen(context:CarContext,initialTrace:SurfaceLifecycl
                     val began=SystemClock.elapsedRealtime()
                     val result=runCatching{
                         val latest=if(opts.charge)rows.asSequence().filter{it.pack==pack&&it.qualified}.maxWithOrNull(compareBy<SessionRecord>{it.end}.thenBy{it.start})else null
-                        animationSession.controller.project(d,pack,raw,selected,latest,loaded,billed,motion,now,wall,opts,boot)
+                        val projected=animationSession.controller.project(d,pack,raw,selected,latest,loaded,billed,motion,now,wall,opts,boot)
+                        if(projected?.isCharge==true&&projected.options.chargeTheme==ChargeAnimationTheme.RING){
+                            val ring=SurfaceFxRingLayout.fromViewport(viewport)
+                            if(ring!=null)projected.copy(ringVehicle=fxSpriteCache.prepare(carContext,ring))else projected
+                        }else projected
                     }
                     val cost=SystemClock.elapsedRealtime()-began
                     handler.post{
@@ -486,6 +500,14 @@ private class SurfaceProbeScreen(context:CarContext,initialTrace:SurfaceLifecycl
             trace=trace.copy(layoutAt=SystemClock.elapsedRealtime(),normalFirstAt=null,animationInitAt=null,animationFirstAt=null,fallbackReason=null)
         }
         lastLayoutWide=layout.wide
+        if(artRequestedViewport!=null){
+            val state=MonitorService.data.value
+            val moving=state.recording||state.tripLive!=null||VehicleMotion.assess(SystemClock.elapsedRealtime()).state.name in setOf("MOVING","POSSIBLE_MOVING")
+            if(moving||layout.wide&&pages.page!=SurfacePage.DASH){
+                if(moving)animationSession.controller.noteRide()
+                clearArt()
+            }
+        }
         var c:Canvas?=null;var painted=false;var postedArt:SurfaceAnimationFrame?=null
         var drawStart:Long?=null
         var plainFailed=false
@@ -550,19 +572,23 @@ private class SurfaceProbeScreen(context:CarContext,initialTrace:SurfaceLifecycl
                         val art=try{
                             val artNow=SystemClock.elapsedRealtime()
                             val currentMotion=animationFrame?.let{VehicleMotion.assess(artNow).state.name}
-                            animationFrame?.takeIf{animationGate.readyAt(artNow)&&artNow-animationSampleAt in 0..SurfaceAnimationWorkGate.DEADLINE_MS&&artRequestedPack==snapshotPack&&(!viewport.wide||pages.page==SurfacePage.DASH)&&
+                            animationFrame?.takeIf{artRequestedViewport==viewport&&animationGate.readyAt(artNow)&&artNow-animationSampleAt in 0..SurfaceAnimationWorkGate.DEADLINE_MS&&artRequestedPack==snapshotPack&&(!viewport.wide||pages.page==SurfacePage.DASH)&&
                             frame.snapshot.state!="warning"&&frame.snapshot.state!="protection"&&frame.snapshot.speed?.let{v->v<2}!=false&&
                             !MonitorService.data.value.recording&&MonitorService.data.value.tripLive==null&&
                             currentMotion !in setOf("MOVING","POSSIBLE_MOVING")&&
                             (it.isCharge||currentMotion=="STATIONARY"&&frame.snapshot.power!=null)
                         }?.let{
                             val a=it.copy(phaseMs=it.phaseMs+(artNow-animationSampleAt).coerceIn(0,400))
-                            if(a.isCharge&&frame.snapshot.power==null&&a.scene!=SurfaceAnimationScene.COMPLETE)
-                                a.copy(scene=SurfaceAnimationScene.AWAITING,liveData=false,etaMinutes=null,finishWall=null,etaSource=null)
-                            else a.takeUnless{a.scene==SurfaceAnimationScene.COMPLETE&&frame.snapshot.power==null}
+                            val missing=frame.snapshot.power==null
+                            val fxConflict=a.isCharge&&a.options.chargeTheme==ChargeAnimationTheme.RING&&a.scene==SurfaceAnimationScene.CHARGING&&
+                                (frame.snapshot.power?.let{it.isFinite()&&it<0}!=true||frame.snapshot.current?.let{it.isFinite()&&it<0}!=true)
+                            if(a.isCharge&&((missing&&a.scene!=SurfaceAnimationScene.COMPLETE)||fxConflict))
+                                a.copy(scene=SurfaceAnimationScene.AWAITING,liveData=a.liveData&&!missing,etaMinutes=null,finishWall=null,etaSource=null)
+                            else a.takeUnless{a.scene==SurfaceAnimationScene.COMPLETE&&missing}
                             }
                         }catch(t:Throwable){optionalFailure("animation admission",t);null}
-                        animationInterval=art?.let{if(it.movingArt)it.options.rate.interval else 400L}
+                        animationInterval=art?.let{if(!it.movingArt)400L else if(it.isCharge&&it.options.chargeTheme==ChargeAnimationTheme.RING)
+                            fxBudget.interval(it.options.rate,viewport.wide)else it.options.rate.interval}
                         fun paint(a:SurfaceAnimationFrame?){
                             renderer.draw(canvas,viewport.body,viewport.wide,frame,day,options,wallpaper.takeIf{a==null||a.options.wallpaper},pages.page,viewport.dpi,pageEnabled,viewport.nativeTabs,viewport.statusBand,viewport.safe,(if(AssetCaptureRuntime.ENABLED&&AssetProjectionCache.carPack(MonitorService.data.value)==null)emptyList()else MonitorService.data.value.extendedHistory),now,view=SurfaceViewOptions.current(carContext,pages.page),animation=a)
                         }
@@ -605,12 +631,28 @@ private class SurfaceProbeScreen(context:CarContext,initialTrace:SurfaceLifecycl
                             val prior=animationPostAt
                             val fps=if(animationPostKey==key&&prior!=null&&now>prior)1000.0/(now-prior) else null
                             if(animationPostKey!=key||trace.animationFirstAt==null)important=true
-                            animationPostKey=key;animationPostAt=now
-                            trace=trace.copy(animationFirstAt=trace.animationFirstAt?:now,animationScene=a.scene.name,animationTheme=theme,animationFps=fps)
+                            val fx=a.isCharge&&a.options.chargeTheme==ChargeAnimationTheme.RING&&a.scene==SurfaceAnimationScene.CHARGING&&a.movingArt
+                            val decision=if(fx)fxBudget.observe((drawCost?:0L)+(trace.postMs?:0L),
+                                prior?.let{if(animationPostKey==key)now-it else null},animationInterval?:100L)else SurfaceFxFrameBudget.Decision.KEEP
+                            if(decision==SurfaceFxFrameBudget.Decision.FALLBACK){
+                                optionalFailure("FX animation consecutive late frames",IllegalStateException("continuous frame budget overrun"))
+                            }else{
+                                if(decision==SurfaceFxFrameBudget.Decision.THROTTLE){
+                                    animationInterval=fxBudget.interval(a.options.rate,layout.wide)
+                                    trace=trace.copy(fallbackReason="FX 动画降帧 · ${animationInterval}ms");important=true
+                                }
+                                animationPostKey=key;animationPostAt=now
+                                trace=trace.copy(animationFirstAt=trace.animationFirstAt?:now,animationScene=a.scene.name,animationTheme=theme,animationFps=fps)
+                            }
                         }
                         if(now-lastPublish>=500||frames==1L||important){lastPublish=now;publish("绘制中")}
                     }
-                }catch(e:Exception){errors++;trace=trace.copy(lastFailure="surface post: "+e.javaClass.simpleName);publish("提交画面失败",failure=true)}
+                }catch(e:Exception){
+                    // A failed enhanced submission is quarantined; it is not evidence
+                    // that an ordinary host connection failure was caused by animation.
+                    if(postedArt?.let{it.isCharge&&it.options.chargeTheme==ChargeAnimationTheme.RING}==true)optionalFailure("FX animation surface post",e)
+                    else{errors++;trace=trace.copy(lastFailure="surface post: "+e.javaClass.simpleName);publish("提交画面失败",failure=true)}
+                }
             }
             if(plainFailed)publish("绘制失败",failure=true)
             if(pendingArtFailure){pendingArtFailure=false;publish("动画失败 · 回退普通仪表",failure=true)}

@@ -1,6 +1,7 @@
 package com.sockc.motodash
 
 import android.content.Context
+import android.graphics.Bitmap
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -31,7 +32,8 @@ enum class SurfaceAnimationScene { BOOT, STANDBY, CHARGING, PAUSED, AWAITING, CO
 data class SurfaceAnimationFrame(val scene:SurfaceAnimationScene,val options:SurfaceAnimationOptions,
     val phaseMs:Long=0,val startWall:Long?=null,val elapsedSeconds:Long?=null,val etaMinutes:Int?=null,
     val finishWall:Long?=null,val etaSource:String?=null,val chargeAh:Double?=null,val chargeWh:Double?=null,
-    val full:Boolean=false,val liveData:Boolean=true,val effectiveSeconds:Long?=null,val observedWall:Long?=null){
+    val full:Boolean=false,val liveData:Boolean=true,val effectiveSeconds:Long?=null,val observedWall:Long?=null,
+    val ringVehicle:Bitmap?=null){
     val isCharge get()=scene in setOf(SurfaceAnimationScene.CHARGING,SurfaceAnimationScene.PAUSED,SurfaceAnimationScene.AWAITING,SurfaceAnimationScene.COMPLETE)
     val movingArt get()=options.rate!=SurfaceAnimationRate.STATIC&&scene in setOf(SurfaceAnimationScene.BOOT,SurfaceAnimationScene.STANDBY,SurfaceAnimationScene.CHARGING)
     companion object{
@@ -58,17 +60,21 @@ internal class SurfaceAnimationController {
     private var bootAt:Long?=null
     private var consumed=false
     private var rideSeen=false
+    @Volatile private var rideVeto=false
+    // Signal from the display worker only; no lock or projection work on riding frames.
+    fun noteRide(){rideVeto=true}
     private val random=Random.Default
     private val randomStandby=StandbyAnimationTheme.entries.random(random)
     private val randomCharge=ChargeAnimationTheme.entries.random(random)
     fun resetScope(key:String?){
         if(key==null)return
         if(!scopeSeen){scope=key;scopeSeen=true;return}
-        if(scope!=key){scope=key;bootAt=null;consumed=true;rideSeen=false}
+        if(scope!=key){scope=key;bootAt=null;consumed=true;rideSeen=false;rideVeto=false}
     }
     @Synchronized fun project(d:Dashboard,pack:String?,raw:Battery?,selected:BatteryDisplay?,latest:SessionRecord?,
         historyLoaded:Boolean,billed:Set<String>,motion:SmartHomeMotion,now:Long,wall:Long,options:SurfaceAnimationOptions,allowBoot:Boolean=true):SurfaceAnimationFrame?{
         resetScope(pack)
+        if(rideVeto){rideSeen=true;consumed=true;bootAt=null}
         val o=if(options.random)options.copy(standbyTheme=randomStandby,chargeTheme=randomCharge)else options
         if(!options.boot||!allowBoot){consumed=true;bootAt=null}
         if(pack==null||!d.active){return null}

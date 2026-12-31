@@ -140,7 +140,7 @@ class SurfaceDashboardRenderer{
                             safe.copy(top=band.bottom)
                         }
                     }
-                    if(content.usable){animationRenderer.draw(c,content,wide,v,animation,day);return}
+                    if(content.usable){animationRenderer.draw(c,content,wide,v,animation,day,if(wide)base else content);return}
                 }
             }
             if(options.theme!=SurfaceView.POINTER){

@@ -10,6 +10,10 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SurfaceAnimationRenderTest {
+    private val fxCache=SurfaceFxSpriteCache()
+    private val context get()=InstrumentationRegistry.getInstrumentation().targetContext
+    private fun attachFx(a:SurfaceAnimationFrame,l:SurfaceFxRingLayout?):SurfaceAnimationFrame =
+        if(l!=null&&a.isCharge&&a.options.chargeTheme==ChargeAnimationTheme.RING)a.copy(ringVehicle=fxCache.prepare(context,l))else a
     private val wall=java.time.Instant.parse("2026-12-31T23:55:00Z").toEpochMilli()
     private fun battery(day:Boolean)=WebDashboardSnapshot(0.0,3000,-1.02,3000,84,101.0,8,79.9,-12.8,113.4,135.0,25,29,0.0,null,emptyList(),"online",day)
     private fun art(scene:SurfaceAnimationScene,o:SurfaceAnimationOptions)=SurfaceAnimationFrame(
@@ -50,7 +54,7 @@ class SurfaceAnimationRenderTest {
         try{
             SurfaceDashboardRenderer().draw(Canvas(full),vp.body,wide,SurfaceFrame(v,v.speed,v.power),day,SurfaceOptions(),wallpaper,
                 dpi=vp.dpi,pagesEnabled=wide,nativeTabs=vp.nativeTabs,topBand=vp.statusBand,criticalBounds=vp.safe,
-                fieldHit={hits+=it},animation=a)
+                fieldHit={hits+=it},animation=attachFx(a,SurfaceFxRingLayout.fromViewport(vp)))
             if(!wide)assertEquals("split status preserved",3,hits.count{it.slot.group==SurfaceFieldGroup.TOP})
             // The charging/standby art stays within the safe body; sampling
             // across the centre must find significant pixels of different tones.
@@ -73,7 +77,7 @@ class SurfaceAnimationRenderTest {
             try{
                 for(scene in listOf(SurfaceAnimationScene.PAUSED,SurfaceAnimationScene.AWAITING,SurfaceAnimationScene.COMPLETE))for(t in ChargeAnimationTheme.entries){
                     b1.eraseColor(Color.MAGENTA);b2.eraseColor(Color.MAGENTA)
-                    val a=art(scene,SurfaceAnimationOptions(chargeTheme=t))
+                    val a=attachFx(art(scene,SurfaceAnimationOptions(chargeTheme=t)),SurfaceFxRingLayout.calculate(r,r,w>h*1.5f))
                     val v=snapshot(false,scene)
                     renderer.draw(Canvas(b1),r,w>h*1.5f,v,a,false)
                     renderer.draw(Canvas(b2),r,w>h*1.5f,v,a.copy(phaseMs=2100),false)
@@ -85,6 +89,53 @@ class SurfaceAnimationRenderTest {
                     assertEquals(Color.MAGENTA,b1.getPixel(r.left-1,(r.top+r.bottom)/2))
                     assertEquals(Color.MAGENTA,b1.getPixel(r.right,(r.top+r.bottom)/2))
                     assertNotEquals("empty art",Color.MAGENTA,b1.getPixel(r.left+(minOf(w,h)*.03f).toInt(),(r.top+r.bottom)/2))
+                }
+            }finally{b1.recycle();b2.recycle()}
+        }
+    }
+    @Test fun fxRingFullAndSplitUseActualPixelCacheAndMotionOnlyWhenConfirmed(){
+        val renderer=SurfaceDashboardRenderer()
+        val charge=art(SurfaceAnimationScene.CHARGING,SurfaceAnimationOptions(chargeTheme=ChargeAnimationTheme.RING))
+        for(wide in listOf(true,false))for(day in listOf(false,true)){
+            val geo=SurfaceGeometry.sample(wide)
+            val vp=checkNotNull(geo.viewport())
+            val layout=checkNotNull(SurfaceFxRingLayout.fromViewport(vp))
+            assertEquals(if(wide)618 else 329,layout.safe.width)
+            assertTrue(layout.vehicle.width>if(wide)180 else 120)
+            assertTrue(layout.vehicle.top>=layout.art.top&&layout.vehicle.bottom<=layout.label.top)
+            assertTrue(layout.data.top>=vp.safe.top&&layout.time.bottom<=vp.safe.bottom)
+            if(wide)assertEquals(106,layout.art.top)else assertEquals(vp.safe,layout.art)
+            val sprite=fxCache.prepare(context,layout)
+            assertSame(sprite,fxCache.prepare(context,layout))
+            assertEquals(layout.vehicle.width,sprite.width);assertEquals(layout.vehicle.height,sprite.height)
+            assertTrue(sprite.hasAlpha())
+            assertTrue("cached sprite should be smaller than resource",sprite.width<512)
+            val a=charge.copy(ringVehicle=sprite)
+            val b1=Bitmap.createBitmap(geo.width,geo.height,Bitmap.Config.ARGB_8888)
+            val b2=Bitmap.createBitmap(geo.width,geo.height,Bitmap.Config.ARGB_8888)
+            try{
+                fun draw(b:Bitmap,f:SurfaceAnimationFrame,v:WebDashboardSnapshot){renderer.draw(Canvas(b),vp.body,wide,SurfaceFrame(v,v.speed,v.power),day,
+                    dpi=vp.dpi,pagesEnabled=wide,nativeTabs=vp.nativeTabs,topBand=vp.statusBand,criticalBounds=vp.safe,animation=f)}
+                val v=snapshot(day,SurfaceAnimationScene.CHARGING)
+                draw(b1,a,v);draw(b2,a.copy(phaseMs=2500),v)
+                assertFalse("confirmed charging light effects should move",b1.sameAs(b2))
+                // The actual static purple vehicle should be visibly present, not
+                // simply a different ring measurement or a blank polygon.
+                var purple=0
+                for(y in layout.vehicle.top until layout.vehicle.bottom)for(x in layout.vehicle.left until layout.vehicle.right){
+                    val c=b1.getPixel(x,y);if(Color.blue(c)>Color.red(c)+5&&Color.red(c)>Color.green(c)+3&&Color.red(c)>40&&Color.green(c)>20)purple++
+                }
+                assertTrue("missing FX sprite $wide $day: $purple",purple>100)
+                val crop=vp.crop
+                val captured=Bitmap.createBitmap(b1,crop.left,crop.top,crop.width,crop.height)
+                try{export(captured,"RC93-${if(wide)"wide"else"split"}-${if(day)"day"else"night"}-FX.png")}finally{if(captured!==b1)captured.recycle()}
+                val static=a.copy(options=a.options.copy(rate=SurfaceAnimationRate.STATIC))
+                draw(b1,static,v);draw(b2,static.copy(phaseMs=2500),v);assertTrue(b1.sameAs(b2))
+                for(scene in listOf(SurfaceAnimationScene.PAUSED,SurfaceAnimationScene.AWAITING,SurfaceAnimationScene.COMPLETE)){
+                    val state=art(scene,a.options).copy(ringVehicle=sprite)
+                    val sample=snapshot(day,scene)
+                    draw(b1,state,sample);draw(b2,state.copy(phaseMs=2800),sample)
+                    assertTrue("$scene must be static",b1.sameAs(b2))
                 }
             }finally{b1.recycle();b2.recycle()}
         }

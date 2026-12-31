@@ -64,9 +64,10 @@ internal object SurfaceAnimationText {
 /** Actual host-safe view, shared by the AA renderer and settings preview. */
 class SurfaceAnimationRenderer {
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
+    private val fxRing by lazy { SurfaceFxRingRenderer() }
     private val bold=Typeface.create("sans-serif-medium",Typeface.NORMAL)
     private val regular=Typeface.create("sans-serif",Typeface.NORMAL)
-    fun draw(c:Canvas,r:ProbeRect,wide:Boolean,v:WebDashboardSnapshot,a:SurfaceAnimationFrame,day:Boolean){
+    fun draw(c:Canvas,r:ProbeRect,wide:Boolean,v:WebDashboardSnapshot,a:SurfaceAnimationFrame,day:Boolean,decorativeBounds:ProbeRect=r){
         if(!r.usable)return
         val w=r.width.toFloat();val h=r.height.toFloat();val x=r.left.toFloat();val y=r.top.toFloat()
         val ink=if(day)Color.rgb(18,42,55)else Color.WHITE
@@ -98,6 +99,11 @@ class SurfaceAnimationRenderer {
         val soc=if(a.isCharge)charge?.soc else v.soc?.takeIf{it in 0..100}
         val ratio=(soc?:0)/100f
         val status=charge?.status?:SurfaceAnimationText.status(a.scene,a.full)
+        if(charge!=null&&a.options.chargeTheme==ChargeAnimationTheme.RING){
+            val layout=SurfaceFxRingLayout.calculate(r,decorativeBounds,wide)
+            val sprite=a.ringVehicle
+            if(layout!=null&&sprite!=null&&fxRing.draw(c,layout,charge,a,day,animate,sprite))return
+        }
         // Host split is independently laid out. Side-by-side puts high-priority SOC and
         // power on the same eye line even in the calibrated Elook split viewport.
         val compact=!wide||w/h<1.45f
