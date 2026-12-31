@@ -127,7 +127,7 @@ class AssetRc1Test {
         AssetStore.withRepository(c){assertEquals(AssetSelection(),it.selection());assertTrue(it.batteries().isEmpty())}
         assertEquals(before,snapshot())
         SessionStore.backupAccess(c){d->
-            assertEquals(5,d.version)
+            assertEquals(SessionStore.SCHEMA_VERSION,d.version)
             for(table in AssetSchema.tables)d.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name=?",arrayOf(table)).use{assertTrue(it.moveToFirst())}
             d.rawQuery("PRAGMA foreign_key_check",null).use{assertFalse(it.moveToFirst())}
         }
