@@ -1,0 +1,36 @@
+package com.sockc.motodash
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.*
+import org.junit.Test
+
+class NiuCloudContractTest{
+    @Test fun parseStrictTimesSlotsAndUnknownPressure(){
+        val id="a".repeat(64)
+        val raw="""{"schema":1,"vehicle":"$id","model":"FX","queriedAt":2000,"reportedAt":1000,"online":true,"batteries":{"A":{"connected":true,"soc":84},"B":{"connected":false,"soc":95}},"controllerSoc":101,"rangeRaw":126,"frontPressureRaw":0,"rearPressureRaw":2.5}"""
+        val r=NiuCloudRead.parse(raw,3000)
+        assertEquals(84,r.a?.soc);assertNull(r.b?.soc);assertNull(r.frontRaw);assertEquals(2.5,r.rearRaw!!,0.0);assertNull(r.controllerSoc)
+        assertEquals(1000L,r.reportAt);assertEquals(2000L,r.queryAt)
+        assertNull(NiuCloudRead.parse(raw.replace("1000","2500"),3000).reportAt)
+        assertTrue(runCatching{NiuCloudRead.parse(raw,1999)}.isFailure)
+        assertTrue(runCatching{NiuCloudRead.parse(raw.replace(id,"bad"),3000)}.isFailure)
+    }
+    @Test fun privateCredentialAndInstallationRevalidation(){
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        val v=AssetId.new();val b=AssetId.new()
+        val scope=NiuCloudScope(v.value,AssetId.new().value+"|"+b.value,v,b)
+        val token="test_"+"x".repeat(32)
+        val binding=NiuCloudBinding(java.util.UUID.randomUUID().toString(),scope,"https://example.com/motodash/v1/status",token,"a".repeat(64),"A",true,60)
+        try{
+            assertTrue(NiuCloudStore.save(c,binding))
+            assertEquals(token,NiuCloudStore.read(c,scope)?.token)
+            val saved=c.getSharedPreferences("niu_cloud_local_v1",android.content.Context.MODE_PRIVATE).getString(scope.key,"")!!
+            assertFalse(saved.contains(token))
+            assertFalse(binding.toString().contains(token))
+            val draft=NiuCloudDraft.read(c,scope)!!
+            assertFalse(draft.toString().contains(token));assertFalse(draft.toString().contains(binding.cloudVehicle))
+            assertNull(NiuCloudDraft.normalized(draft.put("token",token).toString()))
+            assertNull(NiuCloudStore.read(c,scope.copy(witness=AssetId.new().value+"|"+b.value)))
+            assertNull(NiuCloudStore.read(c,scope))
+        }finally{NiuCloudStore.remove(c,scope)}
+    }
+}

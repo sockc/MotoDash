@@ -44,8 +44,8 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
     val live=data.battery
     val saved=data.snapshot
     val shown=live?:saved?.battery
-    val soc=HomeHudSocPolicy.select(live?.soc,data.d.active,data.vehicleId,data.batteryId,data.cloudSoc,
-        saved?.battery?.soc,saved?.capturedAt,System.currentTimeMillis())
+    val soc=HomeHudSocPolicy.select(live?.soc,NiuCloudPolicy.blocks(data.d,live!=null),data.vehicleId,data.batteryId,data.cloudSoc,
+        saved?.battery?.soc,saved?.capturedAt,System.currentTimeMillis(),data.cloudLegacyWitness)
     val isRiding=(scene==SmartHomeScene.RIDING||scene==SmartHomeScene.TEMPORARY_STOP)&&completed==null&&(evidence==null||evidence.rideActive)
     val isCharging=(scene==SmartHomeScene.CHARGING||scene==SmartHomeScene.CHARGE_PAUSED)&&completed==null&&(evidence==null||evidence.chargeActive||evidence.chargeAwaitingObservation)
     val flowing=scene==SmartHomeScene.CHARGING&&live?.current?.let{it<0}==true

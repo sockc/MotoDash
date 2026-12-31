@@ -23,7 +23,7 @@ internal object ConfigBackup{
     private val wallpapers=listOf("aa_wall_day.jpg","aa_wall_night.jpg")
     private fun type(key:String):String?{
         val k=if(pack.matches(key))key.substring(70) else key
-        return when{ k in ints->"i";k in floats->"f";k in bools->"b";k in strings||fields.matches(key)||pages.matches(key)||channel.matches(key)||HomeAppearanceStore.isProfileKey(key)||HomeFxSettings.matches(key)->"s";else->null }
+        return when{ k in ints->"i";k in floats->"f";k in bools->"b";k in strings||fields.matches(key)||pages.matches(key)||channel.matches(key)||HomeAppearanceStore.isProfileKey(key)||HomeFxSettings.matches(key)||NiuCloudDraft.matches(key)->"s";else->null }
     }
     private fun normalize(key:String,value:Any):Any{
         val k=if(pack.matches(key))key.substring(70)else key
@@ -32,7 +32,7 @@ internal object ConfigBackup{
                 require(when(k){"reserve"->n in 0..40;"alert_delta"->n in 5..1000;"alert_temp"->n in 20..100;"alert_soc"->n in 1..50;"aa_wall_brightness"->n in 0..40;"aa_wall_opacity"->n in 75..100;"aa_speed_scale"->n in 20..200;"aa_power_scale"->n in 1..40;"aa_gt_regen_limit"->n in 1..10;"aa_gt_accent_mode"->n in 0..9;"aa_gt_speed_alert"->n==0||n in 20..200;"aa_curve_seconds"->n in listOf(30,60,180,300);else->NoticePrefs.allowedInt(k,n)});n}
             "f"->{require(value is Number);val n=value.toFloat();require(n.isFinite()&&if(k=="nominal_v")n in 12f..150f else n in 1f..1000f);n}
             "b"->{require(value is Boolean);value}
-            "s"->{require(value is String&&value.length<=2048);if(k=="aa_gauge_palette")require(GaugeColors.decode(value)!=null);if(k==SmartHomeLayoutStore.KEY)require(SmartHomeLayout.decode(value)!=null);if(HomeAppearanceStore.isProfileKey(key))require(HomeVehicleAppearance.decode(value)!=null);if(HomeFxSettings.matches(key))require(HomeFxTheme.entries.any{it.name==value});if(k=="aa_anim_standby_theme")require(StandbyAnimationTheme.entries.any{it.name==value});if(k=="aa_anim_charge_theme")require(ChargeAnimationTheme.entries.any{it.name==value});if(k=="aa_anim_rate")require(SurfaceAnimationRate.entries.any{it.name==value});value}
+            "s"->{require(value is String&&value.length<=2048);if(k=="aa_gauge_palette")require(GaugeColors.decode(value)!=null);if(k==SmartHomeLayoutStore.KEY)require(SmartHomeLayout.decode(value)!=null);if(NiuCloudDraft.matches(key))require(NiuCloudDraft.normalized(value)!=null);if(HomeAppearanceStore.isProfileKey(key))require(HomeVehicleAppearance.decode(value)!=null);if(HomeFxSettings.matches(key))require(HomeFxTheme.entries.any{it.name==value});if(k=="aa_anim_standby_theme")require(StandbyAnimationTheme.entries.any{it.name==value});if(k=="aa_anim_charge_theme")require(ChargeAnimationTheme.entries.any{it.name==value});if(k=="aa_anim_rate")require(SurfaceAnimationRate.entries.any{it.name==value});value}
             else->error("Unsupported configuration")
         }
     }

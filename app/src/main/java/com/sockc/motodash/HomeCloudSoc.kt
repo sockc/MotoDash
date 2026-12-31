@@ -1,10 +1,10 @@
 package com.sockc.motodash
 
-/** Presentation contract only. RC1 has no API client, polling, credentials or control commands.
+/** Presentation-only cloud SOC. RC6 read bridge does not expose control commands.
  * Cloud values cannot enter collection, battery engine, statistics, or Android Auto. */
 internal data class HomeCloudSoc(
-    val vehicle:AssetId,val battery:AssetId,val percent:Int,
-    val reportedAt:Long?,val queriedAt:Long
+    val vehicle:AssetId?,val battery:AssetId?,val percent:Int,
+    val reportedAt:Long?,val queriedAt:Long,val legacyWitness:String?=null
 )
 internal enum class HomeHudSocSource { BMS, CLOUD, HISTORY, NONE }
 internal data class HomeHudSoc(val percent:Int?,val source:HomeHudSocSource,val at:Long?=null){
@@ -17,16 +17,18 @@ internal data class HomeHudSoc(val percent:Int?,val source:HomeHudSocSource,val 
 }
 
 internal object HomeHudSocPolicy {
-    /** Future client may ask only while the home is visible and BLE is genuinely offline.
+    /** Cloud client may ask only while the home is visible and BLE is genuinely offline.
      * Connected/connecting paths never schedule a cloud SOC request. */
     fun mayQuery(homeVisible:Boolean,bmsConnectedOrConnecting:Boolean,offlineMs:Long,firstOfflineOpen:Boolean)=
         homeVisible&&!bmsConnectedOrConnecting&&(firstOfflineOpen||offlineMs>=15_000L)
 
     fun select(live:Int?,connectedOrConnecting:Boolean,vehicle:AssetId?,battery:AssetId?,cloud:HomeCloudSoc?,
-        history:Int?,historyAt:Long?,now:Long):HomeHudSoc{
+        history:Int?,historyAt:Long?,now:Long,legacyWitness:String?=null):HomeHudSoc{
         if(live!=null&&live in 0..100)return HomeHudSoc(live,HomeHudSocSource.BMS)
         // Only an exact local asset mapping can admit a cloud SOC. Query time is not report time.
-        if(!connectedOrConnecting&&vehicle!=null&&battery!=null&&cloud!=null&&cloud.vehicle==vehicle&&cloud.battery==battery&&
+        val scopeMatches=cloud!=null&&((vehicle!=null&&battery!=null&&cloud.vehicle==vehicle&&cloud.battery==battery&&cloud.legacyWitness==null)||
+            (vehicle==null&&battery==null&&legacyWitness!=null&&cloud.vehicle==null&&cloud.battery==null&&cloud.legacyWitness==legacyWitness))
+        if(!connectedOrConnecting&&scopeMatches&&cloud!=null&&
             cloud.percent in 0..100&&cloud.queriedAt in 1L..now&&(cloud.reportedAt==null||cloud.reportedAt in 1L..cloud.queriedAt))
             return HomeHudSoc(cloud.percent,HomeHudSocSource.CLOUD,cloud.reportedAt)
         if(history!=null&&history in 0..100)return HomeHudSoc(history,HomeHudSocSource.HISTORY,historyAt)

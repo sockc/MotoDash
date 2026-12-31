@@ -847,14 +847,14 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     fun open(kind:String){
         if(page.isEmpty())overviewOffset=parentScroll?.value?:0
         if(kind=="aa"){page="";openAa()}
-        else if(kind in setOf("vehicle","bms","wake","presence","diagnostics","assets"))page=kind
+        else if(kind in setOf("vehicle","bms","wake","presence","diagnostics","assets","cloud"))page=kind
     }
     LaunchedEffect(focus){if(focus!=null){onFocused();open(focus)}}
     LaunchedEffect(page){parentScroll?.scrollTo(if(page.isEmpty())overviewOffset else 0)}
     BackHandler(page.isNotEmpty()){page=""}
     val title=when(page){
         "vehicle"->"原车设置";"bms"->"BMS 设置";"wake"->"连接权限"
-        "presence"->"智能唤醒";"diagnostics"->"高级诊断";"assets"->"资产管理"
+        "presence"->"智能唤醒";"diagnostics"->"高级诊断";"assets"->"资产管理";"cloud"->"云端车辆"
         else->"设备"
     }
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)){
@@ -872,6 +872,8 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
             "wake"->DeviceAutoWakePanel()
             "presence"->SmartPresencePanel()
             "diagnostics"->DeviceDiagnosticsDetail(d,vehicle,onVehicle,now)
+            "cloud"->{val pack=if(AssetCaptureRuntime.ENABLED)UnifiedEnergy.pack(d)else d.pack?:d.chosen?.let(SessionStore::pack)
+                NiuCloudDetails(NiuCloudScope.resolve(context,assets,pack),NiuCloudPolicy.blocks(d,live),live)}
             "assets"->if(assets!=null){
                 AssetManagementLive(assets,!d.active&&!vehicle.active,onViewBattery,
                     d.devices.map{AssetDiscoveredDevice(HardwareKind.BMS,it.name,it.address)}+vehicle.devices.map{AssetDiscoveredDevice(HardwareKind.VEHICLE_BLE,it.name,it.address)})
@@ -887,6 +889,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                 DeviceWakeQuickRows(settings,update,{open("wake")},{open("presence")})
                 Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=panel),shape=RoundedCornerShape(14.dp)){
                     Column(Modifier.fillMaxWidth().padding(horizontal=11.dp,vertical=3.dp)){
+                        DeviceLink("云端车辆","只读电量 / 车况",tag="device-cloud"){open("cloud")}
                         DeviceLink("资产管理",if(assets!=null)"车辆 / 电池 / 硬件" else "启用多资产管理",tag="device-assets"){open("assets")}
                         DeviceLink("高级诊断","连接 / 资产恢复",tag="device-diagnostics"){open("diagnostics")}
                     }
@@ -1217,8 +1220,10 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                         }
                         val batteryTitle=scopeBattery?.let{assetCatalog?.name(AssetRef(AssetKind.BATTERY,it))}?.takeIf{AssetCaptureRuntime.ENABLED}
                         val assetKey=if(AssetCaptureRuntime.ENABLED)listOf(scopeVehicle?.value,scopeBattery?.value,pack).joinToString(":") else pack
+                        val cloudScope=NiuCloudScope.resolve(context,assetCatalog,pack)
+                        val cloudSoc=rememberNiuCloudHome(cloudScope,NiuCloudPolicy.blocks(d,b!=null))
                         HomeOverview(HomeData(d,vehicle,vehicleName,pack,b,cachedBattery,selectedBattery,m.range,speed,speedEstimated,prefs,trip,liveCharge,sessions,all,bills,links,noticeState.unread,noticeState.rows,multiVehicle,
-                            batteryTitle=batteryTitle,assetScoped=assetScoped,assetKey=assetKey,observationAt=displayNow,vehicleId=scopeVehicle,batteryId=scopeBattery),
+                            batteryTitle=batteryTitle,assetScoped=assetScoped,assetKey=assetKey,observationAt=displayNow,vehicleId=scopeVehicle,batteryId=scopeBattery,cloudSoc=cloudSoc,cloudLegacyWitness=cloudScope?.witness?.takeIf{cloudScope?.vehicle==null}),
                             onDevices={tab=3},onBattery={batteryTab=0;tab=1},onEnergy={batteryTab=2;tab=1},
                             onCharge={batteryTab=1;tab=1},onRide={statsTab=0;tab=2},
                             onAlarms={batteryTab=4;logTab=1;tab=1},onInstrument={homeMonitor=HomeMonitorPage.INSTRUMENT},onOverlay=onOverlay,onNotices={noticeOpen=true},onDeviceFocus=::openDevice,onCurves={homeMonitor=HomeMonitorPage.CURVES},
