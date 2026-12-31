@@ -114,6 +114,18 @@ internal object SmartPresence {
             diagnosticVisit="";lastMonitorState=""
         }
     }
+    /** Persist the new visit before sleep, even if the current collector was started
+     * by PHONE/CAR rather than the original Presence request. No proof, no rearm. */
+    @Synchronized fun collectorAwaySleep(c:Context,bms:String?,t:Long){
+        val epoch=bootEpoch(c)
+        if(epoch<0||epoch!=prefs(c).getInt("boot_epoch",-1)||
+            !windowValid(c,generation(c))||!radioEnabled(c)||
+            !PresenceVisitGate.sameBms(prefs(c).getString(BMS,null),bms))return
+        val g=gate(c)
+        if(!g.rearmAfterAwaySleep(t))return
+        if(!save(c,g)){event(c,"DEPARTURE_REARM_PERSIST_FAILED");return}
+        confirmedDeparture(c,"DEPARTURE_REARM_SLEEP · CDM_ABSENT · 可以再次靠近唤醒")
+    }
     private var confirmedDepartureAt=-1L
     private var confirmedDepartureVisit=""
     /** Absence is only an exit hint; never changes the durable visit or wake budget. */
@@ -205,7 +217,7 @@ internal object SmartPresence {
     }
     fun report(c:Context):String{
         val p=prefs(c);val s=settings(c);val g=gate(c);val now=SystemClock.elapsedRealtime()
-        return "Smart Presence RC8.24 · bluetoothOn=${radioEnabled(c)} registered=${p.getBoolean(REGISTERED,false)} observing=${p.getBoolean(OBSERVING,false)} bmsMatch=${sameBms(c)} · enabled=${s.enabled} threshold=${s.threshold}dBm confirm=${s.seconds}s departure=30s reboot=${s.reboot} aa=${s.aa} companion=${associationState(c)} observationRequested=${p.getBoolean(OBSERVING,false)} visit=${g.state} requests=${g.requests} recoverySource=${g.recoverySource.ifEmpty{"—"}} recoveryOpen=${g.recoveryOpen(now)} recoveryRequests=${g.recoveryRequests} recoveryRemainingMs=${if(g.recoveryOpen(now))PresenceVisitGate.RECOVERY_MS-(now-g.recoveryAt) else -1}\n"+
+        return "Smart Presence RC8.31 · bluetoothOn=${radioEnabled(c)} registered=${p.getBoolean(REGISTERED,false)} observing=${p.getBoolean(OBSERVING,false)} bmsMatch=${sameBms(c)} · enabled=${s.enabled} threshold=${s.threshold}dBm confirm=${s.seconds}s departure=30s reboot=${s.reboot} aa=${s.aa} companion=${associationState(c)} observationRequested=${p.getBoolean(OBSERVING,false)} visit=${g.state} requests=${g.requests} recoverySource=${g.recoverySource.ifEmpty{"—"}} recoveryOpen=${g.recoveryOpen(now)} recoveryRequests=${g.recoveryRequests} recoveryRemainingMs=${if(g.recoveryOpen(now))PresenceVisitGate.RECOVERY_MS-(now-g.recoveryAt) else -1}\n"+
             (p.getString("last_status",null)?:status.value)+"\n"+p.getString("events","").orEmpty()
     }
     private fun gate(c:Context):PresenceVisitGate{
@@ -327,8 +339,12 @@ internal object SmartPresence {
         // New generation also fences old queued results from interrupted registration.
         val nextGen=UUID.randomUUID().toString()
         monitorEnded(c,g,"SCAN_REREGISTRATION")
-        val priorVisit=gate(c);priorVisit.clearAbsence()
+        val priorVisit=gate(c)
+        val epoch=bootEpoch(c)
+        val retained=priorVisit.keepAbsenceAcrossRegistration(SystemClock.elapsedRealtime(),
+            epoch>=0&&epoch==prefs(c).getInt("boot_epoch",-1)&&!prefs(c).getBoolean("radio_down",false))
         if(!save(c,priorVisit)){report(c,"注册前状态保存失败");return}
+        if(retained)event(c,"DEPARTURE_EVIDENCE_RETAINED · awaiting fresh packet")
         if(!prefs(c).edit().putString(GENERATION,nextGen).putBoolean(REGISTERED,false).putBoolean(OBSERVING,false).commit()){report(c,"注册保存失败");return}
         stopScan(c,g);stopObserve(c,mac);policy=null;restartProximity=null;lastRadioLog=-1;lastMonitorState=""
         val succeeded=runCatching{
@@ -591,5 +607,6 @@ class SmartPresenceCompanionService:CompanionDeviceService(){
     override fun onDeviceAppeared(address:String){SmartPresence.appeared(this,address)}
     override fun onDeviceDisappeared(address:String){SmartPresence.disappeared(this,address)}
 }
+
 
 

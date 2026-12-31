@@ -391,7 +391,7 @@ class MonitorService:Service(){
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
         if(intent?.action!=STOP&&!AssetSwitchCoordinator.connectionAllowed(this)){if(!foreground)stopSelf();return START_NOT_STICKY}
         when(intent?.action){
-            STOP -> {SmartPresence.suppressCurrentVisit(this);DashboardWeb.stop();stopSelf();return START_NOT_STICKY}
+            STOP -> {AutoWake.invalidatePending();SmartPresence.suppressCurrentVisit(this);DashboardWeb.stop();stopSelf();return START_NOT_STICKY}
             WEB_ON -> {if(foreground)DashboardWeb.start(this);else stopSelf();return START_NOT_STICKY}
             WEB_OFF -> {DashboardWeb.stop();if(!foreground)stopSelf();return START_NOT_STICKY}
             OVERLAY_ON -> {if(foreground){overlay.show();overlay.render(data.value,now())}else stopSelf();return START_NOT_STICKY}
@@ -414,11 +414,12 @@ class MonitorService:Service(){
             val isCar=source==WakeSource.CAR.name
             val isPresence=source==WakeSource.PRESENCE.name
             val explicit=intent.getBooleanExtra("wake_explicit",false)
-            val phoneDeferred=source==WakeSource.PHONE.name&&AutoWakePolicy.phoneDefersToPresence(WakeSource.PHONE,explicit,SmartPresence.supported()&&SmartPresence.settings(this).enabled)
-            val allowed=if(isPresence)SmartPresence.settings(this).enabled
-                else !phoneDeferred&&(explicit||prefs.getBoolean(if(isCar)"aa_auto_wake" else "auto_connect",true))
+            val wakeSource=if(isPresence)WakeSource.PRESENCE else if(isCar)WakeSource.CAR else WakeSource.PHONE
+            val allowed=AutoWakePolicy.automaticEnabled(wakeSource,explicit,prefs.getBoolean("auto_connect",true),prefs.getBoolean("aa_auto_wake",true),SmartPresence.settings(this).enabled)
             val target=AutoWake.saved(this)
-            if(!allowed||target==null||LocalBackup.state.value.busy||ConfigBackup.state.value.busy||
+            if(!allowed||target==null||!AutoWake.currentRequest(intent)||
+                (intent.hasExtra("wake_target")&&!PresenceVisitGate.sameBms(intent.getStringExtra("wake_target"),target))||
+                !AssetSwitchCoordinator.bmsAllowed(this,target)||LocalBackup.state.value.busy||ConfigBackup.state.value.busy||
                 (isPresence&&!SmartPresence.beginDelivery(this,intent))){
                 AutoWake.stage("自动连接已取消/无已保存设备")
                 if(!foreground)stopSelf()
@@ -452,6 +453,8 @@ class MonitorService:Service(){
                     connected&&verifiedVehicleSpeed.value?.fresh(presenceStarted)==true,
                     d.battery!=null&&LiveHistory.fresh(presenceStarted,d.batteryAt)&&!lastPhysicalClockConflict,d.aaConnected,tracker.liveRide!=null)
             }
+            // Main-thread service admission is the common arbiter: queued PHONE/CAR/PRESENCE
+            // requests may race, but only the first target selection can create a GATT.
             if((!isPresence||!alreadyForeground)&&AutoWakePolicy.shouldConnect(target,address,scanning)){
                 selectAddress(target,null,source.orEmpty().ifEmpty{"AUTO"})
                 AutoWake.stage("已唤醒 · 正在连接已保存 BMS")
@@ -580,6 +583,7 @@ class MonitorService:Service(){
         AutoWake.markPhoneSleep()
         val v=VehicleProbeService.state.value
         collectorLog(speedContinuity.report(now())+" "+frameEvidence.report(v.selectedAddress,v.transportSession,v.continuity))
+        if(tracker.liveRide==null&&!openCharge())SmartPresence.collectorAwaySleep(this,address,now())
         SmartPresence.monitorEnded(this,presenceDiagnosticGeneration,"AWAY_SLEEP reason=$reason transport=$transportFailures protocol=$protocolFailures rideEndToSleepMs=${if(rideEndedAt>=0)now()-rideEndedAt else -1}")
         cancelPresenceWindow()
         AutoWake.stage("离车休眠 · 等待车机或再次靠近")
@@ -830,6 +834,7 @@ class MonitorService:Service(){
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);if(data.value.overlay)overlay.clamp()}
     override fun onDestroy(){SmartPresence.monitorEnded(this,presenceDiagnosticGeneration,"SERVICE_DESTROYED");cancelPresenceWindow();DashboardWeb.stop();if(data.value.overlay)overlay.hide();foreground=false;manualRide.value=false;manageVehicle(now(),false);verifiedVehicleSpeed.value=null;aaConnection?.removeObserver(aaObserver);aaConnection=null;address=null;hasConnectionTarget.value=false;stopScan();closeLink();handler.removeCallbacksAndMessages(null);stopGps();gpsPolicy.reset();gpsPromoted=false;monitorNotification=null;AutoWake.gpsPromoted(false);data.update{it.copy(active=false,status=if(sleepingStop)"离车休眠" else "已停止",speed=null,gpsAt=0,gpsStatus=if(sleepingStop)"离车休眠" else "已停止",aaConnected=false,recording=false,speedSource=null,diagnostics=it.diagnostics.copy(capture=false))};super.onDestroy()}
 }
+
 
 
 

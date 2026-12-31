@@ -28,4 +28,29 @@ class AutoWakePolicyTest{
         assertFalse(AutoWakePolicy.locationEligible(35,false,true,true,true))
         assertTrue(AutoWakePolicy.locationEligible(28,true,false,false,false))
     }
+    @Test fun phoneAndCarFallbackAreIndependentOfPresence(){
+        for(presence in listOf(false,true)){
+            assertTrue(AutoWakePolicy.automaticEnabled(WakeSource.PHONE,false,true,false,presence))
+            assertTrue(AutoWakePolicy.automaticEnabled(WakeSource.CAR,false,false,true,presence))
+            assertFalse(AutoWakePolicy.automaticEnabled(WakeSource.PHONE,false,false,true,presence))
+            assertFalse(AutoWakePolicy.automaticEnabled(WakeSource.CAR,false,true,false,presence))
+            assertTrue(AutoWakePolicy.automaticEnabled(WakeSource.PHONE,true,false,false,presence))
+            assertEquals(presence,AutoWakePolicy.automaticEnabled(WakeSource.PRESENCE,false,true,true,presence))
+        }
+        assertFalse(AutoWakePolicy.phoneDefersToPresence(WakeSource.PHONE,false,false))
+        assertTrue(AutoWakePolicy.phoneDefersToPresence(WakeSource.PHONE,false,true))
+        assertFalse(AutoWakePolicy.phoneDefersToPresence(WakeSource.CAR,false,true))
+    }
+    @Test fun queuedTriggersCannotReplaceExistingTarget(){
+        // All deliveries use shouldConnect at the serial service admission boundary.
+        var target:String?=null
+        var starts=0
+        for(source in listOf(WakeSource.PHONE,WakeSource.PRESENCE,WakeSource.CAR)){
+            if(AutoWakePolicy.shouldConnect("saved",target,false)){starts++;target="saved"}
+        }
+        assertEquals(1,starts)
+        assertFalse(AutoWakePolicy.shouldConnect("saved",null,true))
+        assertFalse(AutoWakePolicy.shouldConnect("saved","different",false))
+    }
 }
+

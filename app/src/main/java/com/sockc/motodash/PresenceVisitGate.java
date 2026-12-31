@@ -45,6 +45,21 @@ final class PresenceVisitGate {
     void near(){if(state==State.ARMED)state=State.NEAR;}
     void absent(long now){if(absent<0||returned>=0){absent=now;returned=-1;}}
     void clearAbsence(){absent=returned=-1;}
+    /** Collector is genuinely ending and the same boot has a continuous CDM absence.
+     * Do not turn reconnect failure, manual stop, or radio interruption into departure. */
+    boolean rearmAfterAwaySleep(long now){
+        if(!recoveryEligible()||absent<0||returned>=0||now<absent||now-absent<AWAY_MS)return false;
+        rearm();return true;
+    }
+    /** A registration restart is not departure. Preserve only already-mature
+     * evidence from a known same boot, pending the next fresh packet. */
+    boolean keepAbsenceAcrossRegistration(long now,boolean sameBoot){
+        long end=returned>=0?Math.min(returned,now):now;
+        if(sameBoot&&absent>=0&&end>=absent&&end-absent>=AWAY_MS&&
+            state!=State.REQUESTED&&state!=State.STARTED)return true;
+        clearAbsence();return false;
+    }
+
     void radioInterrupted(){
         clearAbsence();
         if(state==State.REQUESTED||state==State.STARTED)state=State.UNCERTAIN;
@@ -81,4 +96,5 @@ final class PresenceVisitGate {
     boolean completed(String id){if(state!=State.STARTED||!matches(id))return false;state=State.COMPLETED;return true;}
     boolean expire(long now){if(lastRequest>=0&&now>=lastRequest&&((state==State.REQUESTED&&now-lastRequest>=REQUEST_TIMEOUT)||(state==State.STARTED&&now-lastRequest>=STARTED_TIMEOUT))){state=State.UNCERTAIN;return true;}return false;}
 }
+
 
