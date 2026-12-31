@@ -14,8 +14,8 @@ class AssetControlledUiTest{
     @Test fun explicitConfirmationAndRecoveryOnly(){
         val s=mutableStateOf(AssetControlledMigrationState())
         val stopped=mutableStateOf(false)
-        var starts=0;var rollbacks=0;var admissions=0;var copied=""
-        compose.setContent{MaterialTheme{Column{AssetControlledActions(s.value,stopped.value,{starts++},{rollbacks++},{copied=it},{admissions++})}}}
+        var starts=0;var rollbacks=0;var admissions=0;var activations=0;var copied=""
+        compose.setContent{MaterialTheme{Column{AssetControlledActions(s.value,stopped.value,{starts++},{rollbacks++},{copied=it},{admissions++},{activations++})}}}
         compose.onNodeWithTag("asset-controlled-start").assertIsNotEnabled()
         compose.onNodeWithTag("asset-controlled-rollback").assertDoesNotExist()
         compose.runOnIdle{stopped.value=true}
@@ -33,6 +33,14 @@ class AssetControlledUiTest{
         compose.onNodeWithTag("asset-controlled-admit").performClick()
         compose.onNodeWithTag("asset-controlled-confirm").performClick()
         compose.runOnIdle{assertEquals(1,admissions)}
+        compose.onNodeWithTag("asset-controlled-activate").assertDoesNotExist()
+        compose.runOnIdle{s.value=AssetControlledMigrationState(held=true,report="RC10 安装及切换准备验收\n结果：PASS")}
+        compose.onNodeWithTag("asset-controlled-activate").performClick()
+        compose.onNodeWithTag("asset-controlled-cancel").performClick()
+        compose.runOnIdle{assertEquals(0,activations)}
+        compose.onNodeWithTag("asset-controlled-activate").performClick()
+        compose.onNodeWithTag("asset-controlled-confirm").performClick()
+        compose.runOnIdle{assertEquals(1,activations)}
         compose.onNodeWithTag("asset-controlled-rollback").performClick()
         compose.onNodeWithTag("asset-controlled-confirm").performClick()
         compose.runOnIdle{assertEquals(1,rollbacks);s.value=AssetControlledMigrationState(running=true,held=true,phase="核验")}

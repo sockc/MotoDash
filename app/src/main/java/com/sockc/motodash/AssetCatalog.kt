@@ -136,7 +136,7 @@ internal object AssetCatalogTransaction{
 }
 internal object AssetCatalogService{
     val revision=MutableStateFlow(0L)
-    fun available()=AssetActivationPolicy.READY&&AssetCaptureRuntime.ENABLED&&AssetMigration.RUNTIME_ENABLED
+    fun available()=AssetRuntimeCutover.active&&AssetActivationPolicy.READY&&AssetCaptureRuntime.ENABLED&&AssetMigration.RUNTIME_ENABLED
     fun read(c:Context):AssetCatalog?{
         if(!available())return null
         return SessionStore.backupAccess(c){d->

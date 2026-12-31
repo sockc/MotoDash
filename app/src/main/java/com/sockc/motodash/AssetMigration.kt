@@ -58,7 +58,7 @@ internal object LegacyMigrationBackup{
  * Runtime uses legacy data paths until RC3/RC4 are accepted and a separate activation exists.
  */
 internal object AssetMigration{
-    const val RUNTIME_ENABLED=false
+    val RUNTIME_ENABLED get()=AssetRuntimeCutover.usesAssetPaths
     internal fun prepareMetadata(db:SQLiteDatabase)=prepare(db)
     private fun prepare(db:SQLiteDatabase){
         AssetSchema.prepare(db)
@@ -179,7 +179,7 @@ internal object AssetMigration{
      * same device bond verification before consuming the preserved local grant.
      */
     fun runIfEnabled(c:Context):AssetMigrationReceipt{
-        check(RUNTIME_ENABLED&&AssetActivationPolicy.READY){"Asset migration closed pending real cutover acceptance"}
+        check(AssetActivationPolicy.GLOBAL_READY){"Asset migration closed pending real cutover acceptance"}
         check(AssetOperationFence.tryEnter(AssetOperationFence.Owner.CUTOVER)){"Another maintenance operation is active"}
         try{
             check(AssetOperationFence.quiescent()&&AssetRestoreGuard.pending(c)==null)

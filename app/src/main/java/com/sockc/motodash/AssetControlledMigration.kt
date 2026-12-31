@@ -116,7 +116,7 @@ internal object AssetControlledStage{
             put("profile_sha",intent.profileSha);put("presence_sha",intent.presenceSha)
         })
     }
-    private fun verified(db:SQLiteDatabase,intent:AssetControlledIntent){
+    internal fun verified(db:SQLiteDatabase,intent:AssetControlledIntent){
         check(tables(db).all{it in allowedTables}){"存在其他资产数据，停止操作"}
         check(owner(db)==Owner(intent.run.value,"VERIFIED",intent.sourceSha)){"迁移记录不属于本次维护"}
         check(count(db,"asset_capture_scopes")==0L){"已存在新采集范围，不允许回退旧入口"}
@@ -232,9 +232,10 @@ internal object AssetControlledMigration{
     val state=MutableStateFlow(AssetControlledMigrationState())
     private val worker=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private fun journal(c:Context)=AssetControlledJournal(File(c.filesDir,"asset-controlled-stage-v1.json"))
-    fun connectionBlocked(c:Context)=journal(c).held()
+    fun connectionBlocked(c:Context)=if(AssetRuntimeCutover.usesAssetPaths)!AssetRuntimeCutover.active else journal(c).held()
     @Synchronized fun refresh(c:Context){
         if(state.value.running)return
+        if(AssetRuntimeCutover.usesAssetPaths){state.value=AssetControlledMigrationState(held=!AssetRuntimeCutover.active,phase=AssetRuntimeCutover.description());return}
         val j=journal(c)
         if(!j.held()){
             if(state.value.held)state.value=AssetControlledMigrationState()
@@ -247,13 +248,16 @@ internal object AssetControlledMigration{
     @Synchronized fun start(c:Context)=launch(c,false)
     @Synchronized fun rollback(c:Context)=launch(c,true)
     @Synchronized fun confirmInstallation(c:Context)=launch(c,false,true)
-    private fun launch(c:Context,rollback:Boolean,admission:Boolean=false){
+    @Synchronized fun activate(c:Context)=launch(c,false,activate=true)
+    @Synchronized fun pause(c:Context)=launch(c,false,pause=true)
+    @Synchronized fun resume(c:Context)=launch(c,false,resume=true)
+    private fun launch(c:Context,rollback:Boolean,admission:Boolean=false,activate:Boolean=false,pause:Boolean=false,resume:Boolean=false){
         check(Looper.myLooper()==Looper.getMainLooper())
         if(state.value.running)return
         val app=c.applicationContext
         val held=connectionBlocked(app)
-        if((rollback||admission)&&!held){state.value=AssetControlledMigrationState(error="请先完成受控真实迁移");return}
-        if(AssetCaptureRuntime.ENABLED||AssetMigration.RUNTIME_ENABLED){
+        if((rollback||admission||activate)&&!held){state.value=AssetControlledMigrationState(error="请先完成受控真实迁移");return}
+        if((AssetCaptureRuntime.ENABLED||AssetMigration.RUNTIME_ENABLED)&&!pause&&!resume){
             state.value=AssetControlledMigrationState(held=held,error="当前不允许 RC9 停采集维护");return
         }
         if(AssetRestoreGuard.pending(app)!=null||LocalBackup.state.value.busy||ConfigBackup.state.value.busy||AssetPreflightRunner.state.value.running||
@@ -276,7 +280,21 @@ internal object AssetControlledMigration{
                 disconnected(app){guard->
                     guard()
                     if(!rollback)rejectUnfinished(app)
-                    if(rollback)performRollback(app,dir,guard)else if(admission)performAdmission(app,dir,guard)else performStage(app,dir,guard)
+                    when{
+                        activate->performActivation(app,dir,guard)
+                        pause->{AssetRuntimeCutover.pause(app,guard);AssetRuntimeCutover.audit(app)}
+                        resume->{
+                            val initial=AssetRuntimeCutover.requiresInitialProof(app)
+                            val expected=checkNotNull(journal(app).read()).rawSha
+                            AssetRuntimeCutover.resume(app,guard){
+                                if(initial)snapshot(app,dir,guard,rawOnly=true){_,source->check(AssetControlledStage.proof(source).rawSha==expected){"原始 SQLite 行指纹不一致，继续阻断"}}
+                            }
+                            AssetRuntimeCutover.audit(app)
+                        }
+                        rollback->performRollback(app,dir,guard)
+                        admission->performAdmission(app,dir,guard)
+                        else->performStage(app,dir,guard)
+                    }
                 }
             }
             val cleaned=runCatching{dir.deleteRecursively()}.getOrDefault(false)
@@ -288,13 +306,14 @@ internal object AssetControlledMigration{
                     report=report,error=if(cleaned)null else "临时副本未清理，重试维护前请先检查储存空间")},
                 {err->AssetControlledMigrationState(held=durable,report=runCatching{journal(app).read()?.report}.getOrNull(),error="维护未完成："+
                     (err.cause?.message?:err.message?:err.javaClass.simpleName).take(180)+
-                    if(durable)"；采集仍关闭，请重试或回退" else "；未建立受控迁移记录")}
+                    if(durable)if(AssetRuntimeCutover.usesAssetPaths)"；新版采集已阻断，请核验恢复" else "；采集仍关闭，请重试或回退" else "；未建立受控迁移记录")}
             )
             withContext(Dispatchers.Main.immediate){
                 // Any queued wake generated during maintenance belongs to the fenced epoch.
                 if(!durable)AutoWake.invalidatePending()
                 AssetOperationFence.leave(AssetOperationFence.Owner.CUTOVER)
-                state.value=next
+                AssetCatalogService.revision.value++
+                state.value=if(AssetRuntimeCutover.usesAssetPaths)next.copy(phase=AssetRuntimeCutover.description())else next
             }
         }
     }
@@ -489,6 +508,29 @@ internal object AssetControlledMigration{
         }.trim()
         j.write(original.copy(report=report))
         return report
+    }
+    private fun performActivation(c:Context,dir:File,guard:()->Unit):String{
+        val original=checkNotNull(journal(c).read())
+        val report=checkNotNull(original.report)
+        check(report.contains("RC10 安装及切换准备验收")&&report.contains("结果：PASS")){"请先通过实际安装及备份验收"}
+        val sha=checkNotNull(report.lineSequence().firstOrNull{it.startsWith("实际资产备份 SHA-256：")}).substringAfter("：")
+        val backup=File(File(c.filesDir,"asset-controlled-backup"),"rc10-"+original.run.value+"-assets.jsonl")
+        val digest=LegacyDigest.newDigest()
+        backup.inputStream().use{input->val bytes=ByteArray(65536);while(true){val n=input.read(bytes);if(n<0)break;digest.update(bytes,0,n)}}
+        check(LegacyDigest.hex(digest.digest())==sha){"实际资产备份指纹已变化"}
+        snapshot(c,dir,guard){db,source->
+            val proof=AssetControlledStage.proof(source)
+            check(proof.rawSha==original.rawSha&&proof.manifest.digest==original.sourceSha)
+            check(LegacyDigest.sha(AssetVehicleProfiles.capture(c))==original.profileSha&&presenceSha(c)==original.presenceSha)
+            LegacyMigrationBackup.verify(File(File(c.filesDir,"asset-controlled-backup"),"legacy-"+original.sourceSha+".jsonl"),proof.manifest)
+            AssetControlledStage.verified(db,original)
+            check(CaptureTopology.resolve(AssetRepository(db),System.currentTimeMillis()).canRide)
+        }
+        guard()
+        AssetRuntimeCutover.begin(c,original,guard){
+            snapshot(c,dir,guard,rawOnly=true){_,source->check(AssetControlledStage.proof(source).rawSha==original.rawSha){"启用后的原始 SQLite 行指纹异常"}}
+        }
+        return AssetRuntimeCutover.audit(c)+"\n启用前后原始 SQLite 行指纹一致。"
     }
     private fun performRollback(c:Context,dir:File,guard:()->Unit):String{
         val j=journal(c)

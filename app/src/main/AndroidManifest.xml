@@ -24,7 +24,7 @@
     <uses-permission android:name="android.permission.REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND" />
     <uses-feature android:name="android.software.companion_device_setup" android:required="false" />
     <queries><package android:name="com.niu.cloud" /></queries>
-    <application android:label="MotoDash" android:icon="@drawable/ic_dash" android:theme="@style/AppTheme" android:allowBackup="false" android:supportsRtl="true">
+    <application android:name=".MotoDashApplication" android:label="MotoDash" android:icon="@drawable/ic_dash" android:theme="@style/AppTheme" android:allowBackup="false" android:supportsRtl="true">
         <activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
         <activity android:name=".DemoActivity" android:exported="false" />
         <activity android:name=".ChargerDiagnosticActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden" />

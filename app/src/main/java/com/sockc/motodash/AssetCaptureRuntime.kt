@@ -125,7 +125,7 @@ internal class AssetCaptureBoundary{
 /** Candidate adapter attached at the existing ingress points. Intentionally closed
  * until quiesced migration, backup, switching and real-device acceptance. */
 internal object AssetCaptureRuntime{
-    const val ENABLED=false
+    val ENABLED get()=AssetRuntimeCutover.usesAssetPaths
     private val boundary=AssetCaptureBoundary()
     // Main-thread service coordination; the DB worker receives only immutable owners.
     fun open(c:Context,source:CaptureSource,address:String?,at:Long):CaptureToken?{
@@ -146,7 +146,7 @@ internal object AssetCaptureRuntime{
         return boundary.open(topology,source,address,at)
     }
     fun accepts(token:CaptureToken?,at:Long):Boolean =
-        !ENABLED||!AssetOperationFence.blocksConnections()&&boundary.accepts(token,at)
+        !ENABLED||AssetRuntimeCutover.active&&!AssetOperationFence.blocksConnections()&&boundary.accepts(token,at)
     fun close(token:CaptureToken?){if(ENABLED)boundary.close(token)}
     fun pack(token:CaptureToken?,legacy:String):String =
         if(!ENABLED)legacy else requireNotNull(token).scope.storageKey
