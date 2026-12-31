@@ -77,7 +77,7 @@ internal class SurfaceFxStandbyRenderer{
             // Violet sweep around the vehicle during boot; the PNG itself is never transformed.
             if(boot){
                 val sweep=if(animate)(a.phaseMs/1800f).coerceIn(0f,1f)else .5f
-                val around=RectF(b.left-rx*.025f,b.top+b.height*.06f,b.right+rx*.025f,b.bottom)
+                val around=RectF(b.left-rx*.025f,b.top+b.height*.06f,b.right+rx*.025f,b.bottom.toFloat())
                 for(i in 3 downTo 1){
                     stroke(Color.argb(35+i*12,Color.red(violet),Color.green(violet),Color.blue(violet)),h*(.008f+i*.007f))
                     c.drawArc(around,-100f+sweep*320f,78f,false,p)
