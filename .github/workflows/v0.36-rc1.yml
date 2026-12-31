@@ -1,12 +1,12 @@
-name: MotoDash V0.36 RC1 home verification
+name: MotoDash V0.36 RC2 home verification
 on:
   push:
-    branches: [verify/v0.36-rc1]
+    branches: [verify/v0.36-rc2]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: motodash-verify-v0.36-rc1
+  group: motodash-verify-v0.36-rc2
   cancel-in-progress: true
 jobs:
   build:
@@ -41,7 +41,7 @@ jobs:
           node --check /tmp/motodash-dashboard.js
       - name: Check SQLite migration
         run: python3 scripts/verify_session_migration.py
-      - name: RC1 home-only scope and existing admission check
+      - name: RC2 home-only scope and existing admission check
         shell: bash
         run: |
           python3 - <<'PYCODE'
@@ -101,14 +101,14 @@ jobs:
           [[ "$actual" == "$EXPECTED" ]]
           [[ "$actual" == "28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33" ]]
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > dist/badging.txt
-          grep -F "package: name='com.sockc.motodash' versionCode='143' versionName='0.36-rc1'" dist/badging.txt
-          cp "$apk" dist/MotoDash-v0.36-rc1.apk
-          (cd dist && sha256sum MotoDash-v0.36-rc1.apk > SHA256SUMS)
+          grep -F "package: name='com.sockc.motodash' versionCode='144' versionName='0.36-rc2'" dist/badging.txt
+          cp "$apk" dist/MotoDash-v0.36-rc2.apk
+          (cd dist && sha256sum MotoDash-v0.36-rc2.apk > SHA256SUMS)
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: steps.signed.outputs.signed == 'true'
         with:
-          name: MotoDash-v0.36-rc1-fixed-signed
+          name: MotoDash-v0.36-rc2-fixed-signed
           path: dist/
           if-no-files-found: error
   navigation:
@@ -136,7 +136,7 @@ jobs:
           git merge-base --is-ancestor 80500d9e96d7666727451a8f4f057775749b0bce HEAD
           git diff --exit-code cdd1669de52bd9d36c005e1f1d570ba99fadabbe HEAD -- app/src/main/java/com/sockc/motodash/NiuSpeedCandidate.kt
           git merge-base --is-ancestor b43b587fd1909f8734d83bc6ffdcc3cd0c575e17 HEAD
-      - name: Build exact V0.34.2 and V0.35.0 upgrade baselines
+      - name: Build exact V0.34.2, V0.35.0 and V0.36 RC1 upgrade baselines
         run: |
           git merge-base --is-ancestor 8783251501925c9278fdbf3c2b5c6dde4cae88b2 HEAD
           git diff --exit-code 8783251501925c9278fdbf3c2b5c6dde4cae88b2 HEAD -- app/src/main/java/com/sockc/motodash/MonitorService.kt app/src/main/java/com/sockc/motodash/SmartPresence.kt app/src/main/java/com/sockc/motodash/PersistentChargeTracker.kt app/src/main/java/com/sockc/motodash/RootOps.java app/src/main/java/com/sockc/motodash/NiuSpeedCandidate.kt
@@ -145,6 +145,8 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/rc101-upgrade" 8b6e12892950f303a79833ed8e3c31acd9c8c54c
           gradle --no-daemon -p "$RUNNER_TEMP/v0342-upgrade" :app:assembleDebug
           gradle --no-daemon -p "$RUNNER_TEMP/rc101-upgrade" :app:assembleDebug
+          git worktree add --detach "$RUNNER_TEMP/rc36-1-upgrade" f8a9540841e82eed60c856602edad3dabe4f5a24
+          gradle --no-daemon -p "$RUNNER_TEMP/rc36-1-upgrade" :app:assembleDebug
           gradle --no-daemon :app:assembleDebug
       - name: Enable KVM
         run: |
@@ -171,8 +173,14 @@ jobs:
             adb shell run-as com.sockc.motodash touch files/asset_release_upgrade_fixture
             adb shell run-as com.sockc.motodash sha256sum files/asset-controlled-stage-v1.json > "$RUNNER_TEMP/legacy-receipt.before"
             adb shell run-as com.sockc.motodash sha256sum files/asset-runtime-cutover-v1.json > "$RUNNER_TEMP/active-receipt.before"
+            adb install -r "$RUNNER_TEMP/rc36-1-upgrade/app/build/outputs/apk/debug/app-debug.apk"
+            adb shell dumpsys package com.sockc.motodash | grep "versionCode=143"
+            adb shell run-as com.sockc.motodash sha256sum files/asset-controlled-stage-v1.json > "$RUNNER_TEMP/legacy-receipt.rc1"
+            diff "$RUNNER_TEMP/legacy-receipt.before" "$RUNNER_TEMP/legacy-receipt.rc1"
+            adb shell run-as com.sockc.motodash sha256sum files/asset-runtime-cutover-v1.json > "$RUNNER_TEMP/active-receipt.rc1"
+            diff "$RUNNER_TEMP/active-receipt.before" "$RUNNER_TEMP/active-receipt.rc1"
             adb install -r app/build/outputs/apk/debug/app-debug.apk
-            adb shell dumpsys package com.sockc.motodash | grep 'versionCode=143'
+            adb shell dumpsys package com.sockc.motodash | grep 'versionCode=144'
             adb shell run-as com.sockc.motodash cat files/asset_rc8_review_upgrade_marker | grep v034-existing-appdata
             gradle --no-daemon :app:assembleDebugAndroidTest
             adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
@@ -198,12 +206,12 @@ jobs:
             for scene in OFFLINE APPROACHING PREPARING RIDING TEMPORARY_STOP PARKED CHARGING CHARGE_PAUSED UNKNOWN light-riding narrow-largefont short-viewport RIDING-detail PARKED-detail CHARGING-detail; do f="RC830-$scene.png"; adb pull "/sdcard/Download/MotoDashV182/$f" "theme-render/$f"; test -s "theme-render/$f"; done
       - uses: actions/upload-artifact@v4
         with:
-          name: v0.36-rc1-real-render
+          name: v0.36-rc2-real-render
           path: theme-render/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: v0.36-rc1-regression-test-report
+          name: v0.36-rc2-regression-test-report
           path: app/build/reports/androidTests/connected/
           if-no-files-found: warn
