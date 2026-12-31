@@ -469,9 +469,10 @@ private class SurfaceProbeScreen(context:CarContext,initialTrace:SurfaceLifecycl
                     val result=runCatching{
                         val latest=if(opts.charge)rows.asSequence().filter{it.pack==pack&&it.qualified}.maxWithOrNull(compareBy<SessionRecord>{it.end}.thenBy{it.start})else null
                         val projected=animationSession.controller.project(d,pack,raw,selected,latest,loaded,billed,motion,now,wall,opts,boot)
-                        if(projected?.isCharge==true&&projected.options.chargeTheme==ChargeAnimationTheme.RING){
-                            val ring=SurfaceFxRingLayout.fromViewport(viewport)
-                            if(ring!=null)projected.copy(ringVehicle=fxSpriteCache.prepare(carContext,ring))else projected
+                        if(projected?.fxArt==true){
+                            val vehicle=if(projected.isCharge)SurfaceFxRingLayout.fromViewport(viewport)?.vehicle
+                                else SurfaceFxStandbyLayout.fromViewport(viewport)?.vehicle
+                            if(vehicle!=null)projected.copy(ringVehicle=fxSpriteCache.prepare(carContext,vehicle))else projected
                         }else projected
                     }
                     val cost=SystemClock.elapsedRealtime()-began
@@ -587,7 +588,7 @@ private class SurfaceProbeScreen(context:CarContext,initialTrace:SurfaceLifecycl
                             else a.takeUnless{a.scene==SurfaceAnimationScene.COMPLETE&&missing}
                             }
                         }catch(t:Throwable){optionalFailure("animation admission",t);null}
-                        animationInterval=art?.let{if(!it.movingArt)400L else if(it.isCharge&&it.options.chargeTheme==ChargeAnimationTheme.RING)
+                        animationInterval=art?.let{if(!it.movingArt)400L else if(it.fxArt)
                             fxBudget.interval(it.options.rate,viewport.wide)else it.options.rate.interval}
                         fun paint(a:SurfaceAnimationFrame?){
                             renderer.draw(canvas,viewport.body,viewport.wide,frame,day,options,wallpaper.takeIf{a==null||a.options.wallpaper},pages.page,viewport.dpi,pageEnabled,viewport.nativeTabs,viewport.statusBand,viewport.safe,(if(AssetCaptureRuntime.ENABLED&&AssetProjectionCache.carPack(MonitorService.data.value)==null)emptyList()else MonitorService.data.value.extendedHistory),now,view=SurfaceViewOptions.current(carContext,pages.page),animation=a)
@@ -631,7 +632,7 @@ private class SurfaceProbeScreen(context:CarContext,initialTrace:SurfaceLifecycl
                             val prior=animationPostAt
                             val fps=if(animationPostKey==key&&prior!=null&&now>prior)1000.0/(now-prior) else null
                             if(animationPostKey!=key||trace.animationFirstAt==null)important=true
-                            val fx=a.isCharge&&a.options.chargeTheme==ChargeAnimationTheme.RING&&a.scene==SurfaceAnimationScene.CHARGING&&a.movingArt
+                            val fx=a.fxArt&&a.movingArt
                             val decision=if(fx)fxBudget.observe((drawCost?:0L)+(trace.postMs?:0L),
                                 prior?.let{if(animationPostKey==key)now-it else null},animationInterval?:100L)else SurfaceFxFrameBudget.Decision.KEEP
                             if(decision==SurfaceFxFrameBudget.Decision.FALLBACK){

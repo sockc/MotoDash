@@ -54,7 +54,9 @@ class SurfaceAnimationRenderTest {
         try{
             SurfaceDashboardRenderer().draw(Canvas(full),vp.body,wide,SurfaceFrame(v,v.speed,v.power),day,SurfaceOptions(),wallpaper,
                 dpi=vp.dpi,pagesEnabled=wide,nativeTabs=vp.nativeTabs,topBand=vp.statusBand,criticalBounds=vp.safe,
-                fieldHit={hits+=it},animation=attachFx(a,SurfaceFxRingLayout.fromViewport(vp)))
+                fieldHit={hits+=it},animation=if(!a.isCharge&&a.options.standbyTheme==StandbyAnimationTheme.FX)
+                    a.copy(ringVehicle=SurfaceFxStandbyLayout.fromViewport(vp)?.let{fxCache.prepare(context,it.vehicle)})
+                else attachFx(a,SurfaceFxRingLayout.fromViewport(vp)))
             if(!wide)assertEquals("split status preserved",3,hits.count{it.slot.group==SurfaceFieldGroup.TOP})
             // The charging/standby art stays within the safe body; sampling
             // across the centre must find significant pixels of different tones.
@@ -136,6 +138,55 @@ class SurfaceAnimationRenderTest {
                     val sample=snapshot(day,scene)
                     draw(b1,state,sample);draw(b2,state.copy(phaseMs=2800),sample)
                     assertTrue("$scene must be static",b1.sameAs(b2))
+                }
+            }finally{b1.recycle();b2.recycle()}
+        }
+    }
+    @Test fun fxStandbyStaticSpriteAndBootEffectsUseSafeSize(){
+        for(wide in listOf(false,true))for(day in listOf(false,true)){
+            val geo=SurfaceGeometry.sample(wide)
+            val vp=checkNotNull(geo.viewport())
+            val l=checkNotNull(SurfaceFxStandbyLayout.fromViewport(vp))
+            assertTrue(l.vehicle.width>if(wide)180 else 160)
+            assertTrue(l.vehicle.top>=l.art.top&&l.vehicle.bottom<=l.safe.bottom)
+            val sprite=fxCache.prepare(context,l.vehicle)
+            assertSame(sprite,fxCache.prepare(context,l.vehicle))
+            assertEquals(l.vehicle.width,sprite.width)
+            assertEquals(l.vehicle.height,sprite.height)
+            val r=SurfaceDashboardRenderer()
+            val b1=Bitmap.createBitmap(geo.width,geo.height,Bitmap.Config.ARGB_8888)
+            val b2=Bitmap.createBitmap(geo.width,geo.height,Bitmap.Config.ARGB_8888)
+            val o=SurfaceAnimationOptions(standbyTheme=StandbyAnimationTheme.FX)
+            try{
+                fun draw(b:Bitmap,f:SurfaceAnimationFrame){
+                    val v=snapshot(day,f.scene).copy(gtVehicleConnected=true)
+                    r.draw(Canvas(b),vp.body,wide,SurfaceFrame(v,v.speed,v.power),day,
+                        dpi=vp.dpi,pagesEnabled=wide,nativeTabs=vp.nativeTabs,topBand=vp.statusBand,
+                        criticalBounds=vp.safe,animation=f)
+                }
+                val a=art(SurfaceAnimationScene.STANDBY,o).copy(ringVehicle=sprite)
+                assertTrue(a.fxArt)
+                draw(b1,a);draw(b2,a.copy(phaseMs=2600))
+                assertFalse("FX standby ground light must move",b1.sameAs(b2))
+                var purple=0
+                for(yy in l.vehicle.top until l.vehicle.bottom)for(xx in l.vehicle.left until l.vehicle.right){
+                    val q=b1.getPixel(xx,yy);if(Color.blue(q)>Color.red(q)+5&&Color.red(q)>Color.green(q)+3&&Color.red(q)>40&&Color.green(q)>20)purple++
+                }
+                assertTrue("FX vehicle must be visible",purple>100)
+                // Opaque pixels of the cached car never change with phase.
+                for(yy in 0 until sprite.height step 5)for(xx in 0 until sprite.width step 5){
+                    if(Color.alpha(sprite.getPixel(xx,yy))==255&&yy<sprite.height*.80f)
+                        assertEquals(b1.getPixel(l.vehicle.left+xx,l.vehicle.top+yy),b2.getPixel(l.vehicle.left+xx,l.vehicle.top+yy))
+                }
+                val stat=a.copy(options=o.copy(rate=SurfaceAnimationRate.STATIC))
+                draw(b1,stat);draw(b2,stat.copy(phaseMs=2600));assertTrue(b1.sameAs(b2))
+                val boot=a.copy(scene=SurfaceAnimationScene.BOOT,phaseMs=750)
+                draw(b1,boot);draw(b2,boot.copy(phaseMs=1350));assertFalse(b1.sameAs(b2))
+                for(scene in listOf(SurfaceAnimationScene.BOOT,SurfaceAnimationScene.STANDBY)){
+                    draw(b1,a.copy(scene=scene,phaseMs=750))
+                    val crop=vp.crop
+                    val out=Bitmap.createBitmap(b1,crop.left,crop.top,crop.width,crop.height)
+                    try{export(out,"RC364-${if(wide)"wide"else"split"}-${if(day)"day"else"night"}-${scene.name}-FX.png")}finally{if(out!==b1)out.recycle()}
                 }
             }finally{b1.recycle();b2.recycle()}
         }

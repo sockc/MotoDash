@@ -38,6 +38,7 @@ class AnimationSettingsUiTest{
             compose.onNodeWithTag("aa-animation-settings").assertExists()
             compose.onNodeWithTag("aa-animation-preview").assertExists()
             compose.onNodeWithTag("aa-enable-boot").performScrollTo().assertIsDisplayed().performClick().assertIsOff()
+            compose.onNodeWithTag("aa-standby-FX").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
             compose.onNodeWithTag("aa-standby-DIGITAL").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
             compose.onNodeWithTag("aa-scene-BOOT").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
             compose.onNodeWithTag("aa-boot-replay").performScrollTo().assertIsDisplayed()

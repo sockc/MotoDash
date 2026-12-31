@@ -62,8 +62,9 @@ internal data class SurfaceFxRingLayout(
  * optional background worker, never on Canvas lock or surface callback. */
 internal class SurfaceFxSpriteCache{
     private val sizes=LinkedHashMap<Pair<Int,Int>,Bitmap>(3,.75f,true)
-    @Synchronized fun prepare(c:Context,layout:SurfaceFxRingLayout):Bitmap{
-        val w=layout.vehicle.width;val h=layout.vehicle.height
+    fun prepare(c:Context,layout:SurfaceFxRingLayout):Bitmap=prepare(c,layout.vehicle)
+    @Synchronized fun prepare(c:Context,vehicle:ProbeRect):Bitmap{
+        val w=vehicle.width;val h=vehicle.height
         // A huge/invalid host cannot force an unbounded allocation.
         require(w in 1..1024&&h in 1..1024){"FX sprite size outside budget"}
         val key=w to h

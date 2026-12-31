@@ -7,7 +7,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.random.Random
 
-enum class StandbyAnimationTheme(val label:String){ HALO("幻彩光环"), MECHANICAL("机械仪表"), PULSE("能量脉冲"), DIGITAL("极简数字") }
+enum class StandbyAnimationTheme(val label:String){ HALO("幻彩光环"), MECHANICAL("机械仪表"), PULSE("能量脉冲"), DIGITAL("极简数字"), FX("FX 待出发") }
 enum class ChargeAnimationTheme(val label:String){ LIQUID("能量液面"), RING("环形充能"), MATRIX("矩阵电芯"), BAR("极简进度") }
 enum class SurfaceAnimationRate(val label:String,val interval:Long){ STANDARD("标准",100), LOW("低功耗",250), STATIC("静态",400) }
 data class SurfaceAnimationOptions(val boot:Boolean=true,val standby:Boolean=true,val charge:Boolean=true,
@@ -35,6 +35,7 @@ data class SurfaceAnimationFrame(val scene:SurfaceAnimationScene,val options:Sur
     val full:Boolean=false,val liveData:Boolean=true,val effectiveSeconds:Long?=null,val observedWall:Long?=null,
     val ringVehicle:Bitmap?=null){
     val isCharge get()=scene in setOf(SurfaceAnimationScene.CHARGING,SurfaceAnimationScene.PAUSED,SurfaceAnimationScene.AWAITING,SurfaceAnimationScene.COMPLETE)
+    val fxArt get()=if(isCharge)options.chargeTheme==ChargeAnimationTheme.RING else options.standbyTheme==StandbyAnimationTheme.FX
     val movingArt get()=options.rate!=SurfaceAnimationRate.STATIC&&scene in setOf(SurfaceAnimationScene.BOOT,SurfaceAnimationScene.STANDBY,SurfaceAnimationScene.CHARGING)
     companion object{
         fun timestamp(at:Long?):String=at?.takeIf{it>0}?.let{DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(it))}?:"—"

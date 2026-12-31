@@ -86,7 +86,7 @@ internal object SurfaceAnimationPreviewSample{
         return WebDashboardSnapshot(0.0,3000,if(awaiting)null else if(charge)-1.02 else 0.0,3000,
             if(full)100 else 68,102.0,12,if(awaiting)null else 81.6,if(awaiting)null else if(charge)-12.5 else 0.0,
             if(full)135.0 else 91.8,135.0,25,29,0.0,null,emptyList(),if(awaiting)"waiting" else "online",day,
-            capacitySnapshotAt=if(awaiting)wall-10_000L else null)
+            capacitySnapshotAt=if(awaiting)wall-10_000L else null,gtVehicleConnected=true)
     }
     fun frame(scene:SurfaceAnimationScene,o:SurfaceAnimationOptions,phase:Long,wall:Long):SurfaceAnimationFrame{
         val isCharge=scene in listOf(SurfaceAnimationScene.CHARGING,SurfaceAnimationScene.PAUSED,SurfaceAnimationScene.AWAITING,SurfaceAnimationScene.COMPLETE)
@@ -197,11 +197,14 @@ private val chargePreviews=listOf(SurfaceAnimationScene.CHARGING,SurfaceAnimatio
     var mainRing by remember{mutableStateOf<Bitmap?>(null)}
     var sampleRing by remember{mutableStateOf<Bitmap?>(null)}
     LaunchedEffect(previewAllowed,chargeTab,geometry,sampleGeometry){
-        if(previewAllowed&&chargeTab){
+        if(previewAllowed){
             mainRing=null;sampleRing=null
             val pair=withContext(Dispatchers.IO){runCatching{
-                val a=geometry.viewport()?.let{SurfaceFxRingLayout.fromViewport(it)}?.let{previewFxCache.prepare(context,it)}
-                val b=sampleGeometry.viewport()?.let{SurfaceFxRingLayout.fromViewport(it)}?.let{previewFxCache.prepare(context,it)}
+                fun vehicle(g:SurfaceGeometry)=g.viewport()?.let{
+                    if(chargeTab)SurfaceFxRingLayout.fromViewport(it)?.vehicle else SurfaceFxStandbyLayout.fromViewport(it)?.vehicle
+                }
+                val a=vehicle(geometry)?.let{previewFxCache.prepare(context,it)}
+                val b=vehicle(sampleGeometry)?.let{previewFxCache.prepare(context,it)}
                 a to b
             }.getOrElse{null to null}}
             mainRing=pair.first;sampleRing=pair.second
@@ -256,7 +259,7 @@ private val chargePreviews=listOf(SurfaceAnimationScene.CHARGING,SurfaceAnimatio
             Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                 items.forEach{theme->
                     Column(Modifier.weight(1f).clickable{change{it.copy(standbyTheme=theme)}}){
-                        AnimationThemeThumbnail(sampleGeometry,scene,day,o.copy(standbyTheme=theme),options,wallpaper,wall)
+                        AnimationThemeThumbnail(sampleGeometry,scene,day,o.copy(standbyTheme=theme),options,wallpaper,wall,if(theme==StandbyAnimationTheme.FX)sampleRing else null)
                         FilterChip(o.standbyTheme==theme,{change{it.copy(standbyTheme=theme)}},label={Text(theme.label,fontSize=12.sp)},modifier=Modifier.fillMaxWidth().testTag("aa-standby-"+theme.name))
                     }
                 }
@@ -293,7 +296,7 @@ private val chargePreviews=listOf(SurfaceAnimationScene.CHARGING,SurfaceAnimatio
     LaunchedEffect(scene,o.rate,wide,replay,o.standbyTheme,o.chargeTheme,previewAllowed){
         phase=if(!previewAllowed||o.rate==SurfaceAnimationRate.STATIC)900L else 0L
         if(previewAllowed&&o.rate!=SurfaceAnimationRate.STATIC&&scene in listOf(SurfaceAnimationScene.BOOT,SurfaceAnimationScene.STANDBY,SurfaceAnimationScene.CHARGING)){
-            val step=if(scene==SurfaceAnimationScene.CHARGING&&o.chargeTheme==ChargeAnimationTheme.RING&&o.rate==SurfaceAnimationRate.STANDARD)
+            val step=if(((scene==SurfaceAnimationScene.CHARGING&&o.chargeTheme==ChargeAnimationTheme.RING)||(!chargeTab&&o.standbyTheme==StandbyAnimationTheme.FX))&&o.rate==SurfaceAnimationRate.STANDARD)
                 (if(wide)50L else 67L) else o.rate.interval
             while(scene!=SurfaceAnimationScene.BOOT||phase<1800L){
                 delay(step)
@@ -307,7 +310,7 @@ private val chargePreviews=listOf(SurfaceAnimationScene.CHARGING,SurfaceAnimatio
         val maxPreviewHeight=if(wide)245.dp else 290.dp
         AnimationPreviewCanvas(geometry,scene,day,o,options,wallpaper,{phase},wall,
             Modifier.width(minOf(maxWidth,maxPreviewHeight*ratio)).testTag("aa-animation-preview")
-                .semantics{stateDescription=animationSceneLabel(scene)},ringVehicle=if(chargeTab&&o.chargeTheme==ChargeAnimationTheme.RING)mainRing else null)
+                .semantics{stateDescription=animationSceneLabel(scene)},ringVehicle=if((chargeTab&&o.chargeTheme==ChargeAnimationTheme.RING)||(!chargeTab&&o.standbyTheme==StandbyAnimationTheme.FX))mainRing else null)
     }
     Text("预览与行驶数据隔离；配色和壁纸沿用仪表配置。随机主题开启时，车机启动随机选择，预览仍显示选定主题。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
     Text("动画效果等级",fontSize=13.sp,fontWeight=FontWeight.SemiBold)

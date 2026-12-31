@@ -65,6 +65,7 @@ internal object SurfaceAnimationText {
 class SurfaceAnimationRenderer {
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
     private val fxRing by lazy { SurfaceFxRingRenderer() }
+    private val fxStandby by lazy { SurfaceFxStandbyRenderer() }
     private val bold=Typeface.create("sans-serif-medium",Typeface.NORMAL)
     private val regular=Typeface.create("sans-serif",Typeface.NORMAL)
     fun draw(c:Canvas,r:ProbeRect,wide:Boolean,v:WebDashboardSnapshot,a:SurfaceAnimationFrame,day:Boolean,decorativeBounds:ProbeRect=r){
@@ -104,6 +105,11 @@ class SurfaceAnimationRenderer {
             val sprite=a.ringVehicle
             if(layout!=null&&sprite!=null&&fxRing.draw(c,layout,charge,a,day,animate,sprite))return
         }
+        if(!a.isCharge&&a.options.standbyTheme==StandbyAnimationTheme.FX){
+            val layout=SurfaceFxStandbyLayout.calculate(r,decorativeBounds,wide)
+            val sprite=a.ringVehicle
+            if(layout!=null&&sprite!=null&&fxStandby.draw(c,layout,v,a,day,animate,sprite))return
+        }
         // Host split is independently laid out. Side-by-side puts high-priority SOC and
         // power on the same eye line even in the calibrated Elook split viewport.
         val compact=!wide||w/h<1.45f
@@ -132,7 +138,7 @@ class SurfaceAnimationRenderer {
                 val digits=if(speed!=null&&speed<1&&speed>0)1 else 0
                 val speedText=fmt(speed,digits,"")
                 when(a.options.standbyTheme){
-                    StandbyAnimationTheme.HALO->{
+                    StandbyAnimationTheme.HALO,StandbyAnimationTheme.FX->{
                         circle(rad,track,rad*.12f)
                         val sweep=if(a.scene==SurfaceAnimationScene.BOOT&&animate)(a.phaseMs/1800f).coerceIn(.08f,1f)*360f else 235f
                         arc(rad,-90f+phase*360f,sweep,accent,rad*.12f)
