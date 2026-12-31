@@ -41,6 +41,15 @@ class AutoWakePolicyTest{
         assertTrue(AutoWakePolicy.phoneDefersToPresence(WakeSource.PHONE,false,true))
         assertFalse(AutoWakePolicy.phoneDefersToPresence(WakeSource.CAR,false,true))
     }
+    @Test fun phoneSignalMustMatchSavedVehicleAndBeFreshWithoutNearThreshold(){
+        assertTrue(AutoWakePolicy.phoneSignalReady("AA:BB","aa:bb",1000,1000))
+        assertTrue(AutoWakePolicy.phoneSignalReady("AA:BB","AA:BB",1000,9000))
+        assertFalse(AutoWakePolicy.phoneSignalReady("AA:BB","AA:BB",1000,9001))
+        assertFalse(AutoWakePolicy.phoneSignalReady("AA:BB","CC:DD",1000,1001))
+        assertFalse(AutoWakePolicy.phoneSignalReady("AA:BB",null,-1,1001))
+        assertFalse(AutoWakePolicy.phoneSignalReady("AA:BB","AA:BB",2000,1001))
+        assertFalse(AutoWakePolicy.phoneSignalReady(null,"AA:BB",1000,1001))
+    }
     @Test fun queuedTriggersCannotReplaceExistingTarget(){
         // All deliveries use shouldConnect at the serial service admission boundary.
         var target:String?=null

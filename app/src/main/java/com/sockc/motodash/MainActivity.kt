@@ -239,7 +239,7 @@ class MainActivity:ComponentActivity(){
     }
     override fun onNewIntent(intent:Intent){super.onNewIntent(intent);NoticeRouter.accept(intent)}
     override fun onStart(){super.onStart();MonitorService.phoneVisible.value=true;AutoWake.request(this,WakeSource.PHONE,intent.getBooleanExtra("wake_retry",false));intent.removeExtra("wake_retry")}
-    override fun onStop(){MonitorService.phoneVisible.value=false;super.onStop()}
+    override fun onStop(){MonitorService.phoneVisible.value=false;AutoWake.phoneClosed();super.onStop()}
 }
 private fun fmt(v:Double?,digits:Int=1)=v?.let{String.format(Locale.US,"%."+digits+"f",it)}?:"—"
 private fun formatBatteryTime(at:Long,pattern:String="MM-dd HH:mm:ss")=java.time.format.DateTimeFormatter.ofPattern(pattern).withZone(java.time.ZoneId.systemDefault()).format(java.time.Instant.ofEpochMilli(at))

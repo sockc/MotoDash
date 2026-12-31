@@ -217,7 +217,7 @@ internal object SmartPresence {
     }
     fun report(c:Context):String{
         val p=prefs(c);val s=settings(c);val g=gate(c);val now=SystemClock.elapsedRealtime()
-        return "Smart Presence RC8.31 · bluetoothOn=${radioEnabled(c)} registered=${p.getBoolean(REGISTERED,false)} observing=${p.getBoolean(OBSERVING,false)} bmsMatch=${sameBms(c)} · enabled=${s.enabled} threshold=${s.threshold}dBm confirm=${s.seconds}s departure=30s reboot=${s.reboot} aa=${s.aa} companion=${associationState(c)} observationRequested=${p.getBoolean(OBSERVING,false)} visit=${g.state} requests=${g.requests} recoverySource=${g.recoverySource.ifEmpty{"—"}} recoveryOpen=${g.recoveryOpen(now)} recoveryRequests=${g.recoveryRequests} recoveryRemainingMs=${if(g.recoveryOpen(now))PresenceVisitGate.RECOVERY_MS-(now-g.recoveryAt) else -1}\n"+
+        return "Smart Presence RC8.32 · bluetoothOn=${radioEnabled(c)} registered=${p.getBoolean(REGISTERED,false)} observing=${p.getBoolean(OBSERVING,false)} bmsMatch=${sameBms(c)} · enabled=${s.enabled} threshold=${s.threshold}dBm confirm=${s.seconds}s departure=30s reboot=${s.reboot} aa=${s.aa} companion=${associationState(c)} observationRequested=${p.getBoolean(OBSERVING,false)} visit=${g.state} requests=${g.requests} recoverySource=${g.recoverySource.ifEmpty{"—"}} recoveryOpen=${g.recoveryOpen(now)} recoveryRequests=${g.recoveryRequests} recoveryRemainingMs=${if(g.recoveryOpen(now))PresenceVisitGate.RECOVERY_MS-(now-g.recoveryAt) else -1}\n"+
             (p.getString("last_status",null)?:status.value)+"\n"+p.getString("events","").orEmpty()
     }
     private fun gate(c:Context):PresenceVisitGate{
@@ -456,6 +456,7 @@ internal object SmartPresence {
         val now=SystemClock.elapsedRealtime();val at=r.timestampNanos/1_000_000L
         val rssi=r.rssi
         if(at<0||now-at>12_000||at>now+1_000||rssi !in -127..0)return
+        AutoWake.noteVehicleSignal(c,mac,at)
         var g=gate(c)
         if(policy!=null&&policyGeneration==generation&&policy!!.last>=at)return
         if(g.expire(now)){if(!save(c,g))return;report(c,"唤醒回执未确认 · 本次靠近不重复请求")}
