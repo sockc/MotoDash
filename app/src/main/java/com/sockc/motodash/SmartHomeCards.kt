@@ -314,3 +314,23 @@ private fun parkingDifference(r:SessionRecord,p:ParkingObservation?):Double?=
         r.samplingLabel?.let{CardNote(it,MetricTone.ORANGE)}
     }
 }
+
+/** Compact summary for a recent, qualified, persisted completion. No synthetic session. */
+@Composable internal fun SmartHomeCompletionCard(record:SessionRecord,data:HomeData,onDetails:()->Unit){
+    val charge=record.kind==SessionKind.CHARGE
+    val measured=record.seconds.isFinite()&&record.seconds>0
+    val c=LocalContext.current
+    val rate=remember(c){c.getSharedPreferences("motodash",android.content.Context.MODE_PRIVATE).getString("electricity_price",null)?.toDoubleOrNull()?.takeIf{it.isFinite()&&it in 0.0..1000.0}}
+    HomeRecordCard(if(charge)"本次充电总结" else "本次骑行总结",if(charge)"home-completed-charge" else "home-completed-ride",onDetails){
+        CardNote(homeTime(record.end))
+        if(charge){
+            HomeFields("记录充入" to amount(record.chargeAh.takeIf{measured},"Ah",3),
+                "记录电量" to amount(record.chargeWh.takeIf{measured}?.div(1000),"kWh",3),
+                "有效时长" to minutes(record.seconds.takeIf{measured}),
+                "电池侧费用参考" to (rate?.let{v->record.chargeWh.takeIf{measured}?.div(1000)?.times(v)}?.let{"¥"+homeNum(it,2)}?:"—"))
+        }else{
+            HomeFields("记录里程" to amount(record.km.takeIf{measured},"km",2),"有效时长" to minutes(record.seconds.takeIf{measured}),
+                "实测净耗" to remaining(record.netAh.takeIf{measured}),"净耗电量" to amount(record.netWh.takeIf{measured}?.div(1000),"kWh",3))
+        }
+    }
+}
