@@ -9,8 +9,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -18,6 +16,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -233,10 +234,24 @@ private val chargePreviews=listOf(SurfaceAnimationScene.CHARGING,SurfaceAnimatio
         Text("实时预览 · 演示数据",Modifier.weight(1f),fontWeight=FontWeight.SemiBold,fontSize=13.sp)
         if(scene==SurfaceAnimationScene.BOOT)TextButton({replay++},modifier=Modifier.testTag("aa-boot-replay")){Text("重播")}
     }
-    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){
-        (if(chargeTab)chargePreviews else standbyPreviews).forEach{item->
-            FilterChip(scene==item,{scene=item;if(item==SurfaceAnimationScene.BOOT)replay++},
-                label={Text(animationSceneLabel(item),fontSize=12.sp)},modifier=Modifier.testTag("aa-scene-"+item.name))
+    // Avoid nested horizontal/vertical scrolling here: a chip could be
+    // visible to the inner scroll container but clipped by the settings page.
+    // Four compact chips fit normal widths; reflow to two per row on narrow
+    // phones or large fonts so all scenes remain directly tappable.
+    val sceneFontScale=LocalDensity.current.fontScale
+    BoxWithConstraints(Modifier.fillMaxWidth().testTag("aa-preview-scenes")){
+        val columns=if(chargeTab&&maxWidth>=320.dp&&sceneFontScale<=1.2f)4 else 2
+        Column(verticalArrangement=Arrangement.spacedBy(2.dp)){
+            (if(chargeTab)chargePreviews else standbyPreviews).chunked(columns).forEach{row->
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                    row.forEach{item->
+                        FilterChip(scene==item,{scene=item;if(item==SurfaceAnimationScene.BOOT)replay++},
+                            label={Text(animationSceneLabel(item),fontSize=12.sp)},
+                            modifier=Modifier.weight(1f).testTag("aa-scene-"+item.name))
+                    }
+                    repeat(columns-row.size){Spacer(Modifier.weight(1f))}
+                }
+            }
         }
     }
     // Only the main preview animates. Stop on static/paused/awaiting/complete
@@ -255,7 +270,8 @@ private val chargePreviews=listOf(SurfaceAnimationScene.CHARGING,SurfaceAnimatio
         val ratio=crop.width.toFloat()/crop.height
         val maxPreviewHeight=if(wide)245.dp else 290.dp
         AnimationPreviewCanvas(geometry,scene,day,o,options,wallpaper,{phase},wall,
-            Modifier.width(minOf(maxWidth,maxPreviewHeight*ratio)).testTag("aa-animation-preview"))
+            Modifier.width(minOf(maxWidth,maxPreviewHeight*ratio)).testTag("aa-animation-preview")
+                .semantics{stateDescription=animationSceneLabel(scene)})
     }
     Text("预览与行驶数据隔离；配色和壁纸沿用仪表配置。随机主题开启时，车机启动随机选择，预览仍显示选定主题。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
     Text("动画效果等级",fontSize=13.sp,fontWeight=FontWeight.SemiBold)

@@ -2,6 +2,7 @@ package com.sockc.motodash
 
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.*
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
@@ -31,20 +32,22 @@ class AnimationSettingsUiTest{
             compose.onNodeWithTag("aa-animation-config").performClick()
             compose.onNodeWithTag("aa-animation-settings").assertExists()
             compose.onNodeWithTag("aa-animation-preview").assertExists()
-            compose.onNodeWithTag("aa-enable-boot").performScrollTo().performClick()
-            compose.onNodeWithTag("aa-standby-DIGITAL").performScrollTo().performClick()
-            compose.onNodeWithTag("aa-scene-BOOT").performScrollTo().performClick()
-            compose.onNodeWithTag("aa-boot-replay").assertExists()
-            compose.onNodeWithTag("aa-group-charge").performScrollTo().performClick()
-            compose.onNodeWithTag("aa-scene-CHARGING").assertExists()
-            compose.onNodeWithTag("aa-preview-split").performScrollTo().performClick()
-            compose.onNodeWithTag("aa-preview-day").performScrollTo().performClick()
+            compose.onNodeWithTag("aa-enable-boot").performScrollTo().assertIsDisplayed().performClick().assertIsOff()
+            compose.onNodeWithTag("aa-standby-DIGITAL").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
+            compose.onNodeWithTag("aa-scene-BOOT").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
+            compose.onNodeWithTag("aa-boot-replay").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithTag("aa-animation-preview").assert(
+                SemanticsMatcher.expectValue(SemanticsProperties.StateDescription,"开机"))
+            compose.onNodeWithTag("aa-group-charge").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
+            compose.onNodeWithTag("aa-scene-CHARGING").assertIsSelected()
+            compose.onNodeWithTag("aa-preview-split").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
+            compose.onNodeWithTag("aa-preview-day").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
             compose.onNodeWithText("预览尺寸").performScrollTo().performClick()
             compose.onNodeWithText("800×480").performClick()
             val preview=compose.onNodeWithTag("aa-animation-preview")
             preview.performScrollTo()
             val ring=preview.captureToImage().toPixelMap()
-            compose.onNodeWithTag("aa-charge-MATRIX").performScrollTo().performClick()
+            compose.onNodeWithTag("aa-charge-MATRIX").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
             preview.performScrollTo()
             val matrix=preview.captureToImage().toPixelMap()
             assertEquals(ring.width,matrix.width)
@@ -52,9 +55,10 @@ class AnimationSettingsUiTest{
             var changed=0
             for(y in 0 until ring.height step 3)for(x in 0 until ring.width step 3)if(ring[x,y]!=matrix[x,y])changed++
             assertTrue("Theme change must immediately change the real preview",changed>20)
-            compose.onNodeWithTag("aa-scene-PAUSED").performScrollTo().performClick()
-            compose.onNodeWithTag("aa-scene-AWAITING").performScrollTo().performClick()
-            compose.onNodeWithTag("aa-scene-COMPLETE").performScrollTo().performClick()
+            listOf("PAUSED" to "暂停","AWAITING" to "待确认","COMPLETE" to "充满").forEach{(tag,label)->
+                compose.onNodeWithTag("aa-scene-"+tag).performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
+                preview.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription,label))
+            }
             compose.runOnIdle{
                 val after=SurfaceAnimationOptions.read(context)
                 assertFalse(after.boot)
