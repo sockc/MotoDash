@@ -14,11 +14,12 @@ class NiuCloudUiTest{
     @get:Rule val compose=createComposeRule()
     @Test fun requireOfflineAndValidHttpsCredentialsBeforeExplicitTest(){
         val old=MonitorService.phoneVisible.value
+        val oldTarget=MonitorService.hasConnectionTarget.value
         val vehicle=AssetId.new();val battery=AssetId.new()
         val scope=NiuCloudScope(vehicle.value,AssetId.new().value+"|"+battery.value,vehicle,battery)
         var toggle:((Boolean)->Unit)?=null
         try{
-            MonitorService.phoneVisible.value=true
+            MonitorService.phoneVisible.value=true;MonitorService.hasConnectionTarget.value=false
             compose.setContent{
                 var blocked by remember{mutableStateOf(true)}
                 SideEffect{toggle={blocked=it}}
@@ -37,6 +38,6 @@ class NiuCloudUiTest{
             compose.onNodeWithTag("cloud-test").assertIsNotEnabled()
             compose.onNodeWithText("取消").performClick()
             compose.onNodeWithTag("cloud-bind").assertIsNotEnabled()
-        }finally{MonitorService.phoneVisible.value=old}
+        }finally{MonitorService.phoneVisible.value=old;MonitorService.hasConnectionTarget.value=oldTarget}
     }
 }

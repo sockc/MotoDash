@@ -24,7 +24,7 @@ import java.util.UUID
  * A newly started BMS monitor can veto even before the next UI recomposition. */
 private fun cloudAdmitted(c:Context,scope:NiuCloudScope,revision:Long):Boolean{
     val d=MonitorService.data.value
-    if(!MonitorService.phoneVisible.value||NiuCloudPolicy.blocks(d,UnifiedEnergy.live(d,UnifiedEnergy.pack(d),SystemClock.elapsedRealtime())!=null))return false
+    if(!MonitorService.phoneVisible.value||MonitorService.hasConnectionTarget.value||NiuCloudPolicy.blocks(d,UnifiedEnergy.live(d,UnifiedEnergy.pack(d),SystemClock.elapsedRealtime())!=null))return false
     if(AssetCatalogService.revision.value!=revision||AssetOperationFence.blocksConnections()||AssetControlledMigration.connectionBlocked(c))return false
     val pack=if(AssetCaptureRuntime.ENABLED)UnifiedEnergy.pack(d)else d.pack?:d.chosen?.let(SessionStore::pack)
     return if(scope.vehicle==null)NiuCloudScope.resolve(c,null,pack)==scope
@@ -38,8 +38,10 @@ private fun cloudAdmitted(c:Context,scope:NiuCloudScope,revision:Long):Boolean{
     }
     return value?.takeIf{it.first==revision}?.second?.takeIf{it.matches(s)}
 }
-@Composable internal fun rememberNiuCloudHome(scope:NiuCloudScope?,blocked:Boolean):HomeCloudSoc?{
+@Composable internal fun rememberNiuCloudHome(scope:NiuCloudScope?,bmsBlocked:Boolean):HomeCloudSoc?{
     val c=LocalContext.current
+    val target by MonitorService.hasConnectionTarget.collectAsState()
+    val blocked=bmsBlocked||target
     val visible by MonitorService.phoneVisible.collectAsState()
     val catalogRevision by AssetCatalogService.revision.collectAsState()
     val binding=rememberNiuCloudBinding(scope)
@@ -51,7 +53,7 @@ private fun cloudAdmitted(c:Context,scope:NiuCloudScope,revision:Long):Boolean{
         val b=binding?:return@LaunchedEffect
         val s=scope?:return@LaunchedEffect
         if(!visible||!b.automatic)return@LaunchedEffect
-        if(wasBlocked){delay(15_000L);wasBlocked=false}
+        if(wasBlocked){delay(15_000L);wasBlocked=false}else delay(1200L)
         val expectedRevision=catalogRevision
         fun admitted()=currentAllowed&&cloudAdmitted(c,s,expectedRevision)
         while(admitted()){
@@ -71,8 +73,10 @@ private fun cloudAge(at:Long?)=at?.let{val age=System.currentTimeMillis()-it;if(
 private fun cloudFlag(v:Boolean?,yes:String,no:String)=when(v){true->yes;false->no;null->"—"}
 private fun cloudValue(v:Number?,suffix:String="")=v?.let{"$it$suffix"}?:"—"
 
-@Composable internal fun NiuCloudDetails(scope:NiuCloudScope?,blocked:Boolean,live:Boolean){
+@Composable internal fun NiuCloudDetails(scope:NiuCloudScope?,bmsBlocked:Boolean,live:Boolean){
     val c=LocalContext.current
+    val target by MonitorService.hasConnectionTarget.collectAsState()
+    val blocked=bmsBlocked||target
     val visible by MonitorService.phoneVisible.collectAsState()
     val catalogRevision by AssetCatalogService.revision.collectAsState()
     val binding=rememberNiuCloudBinding(scope)
