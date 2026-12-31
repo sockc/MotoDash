@@ -197,16 +197,8 @@ internal object AssetPreflightRunner{
             check(AssetBackupMetadata.compatible(restored,false,::each)&&AssetBackupMetadata.compatible(restoredArchive,true,::each))
             check(AssetCatalog.read(AssetRepository(shadow))==AssetCatalog.read(AssetRepository(restored)))
             check(LegacyDigest.manifest(restoredSource)==before)
-            // Test mutation constraint on the restored copy only. Never guess the
-            // actual physical installation of migrated legacy vehicles/batteries.
-            val catalog=AssetCatalog.read(AssetRepository(restored))
-            val preservedOwnerCount=restored.rawQuery("SELECT COUNT(*) FROM asset_record_owners",null).use{q->q.moveToFirst();q.getLong(0)}
-            val synthetic=VehicleAsset(name="隔离验收临时车辆",nominalMv=72000,createdAt=now+1)
-            val added=AssetCatalogTransaction.apply(restored,catalog.revision,AssetCommand.AddVehicle(synthetic),now+1,true)
-            check(runCatching{AssetCatalogTransaction.apply(restored,added.revision,AssetCommand.SelectVehicle(synthetic.id),now+2,false)}.isFailure)
-            val switched=AssetCatalogTransaction.apply(restored,added.revision,AssetCommand.SelectVehicle(synthetic.id),now+2,true){cat,t->AssetSwitchJournal.write(restored,cat,t)}
-            check(switched.selection.vehicle==synthetic.id&&switched.selection.monitoredBattery==null)
-            check(restored.rawQuery("SELECT COUNT(*) FROM asset_record_owners",null).use{q->q.moveToFirst();q.getLong(0)}==preservedOwnerCount)
+            progress("双车辆、电池与设备切换及归属隔离")
+            AssetReleaseRehearsal.verify(restored,now)
             check(LegacyDigest.manifest(restoredSource)==before)
             progress("核对原始数据未变化")
             SessionStore.backupAccess(c){db->clone(db,after,sessionTables)}
@@ -225,6 +217,10 @@ internal object AssetPreflightRunner{
                 appendLine("默认电池："+if(receipt.battery!=null)"有"else "无")
                 appendLine("原始数据库、设置及本机授权：一致（授权仅比对，不迁移）")
                 appendLine("历史数据与可移植设置、壁纸回放：通过\n资产元数据重复回放及切换保护：通过")
+                appendLine("双车辆 / 双电池 / 双 BMS / 双原车 BLE：隔离副本通过")
+                appendLine("查看与监控分离、切换日志核验、旧回调拒绝：通过")
+                appendLine("合成骑行与充电归属、模型键、原始归属与来源指纹：通过")
+                appendLine("连接缓存实际回写与真机运行：未测试")
                 appendLine("实际车辆 BLE、BMS、充电与 Android Auto：未测试")
                 appendLine("真实迁移与采集开关：关闭")
             }.trim()
