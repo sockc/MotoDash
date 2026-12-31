@@ -175,14 +175,29 @@ internal class SurfaceFxRingRenderer{
             // Draw decorative artwork only in the existing host-approved body.
             c.clipRect(l.art.left,l.art.top,l.art.right,l.art.bottom)
             rr(l.art,0f,bg)
-            if(l.wide&&l.art.top<s.top)rr(ProbeRect(l.data.left,l.art.top+2,l.data.right,l.data.bottom),min(l.data.width,l.data.height)*.055f,panel)
+            if(l.wide&&l.art.top<s.top){
+                rr(ProbeRect(l.data.left,l.art.top+2,l.data.right,l.data.bottom),min(l.data.width,l.data.height)*.055f,panel)
+                // Calibrated extension is decorative only: quiet light trails fill
+                // it without duplicating labels or moving critical data above safe.top.
+                val bandH=s.top-l.art.top
+                val start=l.data.left+l.data.width*.035f
+                val end=l.data.right-l.data.width*.035f
+                for(i in 0..2){
+                    val yy=l.art.top+bandH*(.30f+i*.19f)
+                    val length=(end-start)*(1f-i*.14f)
+                    stroke(alpha(accent,if(day)22+i*7 else 32+i*8),max(.8f,bandH*.065f))
+                    c.drawLine(start+i*bandH*.17f,yy,start+length,yy,p)
+                    stroke(alpha(accent,if(day)42 else 76),max(.6f,bandH*.024f))
+                    c.drawLine(start+i*bandH*.17f,yy,start+length,yy,p)
+                }
+            }
             val hero=l.hero
             val cx=(hero.left+hero.right)/2f;val cy=(hero.top+l.label.top)/2f
             val rad=min(hero.width*.43f,(l.label.top-hero.top)*.47f).coerceAtLeast(1f)
-            fun arc(radius:Float,start:Float,sweep:Float,color:Int,strokeWidth:Float){
+            fun arc(radius:Float,start:Float,sweep:Float,color:Int,strokeWidth:Float,cap:Paint.Cap=Paint.Cap.ROUND){
                 if(radius<=0||sweep<=0)return
                 rect.set(cx-radius,cy-radius,cx+radius,cy+radius)
-                stroke(color,strokeWidth);c.drawArc(rect,start,sweep,false,p)
+                stroke(color,strokeWidth);p.strokeCap=cap;c.drawArc(rect,start,sweep,false,p)
             }
             val wave=if(motion)(.5f+.5f*sin(phase*4*PI).toFloat()) else .35f
             // Stacked translucent strokes simulate a soft halo without blur passes.
@@ -201,7 +216,7 @@ internal class SurfaceFxRingRenderer{
                     val shine=(.5f+.5f*cos((u-phase)*2*PI).toFloat()).pow(4)
                     val brightness=if(motion)(130+125*shine).roundToInt() else (160+75*u).roundToInt()
                     val color=if(day)alpha(accent,brightness) else alpha(accent,brightness)
-                    arc(rad,-90f+i*step,step+min(.5f,step*.1f),color,rad*.085f)
+                    arc(rad,-90f+i*step,step+min(.5f,step*.1f),color,rad*.085f,Paint.Cap.BUTT)
                 }
             }
             for(i in 0 until 48){
