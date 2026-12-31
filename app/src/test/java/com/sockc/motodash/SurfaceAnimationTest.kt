@@ -103,4 +103,21 @@ class SurfaceAnimationTest {
         assertEquals(SurfaceAnimationScene.STANDBY,c.project(d,"p",b,null,null,true,emptySet(),SmartHomeMotion.STATIONARY,10000,1767168000000L,o,allowBoot=false)?.scene)
         assertEquals(SurfaceAnimationScene.STANDBY,c.project(d,"p",b,null,null,true,emptySet(),SmartHomeMotion.STATIONARY,10100,1767168000000L,o)?.scene)
     }
+    @Test fun stablePlainFrameWindowAndSingleFlightGeneration(){
+        val gate=SurfaceAnimationRenderGate()
+        gate.normalPostSucceeded(1000)
+        assertFalse(gate.readyAt(3500)) // one posted frame alone is insufficient
+        gate.normalPostSucceeded(3100)
+        assertFalse(gate.readyAt(3499));assertTrue(gate.readyAt(3500))
+        gate.reset();assertFalse(gate.readyAt(9999))
+        val work=SurfaceAnimationWorkGate()
+        val old=work.begin(1000)!!
+        assertNull(work.begin(1100));assertTrue(work.overdue(2501))
+        work.invalidate()
+        assertFalse(work.overdue(5000));assertNull(work.begin(5000))
+        assertFalse(work.complete(old))
+        val current=work.begin(5001)!!
+        assertFalse(work.complete(old));assertTrue(work.complete(current))
+        assertNotNull(work.begin(5100))
+    }
 }

@@ -135,4 +135,17 @@ class AssetControlledStageTest{
             assertTrue(j.held());assertEquals(original.sourceSha,LegacyDigest.manifest(source).digest)
         }}finally{d.deleteRecursively()}
     }
+    @Test fun releaseUncommittedHoldWithoutArchiveOrRawWrites(){
+        val d=dir()
+        try{db(File(d,"real.db")).use{s->
+            seed(s);val src=source(s);val before=AssetControlledStage.proof(src)
+            val j=AssetControlledJournal(File(d,"hold.json"));j.write(intent(src))
+            assertTrue(runCatching{AssetControlledStage.releaseUncommitted(s,j){error("not quiescent")}}.isFailure)
+            assertTrue(j.held())
+            assertTrue(AssetControlledStage.releaseUncommitted(s,j))
+            assertFalse(j.held());assertEquals(before,AssetControlledStage.proof(src));assertEquals(6,s.version)
+            j.write(intent(src));s.execSQL("CREATE TABLE asset_foreign_fixture(id INTEGER)")
+            assertFalse(AssetControlledStage.releaseUncommitted(s,j));assertTrue(j.held())
+        }}finally{d.deleteRecursively()}
+    }
 }

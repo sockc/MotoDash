@@ -80,6 +80,12 @@ internal object AssetControlledStage{
         "SELECT name FROM sqlite_master WHERE type='table' AND substr(name,1,6)='asset_'",null
     ).use{q->buildSet{while(q.moveToNext())add(q.getString(0))}}
     fun pristine(db:SQLiteDatabase)=tables(db).isEmpty()
+    /** No raw writes and no archive copy when maintenance never reached SQLite. */
+    fun releaseUncommitted(db:SQLiteDatabase,journal:AssetControlledJournal,guard:()->Unit={}):Boolean{
+        guard();if(!pristine(db))return false
+        check(journal.held())
+        guard();journal.release();return true
+    }
     private fun count(db:SQLiteDatabase,name:String)=if(!AssetHistoryIndex.exists(db,name))0L else
         db.rawQuery("SELECT COUNT(*) FROM "+name,null).use{it.moveToFirst();it.getLong(0)}
     private data class Owner(val id:String,val phase:String,val source:String)
@@ -332,10 +338,16 @@ internal object AssetControlledMigration{
             }
         }finally{SQLiteDatabase.deleteDatabase(tmp)}
     }
+    private fun requireStageSpace(c:Context){
+        val bytes=SessionStore.backupAccess(c){db->File(db.path).length()+File(db.path+"-wal").length()}+
+            BmsArchiveStore.backupAccess(c){db->File(db.path).length()+File(db.path+"-wal").length()}
+        require(StatFs(c.filesDir.absolutePath).availableBytes>=maxOf(64L*1024*1024,bytes*6+16L*1024*1024)){"储存空间不足以安全建立迁移备份"}
+    }
     private fun performStage(c:Context,dir:File,guard:()->Unit):String{
         val j=journal(c)
         var intent=j.read()
         if(intent==null){
+            requireStageSpace(c)
             progress(c,"重新验收当前真实历史副本")
             snapshot(c,dir,guard){db,_->require(AssetControlledStage.pristine(db)){"存在原有资产表，不能建立新的受控迁移"}}
             val pre=File(dir,"preflight").apply{check(mkdirs())}
@@ -343,6 +355,7 @@ internal object AssetControlledMigration{
             check(pre.deleteRecursively()){"临时副本清理失败"}
             val expected=report.lineSequence().firstOrNull{it.startsWith("原始记录 SHA-256：")}?.substringAfter("：")
                 ?:error("隔离验收指纹缺失")
+            requireStageSpace(c)
             // Anchor the durable connection hold to the newly rehearsed exact data.
             snapshot(c,dir,guard){db,source->
                 check(AssetControlledStage.pristine(db))
@@ -356,9 +369,7 @@ internal object AssetControlledMigration{
         }
         val actual=checkNotNull(intent)
         progress(c,"建立持久备份并提交实际资产元数据")
-        val bytes=SessionStore.backupAccess(c){db->File(db.path).length()+File(db.path+"-wal").length()}+
-            BmsArchiveStore.backupAccess(c){db->File(db.path).length()+File(db.path+"-wal").length()}
-        require(StatFs(c.filesDir.absolutePath).availableBytes>=maxOf(64L*1024*1024,bytes*6+16L*1024*1024)){"储存空间不足以安全建立迁移备份"}
+        requireStageSpace(c)
         val backupDir=File(c.filesDir,"asset-controlled-backup")
         val result=snapshot(c,dir,guard){db,source->
             val profile=AssetVehicleProfiles.capture(c)
@@ -399,6 +410,13 @@ internal object AssetControlledMigration{
     private fun performRollback(c:Context,dir:File,guard:()->Unit):String{
         val j=journal(c)
         require(j.held())
+        // A journal can precede the very first metadata write (e.g. storage
+        // failure). If the actual session catalog is still pristine, no rollback
+        // touches SQLite rows, so requiring a fresh large archive copy is unsafe.
+        val empty=SessionStore.backupAccess(c){db->
+            AssetControlledStage.releaseUncommitted(db,j,guard)
+        }
+        if(empty)return "已核验实际数据库不存在任何新增资产表；仅解除维护暂停，未修改原始历史、设置或授权。未进行原始行指纹复验；数据库防降级屏障保留。"
         val actual=runCatching{j.read()}.getOrNull()
         progress(c,"核验原始记录并撤销本次元数据")
         val presenceBefore=runCatching{presenceSha(c)}.getOrNull()

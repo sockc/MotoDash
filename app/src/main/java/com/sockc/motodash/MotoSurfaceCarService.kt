@@ -88,7 +88,8 @@ data class SurfaceLifecycleTrace(
     val surfaceAt:Long?=null,val layoutAt:Long?=null,val normalFirstAt:Long?=null,
     val animationInitAt:Long?=null,val animationFirstAt:Long?=null,
     val animationScene:String="—",val animationTheme:String="—",val animationFps:Double?=null,
-    val lastFailure:String?=null,val fallbackReason:String?=null
+    val lastFailure:String?=null,val fallbackReason:String?=null,
+    val sampleMs:Long?=null,val lockMs:Long?=null,val paintMs:Long?=null,val postMs:Long?=null,val projectMs:Long?=null
 ){
     fun report():String{
         fun stamp(v:Long?)=v?.toString()?:"—"
@@ -96,6 +97,7 @@ data class SurfaceLifecycleTrace(
         return "serviceAt=${stamp(serviceAt)} validatorAt=${stamp(validatorAt)} host=$hostState sessionAt=${stamp(sessionAt)} screenAt=${stamp(screenAt)}"+
             "\nsurfaceRegistrationAt=${stamp(registrationAt)} surfaceAt=${stamp(surfaceAt)} layoutAt=${stamp(layoutAt)} firstNormalAt=${stamp(normalFirstAt)} normalFromSurfaceMs=${delta(surfaceAt,normalFirstAt)} normalFromLayoutMs=${delta(layoutAt,normalFirstAt)}"+
             "\nanimationInitAt=${stamp(animationInitAt)} animationFirstAt=${stamp(animationFirstAt)} animationInitToFrameMs=${delta(animationInitAt,animationFirstAt)} scene=$animationScene theme=$animationTheme fps=${animationFps?.let{String.format(java.util.Locale.ROOT,"%.1f",it)}?:"—"}"+
+            "\nsampleMs=${stamp(sampleMs)} canvasLockMs=${stamp(lockMs)} drawMs=${stamp(paintMs)} canvasPostMs=${stamp(postMs)} animationProjectMs=${stamp(projectMs)}"+
             "\nlastFailure=${lastFailure?:"—"} fallback=${fallbackReason?:"—"}"
     }
 }
@@ -194,10 +196,16 @@ private class SurfaceProbeScreen(context:CarContext,initialTrace:SurfaceLifecycl
     private var frames=0L;private var errors=0
     private val telemetry=SurfaceTelemetry()
     private val animationGate=SurfaceAnimationRenderGate()
+    private val artWork=SurfaceAnimationWorkGate()
+    private var artExecutor:java.util.concurrent.ExecutorService?=null
+    private var artRequestedOptions:SurfaceAnimationOptions?=null
+    private var artRequestedPack:String?=null
+    private var artLastRequestAt:Long?=null
+    private var pendingArtFailure=false
     private var animationPostAt:Long?=null
     private var animationPostKey:String?=null
     private var lastLayoutWide:Boolean?=null
-    private fun clearArt(){animationFrame=null;animationInterval=null;animationPostAt=null;animationPostKey=null;trace=trace.copy(animationScene="—",animationTheme="—",animationFps=null)}
+    private fun clearArt(){artWork.invalidate();artLastRequestAt=null;animationFrame=null;animationInterval=null;animationPostAt=null;animationPostKey=null;trace=trace.copy(animationScene="—",animationTheme="—",animationFps=null)}
     private fun optionalFailure(phase:String,t:Throwable){
         // Resource/class linkage failures and animation OOM are recoverable here;
         // do not swallow fatal VM/thread termination.
@@ -205,7 +213,7 @@ private class SurfaceProbeScreen(context:CarContext,initialTrace:SurfaceLifecycl
         val reason="$phase: "+t.javaClass.simpleName
         animationGate.fail(reason);clearArt();errors++
         trace=trace.copy(lastFailure=reason,fallbackReason=reason,animationScene="—",animationTheme="—",animationFps=null)
-        publish("动画失败 · 回退普通仪表",failure=true)
+        pendingArtFailure=true
     }
     private var animationFrame:SurfaceAnimationFrame?=null
     private var animationInterval:Long?=null
@@ -239,9 +247,6 @@ private class SurfaceProbeScreen(context:CarContext,initialTrace:SurfaceLifecycl
     private var historyPack:String?=null
     private var historyChecked=Long.MIN_VALUE
     private var historyViews:SurfaceHistoryViews?=null
-    private var latestAnimationRecord:SessionRecord?=null
-    private var animationRecordPack:String?=null
-    private var animationRecordChecked=Long.MIN_VALUE
     private var expandTop=true
     private fun surfaceGeometry()=SurfaceGeometry(width,height,dpi,visible,stable,hostApi,nativeTabs,expandTop)
     private var wallpaper:android.graphics.Bitmap?=null
@@ -276,7 +281,7 @@ private class SurfaceProbeScreen(context:CarContext,initialTrace:SurfaceLifecycl
     }
     private fun clearSurface(resetPage:Boolean=true){
         runCatching{surface?.release()}
-        surface=null;lastLayoutWide=null;animationGate.reset();clearArt();animationRecordChecked=Long.MIN_VALUE;latestAnimationRecord=null;trace=trace.copy(surfaceAt=null,layoutAt=null,normalFirstAt=null,animationInitAt=null,animationFirstAt=null,animationScene="—",animationTheme="—",animationFps=null,fallbackReason=null);if(resetPage){pages.reset();syncNativeTab()};pageEnabled=false;touchArea=null;telemetry.reset();animating=false;runCatching{wallpaper?.recycle()};wallpaper=null;wallpaperRevision=Long.MIN_VALUE;wallpaperDay=null
+        surface=null;lastLayoutWide=null;animationGate.reset();clearArt();artRequestedOptions=null;artRequestedPack=null;trace=trace.copy(surfaceAt=null,layoutAt=null,normalFirstAt=null,animationInitAt=null,animationFirstAt=null,animationScene="—",animationTheme="—",animationFps=null,fallbackReason=null);if(resetPage){pages.reset();syncNativeTab()};pageEnabled=false;touchArea=null;telemetry.reset();animating=false;runCatching{wallpaper?.recycle()};wallpaper=null;wallpaperRevision=Long.MIN_VALUE;wallpaperDay=null
     }
     private fun rect(r:Rect)=ProbeRect(r.left,r.top,r.right,r.bottom)
     private fun callback(epoch:Long)=object:SurfaceCallback{
@@ -365,6 +370,7 @@ private class SurfaceProbeScreen(context:CarContext,initialTrace:SurfaceLifecycl
                         runCatching{SurfaceProbeDiagnostics.flush(carContext)}
                         publish("V${BuildConfig.VERSION_NAME} 已关闭")
                     }finally{
+                        artExecutor?.shutdownNow();artExecutor=null
                         // Do not discard due callback messages containing retained
                         // Surface references: stale callbacks release them on this worker.
                         worker.quitSafely()
@@ -422,6 +428,52 @@ private class SurfaceProbeScreen(context:CarContext,initialTrace:SurfaceLifecycl
         }
         return nav
     }
+    /** One optional background job, never a queue or a wait on the Surface worker.
+     * The request carries immutable snapshots; results from old layouts are discarded. */
+    private fun queueAnimation(d:Dashboard,pack:String?,raw:Battery?,selected:BatteryDisplay?,rows:List<SessionRecord>,now:Long){
+        if(!animationGate.readyAt(now))return
+        try{
+            val opts=SurfaceAnimationOptions.read(carContext)
+            if(opts!=artRequestedOptions||pack!=artRequestedPack){
+                clearArt();artRequestedOptions=opts;artRequestedPack=pack
+            }
+            if(!opts.boot&&!opts.standby&&!opts.charge){animationSession.noAnimation();return}
+            if(artWork.overdue(now)){
+                optionalFailure("animation project timeout",IllegalStateException("optional worker deadline"))
+                return
+            }
+            if(artLastRequestAt?.let{now-it<250L}==true)return
+            val motion=SmartHomeMotion.valueOf(VehicleMotion.assess(now).state.name)
+            val wall=System.currentTimeMillis()
+            val loaded=SessionStore.state.value.let{it.loaded&&it.error==null}
+            val billed=ChargeBills.state.value.keys.toSet()
+            val boot=animationSession.allowBoot(now)
+            val epoch=workerEpoch
+            val executor=artExecutor?:java.util.concurrent.Executors.newSingleThreadExecutor{r->Thread(r,"MotoDash-AA-Art").also{it.priority=Thread.MIN_PRIORITY}}.also{artExecutor=it}
+            val ticket=artWork.begin(now)?:return
+            artLastRequestAt=now
+            if(trace.animationInitAt==null)trace=trace.copy(animationInitAt=now)
+            try{
+                executor.execute{
+                    val began=SystemClock.elapsedRealtime()
+                    val result=runCatching{
+                        val latest=if(opts.charge)rows.asSequence().filter{it.pack==pack&&it.qualified}.maxWithOrNull(compareBy<SessionRecord>{it.end}.thenBy{it.start})else null
+                        animationSession.controller.project(d,pack,raw,selected,latest,loaded,billed,motion,now,wall,opts,boot)
+                    }
+                    val cost=SystemClock.elapsedRealtime()-began
+                    handler.post{
+                        if(!artWork.complete(ticket)||!current(epoch)||!animationGate.readyAt(SystemClock.elapsedRealtime()))return@post
+                        trace=trace.copy(projectMs=cost)
+                        result.fold({frame->
+                            if(cost>SurfaceAnimationWorkGate.DEADLINE_MS)optionalFailure("animation project timeout",IllegalStateException("optional worker deadline"))
+                            else if(SystemClock.elapsedRealtime()-now<=SurfaceAnimationWorkGate.DEADLINE_MS){animationFrame=frame;animationSampleAt=now}
+                        },{optionalFailure("animation init/project",it)})
+                    }
+                }
+            }catch(t:Throwable){artWork.complete(ticket);throw t}
+        }catch(t:Throwable){optionalFailure("animation dispatch",t)}
+    }
+
     private fun render(){
         if(!current(workerEpoch))return
         val s=surface?:return
@@ -435,10 +487,9 @@ private class SurfaceProbeScreen(context:CarContext,initialTrace:SurfaceLifecycl
         }
         lastLayoutWide=layout.wide
         var c:Canvas?=null;var painted=false;var postedArt:SurfaceAnimationFrame?=null
+        var drawStart:Long?=null
+        var plainFailed=false
         try{
-            val canvas=s.lockCanvas(null);c=canvas
-            val safe=layout.bounds.intersect(ProbeRect(0,0,canvas.width,canvas.height))
-            if(safe.usable){
                 val now=SystemClock.elapsedRealtime()
                 if(telemetry.needsSample(now)){
                     val d=MonitorService.data.value
@@ -467,23 +518,7 @@ private class SurfaceProbeScreen(context:CarContext,initialTrace:SurfaceLifecycl
                     val prefs=carContext.getSharedPreferences("motodash",Context.MODE_PRIVATE)
                     themeMode=prefs.getString("aa_surface_theme","auto")?:"auto"
                     expandTop=prefs.getBoolean("aa_expand_top_calibrated",true)
-                    if(animationGate.mayAnimate){
-                        try{
-                            val artOptions=SurfaceAnimationOptions.read(carContext)
-                            if(!artOptions.boot&&!artOptions.standby&&!artOptions.charge){clearArt();animationSession.noAnimation()}
-                            else{
-                                if(artOptions.charge&&(animationRecordPack!=pack||animationRecordChecked==Long.MIN_VALUE||now-animationRecordChecked>=3000)){
-                                    animationRecordPack=pack;animationRecordChecked=now
-                                    latestAnimationRecord=rows.asSequence().filter{it.pack==pack&&it.qualified}.maxWithOrNull(compareBy<SessionRecord>{it.end}.thenBy{it.start})
-                                }
-                                if(trace.animationInitAt==null)trace=trace.copy(animationInitAt=SystemClock.elapsedRealtime())
-                                animationFrame=animationSession.controller.project(renderDashboard,pack,raw.takeIf{live},selected,latestAnimationRecord.takeIf{artOptions.charge},
-                                    SessionStore.state.value.loaded&&SessionStore.state.value.error==null,ChargeBills.state.value.keys,
-                                    SmartHomeMotion.valueOf(VehicleMotion.assess(now).state.name),now,System.currentTimeMillis(),artOptions,animationSession.allowBoot(now))
-                                animationSampleAt=now
-                            }
-                        }catch(t:Throwable){optionalFailure("animation init/project",t)}
-                    }
+                    queueAnimation(renderDashboard,pack,raw.takeIf{live},selected,rows,now)
                 }
                 val day=when(themeMode){"day"->true;"night"->false;else->!hostDark}
                 val revision=SurfaceWallpaper.revision(carContext,day)
@@ -491,7 +526,14 @@ private class SurfaceProbeScreen(context:CarContext,initialTrace:SurfaceLifecycl
                     runCatching{wallpaper?.recycle()};wallpaper=null;wallpaper=SurfaceWallpaper.load(carContext,day)
                     wallpaperRevision=revision;wallpaperDay=day
                 }
-                telemetry.frame(now)?.let{frame->
+                trace=trace.copy(sampleMs=SystemClock.elapsedRealtime()-now)
+                if(!current(workerEpoch)||surface!==s||!s.isValid)return
+                val lockStart=SystemClock.elapsedRealtime()
+                val canvas=s.lockCanvas(null);c=canvas
+                trace=trace.copy(lockMs=SystemClock.elapsedRealtime()-lockStart)
+                drawStart=SystemClock.elapsedRealtime()
+                val safe=layout.bounds.intersect(ProbeRect(0,0,canvas.width,canvas.height))
+                if(safe.usable)telemetry.frame(now)?.let{frame->
                     offlineSurface=frame.snapshot.speed==null&&frame.snapshot.power==null
                     idleSurface=!offlineSurface&&(frame.snapshot.speed?:0.0)<1.0&&kotlin.math.abs(frame.snapshot.power?:0.0)<.10
                     animating=frame.animating||(!offlineSurface&&options.theme==SurfaceView.GT&&options.gtAccentMode==1&&now%5000L<1000L)
@@ -506,14 +548,15 @@ private class SurfaceProbeScreen(context:CarContext,initialTrace:SurfaceLifecycl
                         // Always draw and successfully submit a plain dashboard before even
                         // considering animation on this physical surface/layout generation.
                         val art=try{
-                            val currentMotion=animationFrame?.let{VehicleMotion.assess(now).state.name}
-                            animationFrame?.takeIf{animationGate.mayAnimate&&(!viewport.wide||pages.page==SurfacePage.DASH)&&
+                            val artNow=SystemClock.elapsedRealtime()
+                            val currentMotion=animationFrame?.let{VehicleMotion.assess(artNow).state.name}
+                            animationFrame?.takeIf{animationGate.readyAt(artNow)&&artNow-animationSampleAt in 0..SurfaceAnimationWorkGate.DEADLINE_MS&&artRequestedPack==snapshotPack&&(!viewport.wide||pages.page==SurfacePage.DASH)&&
                             frame.snapshot.state!="warning"&&frame.snapshot.state!="protection"&&frame.snapshot.speed?.let{v->v<2}!=false&&
                             !MonitorService.data.value.recording&&MonitorService.data.value.tripLive==null&&
                             currentMotion !in setOf("MOVING","POSSIBLE_MOVING")&&
                             (it.isCharge||currentMotion=="STATIONARY"&&frame.snapshot.power!=null)
                         }?.let{
-                            val a=it.copy(phaseMs=it.phaseMs+(now-animationSampleAt).coerceIn(0,200))
+                            val a=it.copy(phaseMs=it.phaseMs+(artNow-animationSampleAt).coerceIn(0,400))
                             if(a.isCharge&&frame.snapshot.power==null&&a.scene!=SurfaceAnimationScene.COMPLETE)
                                 a.copy(scene=SurfaceAnimationScene.AWAITING,liveData=false,etaMinutes=null,finishWall=null,etaSource=null)
                             else a.takeUnless{a.scene==SurfaceAnimationScene.COMPLETE&&frame.snapshot.power==null}
@@ -536,21 +579,25 @@ private class SurfaceProbeScreen(context:CarContext,initialTrace:SurfaceLifecycl
                         painted=true
                     }
                 }
-            }
-        }catch(e:Exception){errors++;trace=trace.copy(lastFailure="plain draw: "+e.javaClass.simpleName);publish("绘制失败",failure=true)}
+        }catch(e:Exception){errors++;trace=trace.copy(lastFailure="plain draw: "+e.javaClass.simpleName);plainFailed=true}
         finally{
             c?.let{
                 try{
+                    val postStart=SystemClock.elapsedRealtime()
+                    val drawCost=drawStart?.let{start->postStart-start}
                     s.unlockCanvasAndPost(it)
+                    trace=trace.copy(paintMs=drawCost,postMs=SystemClock.elapsedRealtime()-postStart)
+                    if(postedArt!=null&&drawCost!=null&&drawCost>250L){frames++;optionalFailure("animation draw timeout",IllegalStateException("slow enhanced frame"));painted=false}
                     if(painted){
                         frames++;val now=SystemClock.elapsedRealtime()
                         var important=false
                         val a=postedArt
                         if(a==null){
                             if(!animationGate.normalPosted){
-                                animationGate.normalPostSucceeded();animationSession.normalPosted(now)
+                                animationSession.normalPosted(now)
                                 trace=trace.copy(normalFirstAt=now);important=true
                             }
+                            animationGate.normalPostSucceeded(now)
                             if(animationPostKey!=null){animationPostKey=null;animationPostAt=null;trace=trace.copy(animationScene="—",animationTheme="—",animationFps=null);important=true}
                         }else{
                             val theme=if(a.isCharge)a.options.chargeTheme.name else a.options.standbyTheme.name
@@ -565,6 +612,8 @@ private class SurfaceProbeScreen(context:CarContext,initialTrace:SurfaceLifecycl
                     }
                 }catch(e:Exception){errors++;trace=trace.copy(lastFailure="surface post: "+e.javaClass.simpleName);publish("提交画面失败",failure=true)}
             }
+            if(plainFailed)publish("绘制失败",failure=true)
+            if(pendingArtFailure){pendingArtFailure=false;publish("动画失败 · 回退普通仪表",failure=true)}
         }
     }
 }

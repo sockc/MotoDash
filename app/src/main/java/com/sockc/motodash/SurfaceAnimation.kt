@@ -118,9 +118,12 @@ internal class SurfaceAnimationRenderGate {
     var failure:String?=null
         private set
     val mayAnimate get()=normalPosted&&failure==null
-    fun normalPostSucceeded(){normalPosted=true}
+    private var normalAt:Long?=null
+    private var lastNormalAt:Long?=null
+    fun normalPostSucceeded(now:Long=0L){normalPosted=true;if(normalAt==null)normalAt=now;lastNormalAt=now}
+    fun readyAt(now:Long)=mayAnimate&&normalAt?.let{first->now-first>=2500L&&(lastNormalAt?:first)-first>=2000L}==true
     fun fail(reason:String){failure=reason}
-    fun reset(){normalPosted=false;failure=null}
+    fun reset(){normalPosted=false;failure=null;normalAt=null;lastNormalAt=null}
     /** Shared surface entry point; the caller reclaims partial canvas state in onFailure. */
     fun render(enhanced:(()->Unit)?,plain:()->Unit,onFailure:(Throwable)->Unit):Boolean{
         if(!mayAnimate||enhanced==null){plain();return false}
@@ -135,4 +138,24 @@ internal class SurfaceCallbackEpoch {
     @Volatile private var generation=0L
     @Synchronized fun next():Long=++generation
     fun accepts(callback:Long,worker:Long,running:Boolean)=running&&callback==generation&&callback==worker
+}
+
+/** Surface-worker confined single-flight gate. Invalidation never permits another
+ * queued job while the old generation is still running; the dash never waits. */
+internal class SurfaceAnimationWorkGate {
+    companion object { const val DEADLINE_MS=1500L }
+    data class Ticket(val generation:Long,val started:Long)
+    private var generation=0L
+    private var active:Ticket?=null
+    fun invalidate(){generation++}
+    fun begin(now:Long):Ticket? {
+        if(active!=null)return null
+        return Ticket(generation,now).also{active=it}
+    }
+    fun overdue(now:Long)=active?.let{it.generation==generation&&now-it.started>DEADLINE_MS}==true
+    fun complete(ticket:Ticket):Boolean {
+        if(active!==ticket)return false
+        active=null
+        return ticket.generation==generation
+    }
 }
