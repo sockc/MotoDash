@@ -6,6 +6,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AssetRuntimeCutoverTest{
+    /** CI creates a PAUSED RC10.1 receipt before the actual APK replacement.
+     * It is intentionally not a live hardware or database migration fixture. */
+    @Test fun pausedReceiptSurvivesCoverUpgrade(){
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        val fixture=File(c.filesDir,"asset_release_upgrade_fixture")
+        org.junit.Assume.assumeTrue(fixture.exists())
+        val marker=File(c.filesDir,"asset-runtime-cutover-v1.json")
+        val before=marker.readText()
+        repeat(100){
+            if(AssetRuntimeCutover.status==AssetRuntimeCutover.Phase.STARTING)Thread.sleep(50)
+        }
+        assertEquals(AssetRuntimeCutover.Phase.PAUSED,AssetRuntimeCutover.status)
+        assertTrue(AssetRuntimeCutover.usesAssetPaths)
+        assertFalse(AssetRuntimeCutover.active)
+        assertTrue(AssetControlledMigration.connectionBlocked(c))
+        assertEquals(before,marker.readText())
+    }
+
     @Test fun localReceiptStatesAndCorruption(){
         val c=InstrumentationRegistry.getInstrumentation().targetContext
         val file=File.createTempFile("cutover-test-",".json",c.cacheDir)

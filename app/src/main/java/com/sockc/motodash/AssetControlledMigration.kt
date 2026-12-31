@@ -245,6 +245,7 @@ internal object AssetControlledMigration{
             held=true,phase=if(i.report==null)"上次受控迁移待恢复" else "元数据迁移通过 · 等待下一阶段",report=i.report
         )}.getOrElse{AssetControlledMigrationState(held=true,error="维护记录无法核验；请重试或回退，不要开启监控")}
     }
+    internal fun installationReport(report:String?)=report?.let{it.contains("RC10 安装及切换准备验收")||it.contains("安装与备份核验")}==true
     @Synchronized fun start(c:Context)=launch(c,false)
     @Synchronized fun rollback(c:Context)=launch(c,true)
     @Synchronized fun confirmInstallation(c:Context)=launch(c,false,true)
@@ -258,7 +259,7 @@ internal object AssetControlledMigration{
         val held=connectionBlocked(app)
         if((rollback||admission||activate)&&!held){state.value=AssetControlledMigrationState(error="请先完成受控真实迁移");return}
         if((AssetCaptureRuntime.ENABLED||AssetMigration.RUNTIME_ENABLED)&&!pause&&!resume){
-            state.value=AssetControlledMigrationState(held=held,error="当前不允许 RC9 停采集维护");return
+            state.value=AssetControlledMigrationState(held=held,error="新版采集已建立，不允许撤销旧迁移保护");return
         }
         if(AssetRestoreGuard.pending(app)!=null||LocalBackup.state.value.busy||ConfigBackup.state.value.busy||AssetPreflightRunner.state.value.running||
             !AssetOperationFence.quiescent()||AutoWake.carVisible.value||MonitorService.data.value.aaConnected){
@@ -494,7 +495,7 @@ internal object AssetControlledMigration{
         }
         guard()
         val report=buildString{
-            appendLine("MotoDash "+BuildConfig.VERSION_NAME+" ("+BuildConfig.VERSION_CODE+") RC10 安装及切换准备验收")
+            appendLine("MotoDash "+BuildConfig.VERSION_NAME+" ("+BuildConfig.VERSION_CODE+") 安装与备份核验")
             appendLine("结果：PASS（实际安装关系元数据；新旧采集暂停）")
             appendLine("原始记录 SHA-256："+original.sourceSha)
             appendLine("原始 SQLite 行 SHA-256："+original.rawSha)
@@ -512,7 +513,7 @@ internal object AssetControlledMigration{
     private fun performActivation(c:Context,dir:File,guard:()->Unit):String{
         val original=checkNotNull(journal(c).read())
         val report=checkNotNull(original.report)
-        check(report.contains("RC10 安装及切换准备验收")&&report.contains("结果：PASS")){"请先通过实际安装及备份验收"}
+        check(installationReport(report)&&report.contains("结果：PASS")){"请先通过实际安装及备份验收"}
         val sha=checkNotNull(report.lineSequence().firstOrNull{it.startsWith("实际资产备份 SHA-256：")}).substringAfter("：")
         val backup=File(File(c.filesDir,"asset-controlled-backup"),"rc10-"+original.run.value+"-assets.jsonl")
         val digest=LegacyDigest.newDigest()

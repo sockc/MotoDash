@@ -120,17 +120,17 @@ internal object AssetRuntimeCutover {
             val scoped=AssetHistoryIndex.exists(db,"asset_capture_scopes")
             val scopes=if(scoped)count("SELECT count(*) FROM asset_capture_scopes")else 0L
             fun sessions(kind:String)=if(!scoped)0L else count("SELECT count(*) FROM sessions s JOIN asset_capture_scopes a ON s.pack=a.storage_key WHERE s.kind='"+kind+"'")
-            "MotoDash "+BuildConfig.VERSION_NAME+" ("+BuildConfig.VERSION_CODE+") 本机采集验收\n"+
+            "MotoDash "+BuildConfig.VERSION_NAME+" ("+BuildConfig.VERSION_CODE+") 多资产采集诊断\n"+
                 "状态："+description()+"\n原始 SQLite 行 SHA-256（开启前）："+i.rawSha+
                 "\n新采集范围："+scopes+"\n新版骑行会话："+sessions("RIDE")+"\n新版充电会话："+sessions("CHARGE")+
-                "\n会话数量为数据库实读，归属、车机与真实蓝牙仍需实车核验。"
+                "\n会话数量为数据库实读；具体归属、连接及历史请结合对应诊断。"
         }
     }
     fun description():String=when(phase){
         Phase.LEGACY->"旧采集"
         Phase.STARTING->"正在核验本机采集凭证"
         Phase.INITIAL,Phase.PREPARING->"正在回写资产连接目标"
-        Phase.ACTIVE->"新版采集 · 本机实车验收"
+        Phase.ACTIVE->"多资产采集已启用"
         Phase.PAUSED->"新版采集已暂停 · 历史保留"
         Phase.RECOVERY->"新版采集待恢复 · 禁止旧采集"
     }

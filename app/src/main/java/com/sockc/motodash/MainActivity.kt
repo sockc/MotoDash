@@ -875,7 +875,9 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
             "assets"->if(assets!=null){
                 AssetManagementLive(assets,!d.active&&!vehicle.active,onViewBattery,
                     d.devices.map{AssetDiscoveredDevice(HardwareKind.BMS,it.name,it.address)}+vehicle.devices.map{AssetDiscoveredDevice(HardwareKind.VEHICLE_BLE,it.name,it.address)})
-            }else Text("资产档案暂不可用")
+            }else if(!AssetRuntimeCutover.usesAssetPaths){
+                AssetControlledMigrationPanel(!d.active&&!vehicle.active&&!d.aaConnected)
+            }else Text("正在核验资产档案，请稍后")
             else->{
                 VehiclePanel(vehicle,onVehicle,detail=false,onDetails={open("vehicle")})
                 ConnectionPanel(d,live,onScan,onConnect,onStop,detail=false,onDetails={open("bms")})
@@ -885,8 +887,8 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                 DeviceWakeQuickRows(settings,update,{open("wake")},{open("presence")})
                 Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=panel),shape=RoundedCornerShape(14.dp)){
                     Column(Modifier.fillMaxWidth().padding(horizontal=11.dp,vertical=3.dp)){
-                        if(assets!=null)DeviceLink("资产管理","车辆 / 电池 / 硬件",tag="device-assets"){open("assets")}
-                        DeviceLink("高级诊断","连接 / 资产验收",tag="device-diagnostics"){open("diagnostics")}
+                        DeviceLink("资产管理",if(assets!=null)"车辆 / 电池 / 硬件" else "启用多资产管理",tag="device-assets"){open("assets")}
+                        DeviceLink("高级诊断","连接 / 资产恢复",tag="device-diagnostics"){open("diagnostics")}
                     }
                 }
             }
@@ -950,8 +952,8 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
             DeviceDisclosure("Smart BLE 初始化诊断",tag="diag-smart"){NiuInitializationDiagnostics(vehicle)}
             DeviceDisclosure("Android Auto 车机诊断",tag="diag-aa"){SurfaceDiagnosticsPanel()}
             DeviceDisclosure("自动唤醒诊断",tag="diag-wake"){DeviceWakeDiagnostics()}
-            DeviceDisclosure("资产升级隔离验收",tag="diag-asset-preflight"){AssetPreflightPanel(!d.active&&!vehicle.active)}
-            DeviceDisclosure("受控资产迁移验收",tag="diag-asset-cutover"){AssetControlledMigrationPanel(!d.active&&!vehicle.active&&!d.aaConnected)}
+            DeviceDisclosure("资产迁移预检",tag="diag-asset-preflight"){AssetPreflightPanel(!d.active&&!vehicle.active)}
+            if(AssetRuntimeCutover.usesAssetPaths)DeviceDisclosure("资产采集与恢复",tag="diag-asset-cutover"){AssetControlledMigrationPanel(!d.active&&!vehicle.active&&!d.aaConnected)}
         }
     }
 }

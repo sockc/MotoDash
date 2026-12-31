@@ -40,7 +40,8 @@ class AssetControlledUiTest{
         compose.runOnIdle{assertEquals(0,activations)}
         compose.onNodeWithTag("asset-controlled-activate").performClick()
         compose.onNodeWithTag("asset-controlled-confirm").performClick()
-        compose.runOnIdle{assertEquals(1,activations)}
+        compose.runOnIdle{assertEquals(1,activations);s.value=AssetControlledMigrationState(held=true,report="安装与备份核验\n结果：PASS")}
+        compose.onNodeWithTag("asset-controlled-activate").assertExists()
         compose.onNodeWithTag("asset-controlled-rollback").performClick()
         compose.onNodeWithTag("asset-controlled-confirm").performClick()
         compose.runOnIdle{assertEquals(1,rollbacks);s.value=AssetControlledMigrationState(running=true,held=true,phase="核验")}
