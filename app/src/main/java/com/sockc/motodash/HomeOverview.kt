@@ -376,7 +376,7 @@ internal enum class HomeMonitorPage(val title:String){OVERVIEW("首页"),INSTRUM
         // User-actionable capacity prompts are independent of module customization.
         CapacityHomePrompt(data.pack,data.battery!=null,data.prefs.ratedAh)
         val modules=layout.modules(scene.name)
-        SmartHomeVehicleHud(data,layout,scene,SmartHomeModule.BATTERY in modules,onBattery,onEnergy,onInstrument,onCharge)
+        SmartHomeVehicleHud(data,layout,scene,SmartHomeModule.BATTERY in modules,onBattery,onEnergy,onInstrument,onCharge,evidence)
         // Future authorized controls sit between the vehicle and riding/history modules.
         HomeCloudControlsBetweenVehicleAndHistory(data.vehicleId,data.cloudControls)
         SmartHomeParkingProvider(data,showEvidence=modules.any{it==SmartHomeModule.RECENT||(it==SmartHomeModule.PARKING&&scene==SmartHomeScene.PARKED)}){
