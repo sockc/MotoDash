@@ -193,7 +193,7 @@ internal object SmartHomeLayoutStore{
 
 /** Full settings content; parent supplies its scroll viewport just like other
  * detail settings. All changes apply only to presentation and survive restarts. */
-@Composable internal fun SmartHomeLayoutSettings(onClose:()->Unit){
+@Composable internal fun SmartHomeLayoutSettings(vehicle:AssetId?=null,vehicleTitle:String="当前车辆",aa:Boolean=false,onClose:()->Unit){
     val c=LocalContext.current
     val layout=rememberSmartHomeLayout()
     var group by rememberSaveable{mutableStateOf(SmartHomeLayoutGroup.OFFLINE.name)}
@@ -215,7 +215,7 @@ internal object SmartHomeLayoutStore{
                 Text("当前安全警告不可隐藏。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        HomeFxThemeSettings()
+        HomeVehicleAppearanceSettings(vehicle,vehicleTitle,aa)
         Text("模块显示与排序",fontWeight=FontWeight.Medium)
         if(layout.smart)Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp)){
             SmartHomeLayoutGroup.entries.forEach{g->FilterChip(chosen==g,{group=g.name},label={Text(g.title)},modifier=Modifier.testTag("home-layout-scene-"+g.name))}
