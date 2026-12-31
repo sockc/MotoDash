@@ -71,27 +71,15 @@ internal object AssetCaptureRegistry{
     }
 }
 
-/** Candidate adapter attached at the existing ingress points. Intentionally closed
- * until RC4 statistics, quiesced migration, backup and switching acceptance. No
- * production asset table access, extra polling or changes to hardware traffic. */
-internal object AssetCaptureRuntime{
-    const val ENABLED=false
+/** Per-runtime admission state. Retiring the router creates a new process
+ * nonce on reopen, even for the same hardware/installation after A -> B -> A.
+ * Existing captured session objects are immutable and queued writes retain
+ * their original owner. The switch itself must wait for all sessions to end. */
+internal class AssetCaptureBoundary{
     private var router:AssetCaptureRouter?=null
     private val active=mutableMapOf<CaptureSource,CaptureToken>()
     private val last=mutableMapOf<CaptureSource,CaptureStamp>()
-    // Main-thread service coordination; the worker receives immutable session ownership.
-    fun open(c:Context,source:CaptureSource,address:String?,at:Long):CaptureToken?{
-        if(!ENABLED)return null
-        check(AssetMigration.RUNTIME_ENABLED&&AssetActivationPolicy.READY){"Asset capture requires verified cutover and backup acceptance"}
-        val topology=SessionStore.backupAccess(c){db->
-            val verified=db.rawQuery("SELECT state FROM asset_migration_run WHERE id=1",null).use{it.moveToFirst()&&it.getString(0)=="VERIFIED"}
-            check(verified)
-            val next=CaptureTopology.resolve(AssetRepository(db),at)
-            val endpoint=next.endpoint(source)
-            if(endpoint!=null&&endpoint.address==address?.uppercase(java.util.Locale.ROOT))AssetCaptureRegistry.register(db,endpoint.scope,at)
-            AssetProjectionCache.install(db)
-            next
-        }
+    @Synchronized fun open(topology:CaptureTopology,source:CaptureSource,address:String?,at:Long):CaptureToken?{
         val r=router?:AssetCaptureRouter(topology).also{router=it}
         if(!r.transition(topology))return null
         val endpoint=r.current(source)?:return null
@@ -99,38 +87,76 @@ internal object AssetCaptureRuntime{
         active[source]=token;last.remove(source)
         return token
     }
-    fun accepts(token:CaptureToken?,at:Long):Boolean{
-        if(!ENABLED)return true
+    @Synchronized fun accepts(token:CaptureToken?,at:Long):Boolean{
         val actual=token?:return false
         val stamp=router?.stamp(actual,at)?:return false
         last[actual.scope.source]=stamp
         return true
     }
-    fun close(token:CaptureToken?){
-        if(!ENABLED||token==null)return
+    @Synchronized fun close(token:CaptureToken?){
+        if(token==null)return
         router?.disconnect(token)
         if(active[token.scope.source]==token){active.remove(token.scope.source);last.remove(token.scope.source)}
     }
-    fun pack(token:CaptureToken?,legacy:String):String =
-        if(!ENABLED)legacy else requireNotNull(token).scope.storageKey
-    fun canUseVehicle():Boolean = !ENABLED||router?.current(CaptureSource.BMS)?.scope?.installation!=null
-    fun speedAllowed(source:SpeedSource):Boolean{
-        if(!ENABLED)return true
+    @Synchronized fun canUseVehicle()=router?.current(CaptureSource.BMS)?.scope?.installation!=null
+    @Synchronized fun speedAllowed(source:SpeedSource):Boolean{
         val bms=last[CaptureSource.BMS]?:return false
         val speed=last[if(source==SpeedSource.VEHICLE)CaptureSource.VEHICLE_BLE else CaptureSource.GPS]?:return false
         return router?.paired(bms,speed)==true
     }
-    fun pin(record:SessionRecord):CaptureSession?{
-        if(!ENABLED)return null
+    @Synchronized fun pin(record:SessionRecord):CaptureSession?{
         val r=router?:return null
         r.activeSession(record.id)?.let{return it.takeIf{s->s.scope.storageKey==record.pack&&s.start==record.start&&s.kind==record.kind}}
         val observed=last[CaptureSource.BMS]?:return null
         if(observed.scope.storageKey!=record.pack)return null
-        // The existing tracker timestamps its session at the sample tick. The
-        // physical BMS frame can precede that tick; no second BLE read is needed.
+        // The existing tracker timestamps its session at the sample tick.
+        // The physical BMS frame can precede that tick.
         val stamp=r.stamp(observed.token,maxOf(observed.observedAt,record.start))?:return null
         return r.beginSession(record.id,record.kind,stamp,record.start)
     }
-    fun finish(id:String){if(ENABLED)router?.finish(id)}
-    fun hasOpenSessions()=ENABLED&&router?.hasSessions()==true
+    @Synchronized fun finish(id:String){router?.finish(id)}
+    @Synchronized fun hasOpenSessions()=router?.hasSessions()==true
+    @Synchronized fun retire(){
+        check(!hasOpenSessions()){"活动会话尚未结束"}
+        router=null;active.clear();last.clear()
+    }
+}
+
+/** Candidate adapter attached at the existing ingress points. Intentionally closed
+ * until quiesced migration, backup, switching and real-device acceptance. */
+internal object AssetCaptureRuntime{
+    const val ENABLED=false
+    private val boundary=AssetCaptureBoundary()
+    // Main-thread service coordination; the DB worker receives only immutable owners.
+    fun open(c:Context,source:CaptureSource,address:String?,at:Long):CaptureToken?{
+        if(!ENABLED)return null
+        if(!AssetSwitchCoordinator.connectionAllowed(c))return null
+        check(AssetMigration.RUNTIME_ENABLED&&AssetActivationPolicy.READY){"Asset capture requires verified cutover and backup acceptance"}
+        val topology=SessionStore.backupAccess(c){db->
+            val verified=db.rawQuery("SELECT state FROM asset_migration_run WHERE id=1",null).use{it.moveToFirst()&&it.getString(0)=="VERIFIED"}
+            check(verified)
+            check(AssetSwitchJournal.read(db)?.pending!=true){"上次切换待恢复"}
+            val next=CaptureTopology.resolve(AssetRepository(db),at)
+            val endpoint=next.endpoint(source)
+            if(endpoint!=null&&endpoint.address==address?.uppercase(java.util.Locale.ROOT))AssetCaptureRegistry.register(db,endpoint.scope,at)
+            AssetProjectionCache.install(db)
+            next
+        }
+        if(!AssetSwitchCoordinator.connectionAllowed(c))return null
+        return boundary.open(topology,source,address,at)
+    }
+    fun accepts(token:CaptureToken?,at:Long):Boolean =
+        !ENABLED||!AssetOperationFence.blocksConnections()&&boundary.accepts(token,at)
+    fun close(token:CaptureToken?){if(ENABLED)boundary.close(token)}
+    fun pack(token:CaptureToken?,legacy:String):String =
+        if(!ENABLED)legacy else requireNotNull(token).scope.storageKey
+    fun canUseVehicle():Boolean=!ENABLED||boundary.canUseVehicle()
+    fun speedAllowed(source:SpeedSource):Boolean=!ENABLED||boundary.speedAllowed(source)
+    fun pin(record:SessionRecord):CaptureSession?=if(ENABLED)boundary.pin(record)else null
+    fun finish(id:String){if(ENABLED)boundary.finish(id)}
+    fun hasOpenSessions()=ENABLED&&boundary.hasOpenSessions()
+    internal fun retireForSwitch(){
+        check(AssetOperationFence.held()&&AssetOperationFence.quiescent())
+        boundary.retire()
+    }
 }

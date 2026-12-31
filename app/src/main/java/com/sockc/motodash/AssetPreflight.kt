@@ -24,6 +24,7 @@ internal object AssetPreflightRunner{
         !LocalBackup.state.value.busy&&!ConfigBackup.state.value.busy
     @Synchronized fun start(c:Context){
         if(state.value.running)return
+        if(AssetControlledMigration.connectionBlocked(c)){state.value=AssetPreflightState(error="受控迁移验收尚未结束，请先完成或回退");return}
         if(!stopped()||AssetRestoreGuard.pending(c)!=null){state.value=AssetPreflightState(error="请先停车，结束充电、停止原车及 BMS 监控并完成待恢复备份");return}
         if(!AssetOperationFence.tryEnter(AssetOperationFence.Owner.PREFLIGHT))return
         if(!AssetOperationFence.quiescent()){AssetOperationFence.leave(AssetOperationFence.Owner.PREFLIGHT);return}

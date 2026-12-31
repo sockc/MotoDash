@@ -172,6 +172,7 @@ class MainActivity:ComponentActivity(){
         if(a!=null&&bluetoothGranted())send(a,addr,channel)
     }
     private fun start(action:String,address:String?=null,channel:AntChannel?=null){
+        if(AssetControlledMigration.connectionBlocked(this)){Toast.makeText(this,"资产迁移验收中，采集暂停",Toast.LENGTH_SHORT).show();return}
         val required=mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION)
         if(Build.VERSION.SDK_INT>=31)required+=requiredBluetooth()
         if(Build.VERSION.SDK_INT>=33)required+=Manifest.permission.POST_NOTIFICATIONS
@@ -180,6 +181,7 @@ class MainActivity:ComponentActivity(){
         }else send(action,address,channel)
     }
     private fun send(action:String,address:String?=null,channel:AntChannel?=null){
+        if(AssetControlledMigration.connectionBlocked(this)&&action !in listOf(MonitorService.STOP,VehicleProbeService.STOP)){Toast.makeText(this,"资产迁移验收中，采集暂停",Toast.LENGTH_SHORT).show();return}
         if(LocalBackup.state.value.busy||ConfigBackup.state.value.busy){Toast.makeText(this,"备份恢复中，请稍候",Toast.LENGTH_SHORT).show();return}
         val vehicle=action.startsWith("vehicle.")
         val target=if(vehicle)VehicleProbeService::class.java else MonitorService::class.java
@@ -200,6 +202,7 @@ class MainActivity:ComponentActivity(){
     }
     private fun loadSettings()=DashboardSettings.restore(prefs.getString("metric_order",null),prefs.getString("metric_hidden",null),prefs.getBoolean("auto_connect",true),prefs.getBoolean("stay_awake",true))
     private fun saveSettings(s:DashboardSettings){
+        if(AssetControlledMigration.connectionBlocked(this))return
         prefs.edit().putString("metric_order",s.order.joinToString(","){it.name}).putString("metric_hidden",s.hidden.joinToString(","){it.name}).putBoolean("auto_connect",s.autoConnect).putBoolean("stay_awake",s.keepAwake).apply()
         if(s.keepAwake)window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
@@ -210,7 +213,8 @@ class MainActivity:ComponentActivity(){
         NoticePublisher.prepare(this)
         NoticeRouter.accept(intent)
         val initial=loadSettings()
-        saveSettings(initial)
+        if(!AssetControlledMigration.connectionBlocked(this))saveSettings(initial)
+        AssetControlledMigration.refresh(this)
         val savedAddress=prefs.getString("address",null)
         MonitorService.data.update{d->if(d.active)d else d.copy(chosen=savedAddress,antChannel=AntChannel.parse(savedAddress?.let{prefs.getString("ant_channel_"+SessionStore.pack(it),null)}))}
         setContent {
@@ -223,7 +227,11 @@ class MainActivity:ComponentActivity(){
             var phoneTheme by remember{mutableStateOf(prefs.getString("phone_theme",null)?:if(!prefs.contains("day_theme"))"auto" else if(ridePrefs.day)"day" else "night")}
             val day=when(phoneTheme){"day"->true;"night"->false;else->!isSystemInDarkTheme()}
             SideEffect{WindowCompat.getInsetsController(window,window.decorView).apply{isAppearanceLightStatusBars=day;isAppearanceLightNavigationBars=day}}
+            val migration by AssetControlledMigration.state.collectAsState()
             DashTheme(ridePrefs.copy(day=day)){
+                if(migration.running||migration.held||AssetControlledMigration.connectionBlocked(this)){
+                    AssetControlledMaintenanceScreen(migration)
+                }else{
                 val vehicle by VehicleProbeService.state.collectAsState()
                 val sessions by SessionStore.state.collectAsState()
                 DashboardScreen(d,vehicle,sessions,settings,{settings=it;saveSettings(it)},ridePrefs,{ridePrefs=it;it.save(this,profile)},phoneTheme,{phoneTheme=it;prefs.edit().putString("phone_theme",it).apply()},
@@ -234,6 +242,7 @@ class MainActivity:ComponentActivity(){
                     {index,count->send(MonitorService.LOG_READ,index.toString()+":"+count)},{send(MonitorService.LOG_STOP)},
                     {action,arg->if(action==VehicleProbeService.SCAN||action==VehicleProbeService.CONNECT||action==VehicleProbeService.CONNECT_SAVED)start(action,arg) else send(action,arg)},
                     {runCatching{startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/sockc/MotoDash/releases/latest")))}})
+                }
             }
         }
     }
@@ -872,7 +881,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                 Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=panel),shape=RoundedCornerShape(14.dp)){
                     Column(Modifier.fillMaxWidth().padding(horizontal=11.dp,vertical=3.dp)){
                         if(assets!=null)DeviceLink("资产管理","车辆 / 电池 / 硬件",tag="device-assets"){open("assets")}
-                        DeviceLink("高级诊断","5 类报告",tag="device-diagnostics"){open("diagnostics")}
+                        DeviceLink("高级诊断","连接 / 资产验收",tag="device-diagnostics"){open("diagnostics")}
                     }
                 }
             }
@@ -937,6 +946,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
             DeviceDisclosure("Android Auto 车机诊断",tag="diag-aa"){SurfaceDiagnosticsPanel()}
             DeviceDisclosure("自动唤醒诊断",tag="diag-wake"){DeviceWakeDiagnostics()}
             DeviceDisclosure("资产升级隔离验收",tag="diag-asset-preflight"){AssetPreflightPanel(!d.active&&!vehicle.active)}
+            DeviceDisclosure("受控资产迁移验收",tag="diag-asset-cutover"){AssetControlledMigrationPanel(!d.active&&!vehicle.active&&!d.aaConnected)}
         }
     }
 }

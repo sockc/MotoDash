@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.os.SystemClock
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -34,34 +35,121 @@ internal object AssetSwitchJournal{
         check(db.update(TABLE,ContentValues().apply{put("pending",0)},"id=1 AND revision=? AND pending=1",arrayOf(revision))==1)
     }
 }
-internal object AssetSwitchCoordinator{
+/** One immutable plan read while the session DB worker owns the catalog snapshot.
+ * Never manufacture an installed battery from paired legacy device addresses. */
+internal data class AssetSwitchPlan(val intent:AssetSwitchIntent,val vehicle:AssetId?,val profile:String?){
+    companion object{
+        fun read(db:SQLiteDatabase,at:Long):AssetSwitchPlan{
+            val repo=AssetRepository(db)
+            val catalog=AssetCatalog.read(repo)
+            val targets=AssetConnectionTargets.from(CaptureTopology.resolve(repo,at),catalog)
+            val journal=AssetSwitchJournal.read(db)
+            val intent=if(journal?.pending==true){
+                require(journal.revision==catalog.revision&&journal.targets==targets){"待恢复关系已变化"}
+                journal
+            }else AssetSwitchIntent(catalog.revision,targets,false)
+            val vehicle=catalog.selection.vehicle
+            val profile=vehicle?.let{requireNotNull(AssetVehicleProfiles.read(db,it)){"当前车辆配置尚未建立"}}
+            profile?.let(AssetVehicleProfiles::decode)
+            return AssetSwitchPlan(intent,vehicle,profile)
+        }
+    }
+    /** Acknowledge only the exact plan which was actually replayed. */
+    fun acknowledge(db:SQLiteDatabase,at:Long){
+        val current=read(db,at)
+        check(current==this){"回写期间资产关系或配置已变化"}
+        if(intent.pending)AssetSwitchJournal.acknowledge(db,intent.revision)
+    }
+}
+
+/** Shared cache replay kernel. SQLite is authoritative; the local pending
+ * marker is committed before any cache writes, and cleared only after the DB
+ * intent is acknowledged. The same path is used with namespaced local files in
+ * isolated acceptance tests, without BLE, Root, or system presence registration. */
+internal object AssetSwitchCacheReplay{
     private const val FILE="asset_switch_local"
     private const val PENDING="pending"
-    private val busy=AtomicBoolean(false)
+    private const val REPLAY_PROFILE="replay_profile"
     private fun prefs(c:Context)=c.getSharedPreferences(FILE,Context.MODE_PRIVATE)
+    fun pending(c:Context)=prefs(c).getBoolean(PENDING,false)
+    fun hold(c:Context){check(prefs(c).edit().putBoolean(PENDING,true).commit()){"切换保护写入失败"}}
+    fun release(c:Context){check(prefs(c).edit().remove(PENDING).remove(REPLAY_PROFILE).commit()){"切换保护释放失败"}}
+    private fun main(c:Context)=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
+    private fun syncTargets(c:Context,t:AssetConnectionTargets){
+        val p=main(c)
+        val edit=p.edit()
+        if(t.bmsAddress==null)edit.remove("address")else edit.putString("address",t.bmsAddress)
+        if(t.vehicleAddress==null)edit.remove(VehicleProbeService.SAVED_ADDRESS).remove(VehicleProbeService.SAVED_NAME)
+        else edit.putString(VehicleProbeService.SAVED_ADDRESS,t.vehicleAddress).putString(VehicleProbeService.SAVED_NAME,t.vehicleName?:"小牛")
+        check(edit.commit()){"连接缓存保存失败，保持采集关闭"}
+        check(p.getString("address",null)==t.bmsAddress&&p.getString(VehicleProbeService.SAVED_ADDRESS,null)==t.vehicleAddress&&
+            p.getString(VehicleProbeService.SAVED_NAME,null)==t.vehicleAddress?.let{t.vehicleName?:"小牛"}){"连接缓存回读不一致"}
+    }
+    private fun verifyDisplay(c:Context,vehicle:AssetId?,profile:AssetVehicleProfiles.Payload){
+        val seen=main(c).all.filterKeys(ConfigBackup::instrumentKey)
+        check(seen==profile.settings&&AssetVehicleProfiles.cacheId(c)==vehicle){"仪表配置回读不一致"}
+        for(name in listOf("aa_wall_day.jpg","aa_wall_night.jpg")){
+            val file=File(c.filesDir,name);val expected=profile.images[name]
+            check(if(expected==null)!file.exists() else file.isFile&&file.readBytes().contentEquals(expected)){"壁纸回读不一致"}
+        }
+    }
+    private fun verifyAutomation(c:Context,vehicle:AssetId?,s:AssetAutomationSettings){
+        val p=main(c)
+        val near=c.getSharedPreferences(AssetAutomationProfiles.PRESENCE_FILE,Context.MODE_PRIVATE)
+        check(AssetAutomationProfiles.cacheId(c)==vehicle&&p.getBoolean("auto_connect",true)==s.phoneAuto&&
+            p.getBoolean("aa_auto_wake",true)==s.carAuto&&p.getString(AssetAutomationProfiles.MODE_CACHE,null)==s.phoneMode.name&&
+            near.getInt("threshold",-70)==s.presenceThreshold&&near.getInt("seconds",3)==s.presenceConfirm&&
+            near.getBoolean("reboot",true)==s.presenceReboot&&near.getBoolean("aa_coop",true)==s.presenceAa){"自动连接参数回读不一致"}
+    }
+    fun replay(c:Context,plan:()->AssetSwitchPlan,forceProfile:Boolean=false,
+        beforeCache:(Boolean)->Unit,applyAutomation:(AssetId?,AssetAutomationSettings?)->Unit,
+        publishAndAcknowledge:(AssetSwitchPlan)->Unit):AssetSwitchPlan{
+        hold(c)
+        val selected=plan()
+        val raw=selected.profile?:AssetVehicleProfiles.empty()
+        val payload=AssetVehicleProfiles.decode(raw)
+        // A crash may occur after a cache ID has been written but before its
+        // readback succeeded. Persist the need to replay BOTH profile halves
+        // until the final acknowledgement, rather than trusting that ID.
+        val applyProfile=forceProfile||prefs(c).getBoolean(REPLAY_PROFILE,false)||
+            AssetVehicleProfiles.cacheId(c)!=selected.vehicle||AssetAutomationProfiles.cacheId(c)!=selected.vehicle
+        if(applyProfile)check(prefs(c).edit().putBoolean(REPLAY_PROFILE,true).commit()){"配置回写保护保存失败"}
+        val targetsChanged=main(c).getString("address",null)!=selected.intent.targets.bmsAddress||
+            main(c).getString(VehicleProbeService.SAVED_ADDRESS,null)!=selected.intent.targets.vehicleAddress
+        beforeCache(applyProfile||targetsChanged)
+        if(applyProfile){
+            AssetVehicleProfiles.applyCache(c,selected.vehicle,raw)
+            verifyDisplay(c,selected.vehicle,payload)
+        }
+        syncTargets(c,selected.intent.targets)
+        if(applyProfile){
+            applyAutomation(selected.vehicle,payload.automation)
+            verifyAutomation(c,selected.vehicle,payload.automation?:AssetAutomationSettings())
+        }
+        check(AssetVehicleProfiles.cacheId(c)==selected.vehicle&&AssetAutomationProfiles.cacheId(c)==selected.vehicle)
+        publishAndAcknowledge(selected)
+        release(c)
+        return selected
+    }
+}
+
+internal object AssetSwitchCoordinator{
+    private val busy=AtomicBoolean(false)
     fun connectionAllowed(c:Context):Boolean{
-        if(AssetOperationFence.blocksConnections()||AssetPreflightRunner.state.value.running||AssetRestoreGuard.pending(c)!=null)return false
+        if(AssetOperationFence.blocksConnections()||AssetPreflightRunner.state.value.running||AssetRestoreGuard.pending(c)!=null||AssetControlledMigration.connectionBlocked(c))return false
         if(!AssetCaptureRuntime.ENABLED)return true
         if(!AssetActivationPolicy.READY||!AssetMigration.RUNTIME_ENABLED)return false
-        return !busy.get()&&!prefs(c).getBoolean(PENDING,false)&&AssetRestoreGuard.pending(c)==null
+        return !busy.get()&&!AssetSwitchCacheReplay.pending(c)&&AssetRestoreGuard.pending(c)==null
     }
     fun bmsAllowed(c:Context,address:String):Boolean{
-        if(!AssetCaptureRuntime.ENABLED)return true
         if(!connectionAllowed(c))return false
-        return runCatching{SessionStore.backupAccess(c){db->CaptureTopology.resolve(AssetRepository(db),System.currentTimeMillis()).bms?.address==address.uppercase(java.util.Locale.ROOT)}}.getOrDefault(false)
+        if(!AssetCaptureRuntime.ENABLED)return true
+        return runCatching{SessionStore.backupAccess(c){db->AssetSwitchJournal.read(db)?.pending!=true&&CaptureTopology.resolve(AssetRepository(db),System.currentTimeMillis()).bms?.address==address.uppercase(java.util.Locale.ROOT)}}.getOrDefault(false)
     }
     private fun stationary()=!MonitorService.data.value.active&&!VehicleProbeService.state.value.active&&
         !MonitorService.manualRide.value&&!MonitorService.data.value.recording&&
         !NiuAutoSession.rootBusy.get()&&!NiuAutoSession.hold(SystemClock.elapsedRealtime())&&
         !LocalBackup.state.value.busy&&!ConfigBackup.state.value.busy&&!AssetPreflightRunner.state.value.running&&!AssetCaptureRuntime.hasOpenSessions()
-    private fun syncTargets(c:Context,t:AssetConnectionTargets):Boolean{
-        val p=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
-        val edit=p.edit()
-        if(t.bmsAddress==null)edit.remove("address")else edit.putString("address",t.bmsAddress)
-        if(t.vehicleAddress==null)edit.remove(VehicleProbeService.SAVED_ADDRESS).remove(VehicleProbeService.SAVED_NAME)
-        else edit.putString(VehicleProbeService.SAVED_ADDRESS,t.vehicleAddress).putString(VehicleProbeService.SAVED_NAME,t.vehicleName?:"小牛")
-        return edit.commit()
-    }
     private fun pendingOpenCharge(c:Context):Boolean{
         val snap=SessionStore.assetHistory(c)
         return snap.records.any{r->r.kind==SessionKind.CHARGE&&r.evidence?.chargeProof?.open==true&&
@@ -73,8 +161,9 @@ internal object AssetSwitchCoordinator{
         if(command is AssetCommand.ViewBattery){
             if(busy.get()||AssetPreflightRunner.state.value.running||!AssetOperationFence.tryEnter(AssetOperationFence.Owner.VIEW))return@withContext Result.failure(IllegalStateException("资产校验中"))
             return@withContext try{runCatching{withContext(Dispatchers.IO){
-                require(!prefs(c).getBoolean(PENDING,false))
+                require(!AssetSwitchCacheReplay.pending(c))
                 SessionStore.backupAccess(c){db->
+                    require(AssetSwitchJournal.read(db)?.pending!=true){"上次切换待恢复"}
                     val next=AssetCatalogTransaction.apply(db,expected,command,System.currentTimeMillis(),false)
                     AssetProjectionCache.install(db)
                     next
@@ -87,27 +176,26 @@ internal object AssetSwitchCoordinator{
             require(stationary()){"请停车、结束充电并停止监控后操作"}
             val oldScope=NiuVehicleScope.selected(c)
             val next=withContext(Dispatchers.IO){
-                require(!prefs(c).getBoolean(PENDING,false)){"上次切换待恢复"}
+                require(!AssetSwitchCacheReplay.pending(c)){"上次切换待恢复"}
                 require(!pendingOpenCharge(c)){"存在未完成充电会话，请先核验结束"}
-                check(prefs(c).edit().putBoolean(PENDING,true).commit())
+                AssetSwitchCacheReplay.hold(c)
                 val result=try{
                     val cache=AssetVehicleProfiles.cacheId(c)
-                    val instrument=if(command is AssetCommand.SelectVehicle&&cache!=null)AssetVehicleProfiles.capture(c)else null
+                    val instrument=cache?.let{AssetVehicleProfiles.capture(c)}
                     SessionStore.backupAccess(c){db->
                         val old=AssetRepository(db).selection().vehicle
-                        if(command is AssetCommand.SelectVehicle&&old!=null)require(cache==old){"当前车辆仪表配置尚未核验"}
+                        require(cache==old&&AssetAutomationProfiles.cacheId(c)==old){"当前车辆配置尚未核验"}
+                        require(AssetSwitchJournal.read(db)?.pending!=true){"上次切换待恢复"}
                         AssetCatalogTransaction.apply(db,expected,command,System.currentTimeMillis(),true){catalog,targets->
-                            if(old!=catalog.selection.vehicle){
-                                if(old!=null&&instrument!=null)AssetVehicleProfiles.save(db,old,instrument,System.currentTimeMillis())
-                                catalog.selection.vehicle?.let{id->if(AssetVehicleProfiles.read(db,id)==null)AssetVehicleProfiles.save(db,id,AssetVehicleProfiles.empty(),System.currentTimeMillis())}
-                            }
+                            if(old!=null&&instrument!=null)AssetVehicleProfiles.save(db,old,instrument,System.currentTimeMillis())
+                            catalog.selection.vehicle?.let{id->if(AssetVehicleProfiles.read(db,id)==null)AssetVehicleProfiles.save(db,id,AssetVehicleProfiles.empty(),System.currentTimeMillis())}
                             AssetSwitchJournal.write(db,catalog,targets)
                         }
                     }
                 }catch(e:Throwable){
                     // No asset transaction committed on validation failure.
                     val pending=SessionStore.backupAccess(c){db->AssetSwitchJournal.read(db)?.pending==true}
-                    if(!pending)prefs(c).edit().remove(PENDING).commit()
+                    if(!pending)AssetSwitchCacheReplay.release(c)
                     throw e
                 }
                 replay(c)
@@ -124,34 +212,32 @@ internal object AssetSwitchCoordinator{
     internal fun replay(c:Context,forceProfile:Boolean=false){
         check(AssetActivationPolicy.READY&&AssetCaptureRuntime.ENABLED&&AssetMigration.RUNTIME_ENABLED)
         check(AssetOperationFence.held()&&AssetOperationFence.quiescent())
-        NiuVehicleScope.invalidate()
-        val (intent,profile)=SessionStore.backupAccess(c){db->
-            val catalog=AssetCatalog.read(AssetRepository(db))
-            val targets=AssetConnectionTargets.from(CaptureTopology.resolve(AssetRepository(db),System.currentTimeMillis()),catalog)
-            val journal=AssetSwitchJournal.read(db)
-            val intent=if(journal?.pending==true){require(journal.revision==catalog.revision&&journal.targets==targets){"待恢复关系已变化"};journal}
-            else AssetSwitchIntent(catalog.revision,targets,false)
-            val id=catalog.selection.vehicle
-            val raw=id?.let{AssetVehicleProfiles.read(db,it)}
-            intent to (id to raw)
-        }
-        val applyDisplay=forceProfile||AssetVehicleProfiles.cacheId(c)!=profile.first
-        val applyAutomation=forceProfile||AssetAutomationProfiles.cacheId(c)!=profile.first
-        val switched=AssetVehicleProfiles.cacheId(c)!=profile.first||AssetAutomationProfiles.cacheId(c)!=profile.first
-        val targetsChanged=AutoWake.saved(c)!=intent.targets.bmsAddress||AutoWake.vehicle(c)!=intent.targets.vehicleAddress
-        // Close stale queued wakes while the existing switch fence is held.
-        if(switched||targetsChanged||forceProfile)AutoWake.invalidatePending()
-        // Explicitly revoke old active presence consent on a changed vehicle.
-        // No restored profile is allowed to arm or copy that consent.
-        if(switched&&SmartPresence.settings(c).enabled)SmartPresence.disable(c,"车辆已切换 · 请重新布防")
-        if(applyDisplay)AssetVehicleProfiles.applyCache(c,profile.first,profile.second?:AssetVehicleProfiles.empty())
-        check(syncTargets(c,intent.targets)){"连接缓存保存失败，保持采集关闭"}
-        if(applyAutomation)AssetAutomationProfiles.applyVerifiedCache(c,profile.first,
-            profile.second?.let{AssetVehicleProfiles.decode(it).automation})
-        SessionStore.backupAccess(c){db->AssetProjectionCache.install(db)}
-        SmartPresence.vehicleBindingChanged(c)
-        SessionStore.backupAccess(c){db->if(intent.pending)AssetSwitchJournal.acknowledge(db,intent.revision)}
-        check(prefs(c).edit().remove(PENDING).commit())
+        AssetSwitchCacheReplay.replay(c,
+            plan={SessionStore.backupAccess(c){db->AssetSwitchPlan.read(db,System.currentTimeMillis())}},
+            forceProfile=forceProfile,
+            beforeCache={changed->
+                // Every attempted replay invalidates queued service requests and the old
+                // capture epoch. Even A -> B -> A cannot revive old tokens.
+                check(AssetOperationFence.quiescent())
+                AutoWake.invalidatePending()
+                AssetCaptureRuntime.retireForSwitch()
+                NiuVehicleScope.invalidate()
+                // Do not copy or automatically re-arm local presence consent.
+                if(changed){
+                    val p=c.getSharedPreferences(AssetAutomationProfiles.PRESENCE_FILE,Context.MODE_PRIVATE)
+                    if(p.getBoolean("enabled",false))SmartPresence.disable(c,"车辆或电池绑定已切换 · 请重新布防")
+                    check(!p.getBoolean("enabled",false)&&p.edit().commit()){"原靠近唤醒授权尚未撤销"}
+                }
+            },
+            applyAutomation={vehicle,settings->AssetAutomationProfiles.applyVerifiedCache(c,vehicle,settings)},
+            publishAndAcknowledge={plan->
+                SessionStore.backupAccess(c){db->
+                    check(AssetSwitchPlan.read(db,System.currentTimeMillis())==plan){"回写期间资产关系已变化"}
+                    AssetProjectionCache.install(db)
+                }
+                SmartPresence.vehicleBindingChanged(c)
+                SessionStore.backupAccess(c){db->plan.acknowledge(db,System.currentTimeMillis())}
+            })
     }
     /** Only a verified local catalog can be reconciled after restore. A fresh
      * foreign backup must not invent a local migration receipt or grant. */

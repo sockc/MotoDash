@@ -49,6 +49,7 @@ internal object ConfigBackup{
     private fun sha(s:String)=java.security.MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it.toInt() and 255)}
     @Synchronized fun start(c:Context,uri:Uri,read:Boolean){
         if(state.value.busy||pending!=null||AssetRestoreGuard.pending(c)!=null)return
+        if(read&&AssetControlledMigration.connectionBlocked(c)){state.value=Status(message="受控资产迁移验收期间不可恢复配置");return}
         val owner=if(read)AssetOperationFence.Owner.CONFIG_BACKUP else AssetOperationFence.Owner.CONFIG_EXPORT
         if(read&&!stopped()){state.value=Status(message="请先停止 BMS 与原车监控");return}
         if(!AssetOperationFence.tryEnter(owner))return
@@ -88,7 +89,7 @@ internal object ConfigBackup{
     }
     @Synchronized fun finish(c:Context,replace:Boolean?){
         val payload=pending?:return;pending=null
-        if(replace==null||!stopped()||AssetRestoreGuard.pending(c)!=null){AssetOperationFence.leave(AssetOperationFence.Owner.CONFIG_BACKUP);state.value=Status(message="已取消配置恢复");return}
+        if(replace==null||!stopped()||AssetRestoreGuard.pending(c)!=null||AssetControlledMigration.connectionBlocked(c)){AssetOperationFence.leave(AssetOperationFence.Owner.CONFIG_BACKUP);state.value=Status(message="已取消配置恢复");return}
         state.value=Status(true)
         scope.launch{
             runCatching{

@@ -22,14 +22,19 @@ object SessionStore{
     }
     fun <T> backupAccess(context:Context,block:(SQLiteDatabase)->T):T = worker.submit(java.util.concurrent.Callable{block(db(context.applicationContext))}).get()
     fun pack(address:String):String=MessageDigest.getInstance("SHA-256").digest(address.uppercase(Locale.ROOT).toByteArray()).joinToString(""){String.format(Locale.ROOT,"%02x",it.toInt() and 255)}
-    private class Db(context:Context):SQLiteOpenHelper(context,"motodash_sessions.db",null,5){
+    // RC9 deliberately advances the SQLite schema, even with asset capture closed.
+    // The raw tables are unchanged. SQLiteOpenHelper persists the new version in
+    // the same transaction as the additive upgrade; an older APK (even if
+    // force-installed) must refuse this file instead of opening it as legacy.
+    internal const val SCHEMA_VERSION=6
+    internal class Db(context:Context,name:String="motodash_sessions.db"):SQLiteOpenHelper(context,name,null,SCHEMA_VERSION){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE sessions (id TEXT PRIMARY KEY,pack TEXT NOT NULL,kind TEXT NOT NULL,start INTEGER NOT NULL,end INTEGER NOT NULL,seconds REAL NOT NULL,km REAL NOT NULL,discharge REAL NOT NULL,charge REAL NOT NULL,ah REAL NOT NULL,soc0 INTEGER NOT NULL,soc1 INTEGER NOT NULL,delta INTEGER NOT NULL,temp INTEGER NOT NULL,speed REAL NOT NULL,gps_missing INTEGER NOT NULL,discharge_ah REAL,covered_seconds REAL,moving_seconds REAL,paired_wh REAL,paired_ah REAL,estimated_seconds REAL,start_in REAL,end_in REAL,start_out REAL,end_out REAL,gap_end INTEGER NOT NULL DEFAULT 0,evidence TEXT)")
             db.execSQL("CREATE INDEX session_start ON sessions(start DESC)")
             db.execSQL("CREATE TABLE points (id TEXT NOT NULL,second INTEGER NOT NULL,delta INTEGER NOT NULL,temp INTEGER NOT NULL,at REAL,voltage REAL,current REAL,power REAL,speed REAL,soc REAL,remaining REAL,PRIMARY KEY(id,second))")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            check(oldVersion in 1..4&&newVersion==5)
+            check(oldVersion in 1 until SCHEMA_VERSION&&newVersion==SCHEMA_VERSION)
             if(oldVersion<4){
             if(oldVersion<3){
             if(oldVersion==1)db.execSQL("ALTER TABLE sessions ADD COLUMN discharge_ah REAL")
@@ -52,7 +57,8 @@ object SessionStore{
             db.execSQL("ALTER TABLE points ADD COLUMN soc REAL")
             db.execSQL("ALTER TABLE points ADD COLUMN remaining REAL")
             }
-            db.execSQL("ALTER TABLE sessions ADD COLUMN evidence TEXT")
+            if(oldVersion<5)db.execSQL("ALTER TABLE sessions ADD COLUMN evidence TEXT")
+            // 5 → 6 is a version barrier only; do not rewrite any raw rows.
         }
     }
     private fun rows(db:SQLiteDatabase,all:Boolean=false):List<SessionRecord>{

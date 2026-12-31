@@ -35,6 +35,7 @@ object LocalBackup{
     private fun stopped()=AssetOperationFence.quiescent()
     @Synchronized fun start(context:Context,uri:Uri,importing:Boolean){
         if(state.value.busy||ConfigBackup.state.value.busy||AssetPreflightRunner.state.value.running)return
+        if(importing&&AssetControlledMigration.connectionBlocked(context)){state.value=BackupStatus(message="受控资产迁移验收期间不可恢复历史；请完成或回退迁移");return}
         if(!importing&&AssetRestoreGuard.pending(context)!=null){state.value=BackupStatus(message="资产恢复未完成，请重试同一备份后再导出");return}
         if(importing&&!stopped()){state.value=BackupStatus(message="请先停止 BMS 与小牛监控");return}
         val owner=if(importing||stopped())AssetOperationFence.Owner.HISTORY_BACKUP else AssetOperationFence.Owner.HISTORY_EXPORT
@@ -130,6 +131,8 @@ object LocalBackup{
         }finally{SQLiteDatabase.deleteDatabase(file)}
     }
     private suspend fun restore(context:Context,uri:Uri):String{
+        require(!AssetControlledMigration.connectionBlocked(context)){"受控迁移尚未结束"}
+        if(!AssetCaptureRuntime.ENABLED)require(SessionStore.backupAccess(context){!AssetBackupMetadata.hasCatalog(it)}){"资产档案已存在；请完成受控迁移回退后再恢复旧备份"}
         // Copy to private storage, validate complete stream before writing anything.
         val temp=java.io.File.createTempFile("motodash-restore-",".tmp",context.cacheDir)
         var seenFile:java.io.File?=null

@@ -16,7 +16,11 @@ object BmsArchiveStore{
     private var helper:Db?=null
     private var lastPrune=0L
     private fun db(context:Context):Db=synchronized(this){helper?:Db(context.applicationContext).also{helper=it}}
-    private class Db(context:Context):SQLiteOpenHelper(context,"motodash_bms_archive.db",null,3){
+    // Match the session-store RC9 downgrade barrier. The archive keeps its raw
+    // schema; SQLiteOpenHelper advances user_version transactionally and refuses
+    // any later attempt to open this file with an older schema helper.
+    internal const val SCHEMA_VERSION=4
+    internal class Db(context:Context,name:String="motodash_bms_archive.db"):SQLiteOpenHelper(context,name,null,SCHEMA_VERSION){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE logs(pack TEXT NOT NULL, fingerprint TEXT NOT NULL, idx INTEGER NOT NULL, event INTEGER NOT NULL, runtime INTEGER NOT NULL, snapshot TEXT NOT NULL, captured INTEGER NOT NULL, PRIMARY KEY(pack,fingerprint))")
             db.execSQL("CREATE INDEX logs_pack_captured ON logs(pack,captured DESC)")
@@ -28,7 +32,9 @@ object BmsArchiveStore{
             db.execSQL("CREATE TABLE telemetry(pack TEXT NOT NULL,at INTEGER NOT NULL,voltage REAL NOT NULL,current REAL NOT NULL,power INTEGER NOT NULL,soc INTEGER NOT NULL,remaining REAL NOT NULL,delta INTEGER NOT NULL,temp INTEGER NOT NULL,mos INTEGER NOT NULL,cells TEXT NOT NULL,event TEXT NOT NULL,speed REAL,source TEXT NOT NULL,cum_in REAL,cum_out REAL,ah_change REAL,integrated_ah REAL,PRIMARY KEY(pack,at,event))")
             db.execSQL("CREATE INDEX telemetry_pack_at ON telemetry(pack,at DESC)")
         }
-        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){check(oldVersion in 1..2&&newVersion==3);if(oldVersion==1)createTelemetry(db) else {
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
+            check(oldVersion in 1 until SCHEMA_VERSION&&newVersion==SCHEMA_VERSION)
+            if(oldVersion==1)createTelemetry(db) else if(oldVersion==2){
             db.execSQL("ALTER TABLE telemetry ADD COLUMN cum_in REAL")
             db.execSQL("ALTER TABLE telemetry ADD COLUMN cum_out REAL")
             db.execSQL("ALTER TABLE telemetry ADD COLUMN ah_change REAL")

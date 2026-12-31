@@ -92,17 +92,19 @@ internal object AssetMigration{
     /** An internal isolated/test entry point. Does not grant or start hardware.
      * faultAt is test-only (throws before commit); interruption rolls back the entire stage.
      */
-    fun stage(db:SQLiteDatabase,source:LegacyAssetSource,backupDir:File,now:Long,faultAt:Long?=null):AssetMigrationReceipt{
+    fun stage(db:SQLiteDatabase,source:LegacyAssetSource,backupDir:File,now:Long,faultAt:Long?=null,
+        controlledRun:AssetId?=null,beforeCommit:(AssetMigrationReceipt)->Unit={}):AssetMigrationReceipt{
         require(now>0);prepare(db)
         val manifest=LegacyDigest.manifest(source)
         val backup=LegacyMigrationBackup.write(backupDir,source,manifest)
         val old=marker(db)
         if(old!=null){
+            if(controlledRun!=null)check(old.run==controlledRun){"Another migration owns the staged metadata"}
             check(old.digest==manifest.digest&&old.backup==backup.name&&old.storedManifest==manifest.encode()){"Legacy source changed; cannot replay stale migration"}
             if(old.state=="VERIFIED")return receipt(db,manifest).also{verifyIndex(db,it)}
         }
         if(old==null){
-            check(db.insertOrThrow("asset_migration_run",null,values("id" to 1,"run_id" to AssetId.new(),"source_sha" to manifest.digest,"manifest" to manifest.encode(),"backup_name" to backup.name,"created_ms" to now,"state" to "PREPARED"))!=-1L)
+            check(db.insertOrThrow("asset_migration_run",null,values("id" to 1,"run_id" to (controlledRun?:AssetId.new()),"source_sha" to manifest.digest,"manifest" to manifest.encode(),"backup_name" to backup.name,"created_ms" to now,"state" to "PREPARED"))!=-1L)
         }
         val mark=checkNotNull(marker(db));check(mark.state=="PREPARED")
         // No previous active asset data can be silently merged into a migration.
@@ -165,6 +167,10 @@ internal object AssetMigration{
             check(db.update("asset_migration_run",values("state" to "VERIFIED","vehicle_id" to vehicle,"battery_id" to battery,"vehicle_device_id" to vehicleDevice,"battery_device_id" to batteryDevice,
                 "local_grant_ref" to if(d.sameLocalVehicleGrant&&vehicleDevice!=null)1 else 0,"owned_count" to owned,"ref_count" to refs,"verified_ms" to now),"id=1 AND state='PREPARED'",null)==1)
             val result=receipt(db,manifest);verifyIndex(db,result)
+            // The RC9 caller seeds the exact display/automation profile and
+            // persists ownership of the prepared metadata in this SAME transaction.
+            beforeCommit(result)
+            check(LegacyDigest.manifest(source)==manifest){"Legacy changed before migration commit"}
             db.setTransactionSuccessful();return result
         }finally{db.endTransaction()}
     }
