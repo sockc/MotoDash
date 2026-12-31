@@ -231,7 +231,7 @@ internal class SurfaceFxRingRenderer{
             c.drawBitmap(sprite,l.vehicle.left.toFloat(),l.vehicle.top.toFloat(),bitmapPaint)
             rr(l.label,l.label.height*.45f,alpha(panel,244))
             text("FX · 幻影紫",(l.label.left+l.label.right)/2f,l.label.top+l.label.height*.72f,
-                min(l.label.height*.61f,l.label.width*.11f),l.label.width-4,accent,false,Paint.Align.CENTER)
+                min(l.label.height*.61f,l.label.width*.11f),l.label.width-4f,accent,false,Paint.Align.CENTER)
 
             // Critical data, including SOC, status, snapshot indication and all
             // times, must never be placed in the calibrated visual extension.
