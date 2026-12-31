@@ -16,6 +16,25 @@ import org.junit.Test
 
 class SurfaceThemeTest {
     @get:Rule val compose=createComposeRule()
+    @Test fun animationThemesRenderInBothHostLayouts(){
+        val wall=1767168000000L
+        for(wide in listOf(false,true))for(day in listOf(false,true)){
+            for(theme in StandbyAnimationTheme.entries){
+                val a=SurfaceAnimationFrame(SurfaceAnimationScene.STANDBY,SurfaceAnimationOptions(standbyTheme=theme),900)
+                val result=SurfaceThemePreview.render(wide,SurfaceOptions(),day,null,9,animation=a)
+                assertEquals(if(wide)618 else 329,result.bitmap.width)
+                if(!day)export(result.bitmap,"RC834-${if(wide)"wide"else"split"}-standby-${theme.name}.png")
+                result.bitmap.recycle()
+            }
+            for(theme in ChargeAnimationTheme.entries){
+                val a=SurfaceAnimationFrame(SurfaceAnimationScene.CHARGING,SurfaceAnimationOptions(chargeTheme=theme),900,wall-5160000,5160,208,wall+208*60000,"恒流参考",18.0,1450.0)
+                val result=SurfaceThemePreview.render(wide,SurfaceOptions(),day,null,7,animation=a)
+                assertEquals(if(wide)618 else 329,result.bitmap.width)
+                if(!day)export(result.bitmap,"RC834-${if(wide)"wide"else"split"}-charge-${theme.name}.png")
+                result.bitmap.recycle()
+            }
+        }
+    }
     @Test fun previewUsesRealRendererAndFieldHitTargets(){
         for(wide in listOf(false,true))for(theme in SurfaceView.choices(SurfacePage.DASH))for(day in listOf(false,true))for(scene in 0..3){
             val curve=theme==SurfaceView.CURVE

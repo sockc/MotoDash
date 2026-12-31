@@ -7,7 +7,7 @@ import android.graphics.Canvas
 object SurfaceThemePreview {
     data class Result(val bitmap:Bitmap,val hits:List<SurfaceFieldHit>)
     fun render(wide:Boolean,options:SurfaceOptions,day:Boolean,wallpaper:Bitmap?,scene:Int=0,
-               geometry:SurfaceGeometry=SurfaceGeometry.sample(wide),view:SurfaceView=SurfaceView.POINTER):Result{
+               geometry:SurfaceGeometry=SurfaceGeometry.sample(wide),view:SurfaceView=SurfaceView.POINTER,animation:SurfaceAnimationFrame?=null):Result{
         val vp=checkNotNull(geometry.viewport())
         require(vp.wide==wide)
         val full=Bitmap.createBitmap(geometry.width,geometry.height,Bitmap.Config.ARGB_8888)
@@ -34,6 +34,7 @@ object SurfaceThemePreview {
             5->base.copy(speed=72.0,speedEstimated=true)
             6->base.copy(speed=null)
             7->base.copy(speed=0.0,power=-2.5,current=-31.9,gtChargeSession=true,gtExternalCharge=true)
+            9->base.copy(speed=0.0,power=0.0,current=0.0)
             8->base.copy(state="protection",protectionBits=1L shl 8,temp=75,delta=140,tempReminder=true)
             else->base
         }
@@ -41,7 +42,7 @@ object SurfaceThemePreview {
         val selected=if(wide)view else SurfaceView.POINTER
         val displaySnapshot=if(view==SurfaceView.BATTERY_CELLS) snapshot.copy(cells=List(20){3919+it%7},speed=0.0) else snapshot
         SurfaceDashboardRenderer().draw(Canvas(full),vp.body,wide,SurfaceFrame(displaySnapshot,displaySnapshot.speed,displaySnapshot.power),day,options,wallpaper,
-            page=selected.page,dpi=vp.dpi,pagesEnabled=wide,nativeTabs=vp.nativeTabs,topBand=vp.statusBand,criticalBounds=vp.safe,history=samples,now=now,fieldHit={hits+=it},view=selected)
+            page=selected.page,dpi=vp.dpi,pagesEnabled=wide,nativeTabs=vp.nativeTabs,topBand=vp.statusBand,criticalBounds=vp.safe,history=samples,now=now,fieldHit={hits+=it},view=selected,animation=animation)
         val crop=vp.crop
         val result=Bitmap.createBitmap(full,crop.left,crop.top,crop.width,crop.height)
         if(result!==full)full.recycle()

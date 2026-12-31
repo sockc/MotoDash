@@ -109,6 +109,10 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
     private var frames=0L;private var errors=0
     private val telemetry=SurfaceTelemetry()
     private val renderer=SurfaceDashboardRenderer()
+    private val animationController=SurfaceAnimationController()
+    private var animationFrame:SurfaceAnimationFrame?=null
+    private var animationInterval:Long?=null
+    private var animationSampleAt=0L
     private val pages=SurfacePageController()
     private var scrolls=0;private var flings=0;private var taps=0
     private var pageEnabled=false
@@ -138,6 +142,7 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
     private var historyPack:String?=null
     private var historyChecked=Long.MIN_VALUE
     private var historyViews:SurfaceHistoryViews?=null
+    private var latestAnimationRecord:SessionRecord?=null
     private var expandTop=true
     private fun surfaceGeometry()=SurfaceGeometry(width,height,dpi,visible,stable,hostApi,nativeTabs,expandTop)
     private var wallpaper:android.graphics.Bitmap?=null
@@ -155,7 +160,7 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
         override fun run(){
             if(!running)return
             render()
-            handler.postDelayed(this,if(animating)33L else if(offlineSurface)400L else if(idleSurface)220L else 100L)
+            handler.postDelayed(this,animationInterval?:if(animating)33L else if(offlineSurface)400L else if(idleSurface)220L else 100L)
         }
     }
     private fun publish(stage:String){
@@ -310,6 +315,7 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
                     val rows=SessionStore.state.value.rows
                     if(historyPack!=pack||historyChecked==Long.MIN_VALUE||now-historyChecked>=3000){
                         historyPack=pack;historyChecked=now
+                        latestAnimationRecord=rows.asSequence().filter{it.pack==pack&&it.qualified}.maxWithOrNull(compareBy<SessionRecord>{it.end}.thenBy{it.start})
                         historyViews=pack?.takeIf{SessionStore.state.value.loaded}?.let{k->
                             SurfaceHistorySummary.summarize((listOfNotNull(d.tripLive,d.session)+rows).distinctBy{it.id},k,System.currentTimeMillis(),d.session?.id,ChargeBills.state.value,ChargeGrouping.state.value,raw.takeIf{live},rideOverride=AssetProjectionCache.current()?.rideRows(rows,d.tripLive))
                         }
@@ -318,6 +324,10 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
                     val renderDashboard=if(AssetCaptureRuntime.ENABLED&&pack==null)Dashboard(status="当前车辆未监控")else d
                     telemetry.update(WebDashboardSnapshot.sample(renderDashboard,now,rows,AssetBatteryPreferences.read(carContext,pack),allowEstimate=true,profile=model,offline=offlineSnapshot.takeIf{!live},pack=pack,selected=selected).copy(
                         dashRemaining=dash?.remaining.takeIf{live},dashSoc=dash?.soc.takeIf{live},dashConfidence=dash?.confidence?.label.takeIf{live},historyViews=historyViews,gtVehicleConnected=VehicleProbeService.state.value.connected),now)
+                    animationFrame=animationController.project(renderDashboard,pack,raw.takeIf{live},selected,latestAnimationRecord,
+                        SessionStore.state.value.loaded&&SessionStore.state.value.error==null,ChargeBills.state.value.keys,
+                        SmartHomeMotion.valueOf(VehicleMotion.assess(now).state.name),now,System.currentTimeMillis(),SurfaceAnimationOptions.read(carContext))
+                    animationSampleAt=now
                     options=SurfaceOptions.read(carContext)
                     val prefs=carContext.getSharedPreferences("motodash",Context.MODE_PRIVATE)
                     themeMode=prefs.getString("aa_surface_theme","auto")?:"auto"
@@ -329,10 +339,10 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
                     wallpaper?.recycle();wallpaper=SurfaceWallpaper.load(carContext,day)
                     wallpaperRevision=revision;wallpaperDay=day
                 }
-                telemetry.frame(now)?.let{
-                    offlineSurface=it.snapshot.speed==null&&it.snapshot.power==null
-                    idleSurface=!offlineSurface&&(it.snapshot.speed?:0.0)<1.0&&kotlin.math.abs(it.snapshot.power?:0.0)<.10
-                    animating=it.animating||(!offlineSurface&&options.theme==SurfaceView.GT&&options.gtAccentMode==1&&now%5000L<1000L)
+                telemetry.frame(now)?.let{frame->
+                    offlineSurface=frame.snapshot.speed==null&&frame.snapshot.power==null
+                    idleSurface=!offlineSurface&&(frame.snapshot.speed?:0.0)<1.0&&kotlin.math.abs(frame.snapshot.power?:0.0)<.10
+                    animating=frame.animating||(!offlineSurface&&options.theme==SurfaceView.GT&&options.gtAccentMode==1&&now%5000L<1000L)
                     touchArea=safe
                     pageEnabled=pages.available(layout.wide)
                     // Native tabs retain the selected full-screen page while compact
@@ -341,7 +351,9 @@ private class SurfaceProbeScreen(context:CarContext):Screen(context){
                     if(pageEnabled)syncNativeTab()
                     val viewport=surfaceGeometry().viewport(canvas.width,canvas.height)
                     if(viewport!=null){
-                        renderer.draw(canvas,viewport.body,viewport.wide,it,day,options,wallpaper,pages.page,viewport.dpi,pageEnabled,viewport.nativeTabs,viewport.statusBand,viewport.safe,(if(AssetCaptureRuntime.ENABLED&&AssetProjectionCache.carPack(MonitorService.data.value)==null)emptyList()else MonitorService.data.value.extendedHistory),now,view=SurfaceViewOptions.current(carContext,pages.page))
+                        val art=animationFrame?.takeIf{(!viewport.wide||pages.page==SurfacePage.DASH)&&frame.snapshot.state!="warning"&&frame.snapshot.state!="protection"&&frame.snapshot.speed?.let{v->v<2}!=false&&!MonitorService.data.value.recording&&MonitorService.data.value.tripLive==null&&(!it.isCharge||it.scene!=SurfaceAnimationScene.CHARGING||frame.snapshot.power!=null)}?.let{it.copy(phaseMs=it.phaseMs+(now-animationSampleAt).coerceIn(0,200))}
+                        animationInterval=art?.let{if(it.movingArt)it.options.rate.interval else 400L}
+                        renderer.draw(canvas,viewport.body,viewport.wide,frame,day,options,wallpaper.takeIf{art==null||art.options.wallpaper},pages.page,viewport.dpi,pageEnabled,viewport.nativeTabs,viewport.statusBand,viewport.safe,(if(AssetCaptureRuntime.ENABLED&&AssetProjectionCache.carPack(MonitorService.data.value)==null)emptyList()else MonitorService.data.value.extendedHistory),now,view=SurfaceViewOptions.current(carContext,pages.page),animation=art)
                         painted=true
                     }
                 }

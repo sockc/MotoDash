@@ -16,6 +16,7 @@ import kotlin.math.sin
 
 /** Original native dashboard. All text is contained inside the host-provided safe rectangle. */
 class SurfaceDashboardRenderer{
+    private val animationRenderer=SurfaceAnimationRenderer()
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
     private val regular=Typeface.create("sans-serif",Typeface.NORMAL)
     private val medium=Typeface.create("sans-serif-medium",Typeface.NORMAL)
@@ -39,7 +40,7 @@ class SurfaceDashboardRenderer{
         return tone(if(m in setOf(SurfaceMetric.SOC,SurfaceMetric.REMAIN,SurfaceMetric.RANGE,SurfaceMetric.DYNAMIC,SurfaceMetric.ENERGY,SurfaceMetric.R30,SurfaceMetric.R40,SurfaceMetric.R50,SurfaceMetric.R60,SurfaceMetric.R70,SurfaceMetric.R80)&&value!=MetricTone.MUTED)frameSoc else value,p)
     }
     private fun fmt(n:Double?,digits:Int=0)=n?.takeIf{it.isFinite()}?.let{String.format(Locale.ROOT,"%.${digits}f",it)}?:"—"
-    fun draw(c:Canvas,r:ProbeRect,wide:Boolean,frame:SurfaceFrame,day:Boolean,options:SurfaceOptions=SurfaceOptions(),wallpaper:Bitmap?=null,page:SurfacePage=SurfacePage.DASH,dpi:Int=160,pagesEnabled:Boolean=false,nativeTabs:Boolean=false,topBand:ProbeRect?=null,criticalBounds:ProbeRect=r,history:List<LiveDetailPoint> = emptyList(),now:Long=0L,fieldHit:((SurfaceFieldHit)->Unit)?=null,view:SurfaceView=SurfaceView.defaults(page).first()){
+    fun draw(c:Canvas,r:ProbeRect,wide:Boolean,frame:SurfaceFrame,day:Boolean,options:SurfaceOptions=SurfaceOptions(),wallpaper:Bitmap?=null,page:SurfacePage=SurfacePage.DASH,dpi:Int=160,pagesEnabled:Boolean=false,nativeTabs:Boolean=false,topBand:ProbeRect?=null,criticalBounds:ProbeRect=r,history:List<LiveDetailPoint> = emptyList(),now:Long=0L,fieldHit:((SurfaceFieldHit)->Unit)?=null,view:SurfaceView=SurfaceView.defaults(page).first(),animation:SurfaceAnimationFrame?=null){
         val v=frame.snapshot;val p=if(day)light else dark
         val soc=MetricColorEngine.surface(SurfaceMetric.SOC,v,options)
         frameSoc=MetricColorEngine.stabilizeSoc(previousSoc,soc,v.soc?.toDouble()?.let{minOf(it,v.rawSoc?.toDouble()?:it)})
@@ -124,6 +125,15 @@ class SurfaceDashboardRenderer{
                     }
                 }
                 c.restore()
+            }
+            // Animation is dashboard-only. Preserve host tabs and normal warning/protection instruments.
+            if(animation!=null&&v.state!="warning"&&v.state!="protection"&&(!wide||page==SurfacePage.DASH)){
+                val safe=base.intersect(criticalBounds)
+                if(safe.usable){
+                    if(!wide&&validTop!=null)topFields(validTop,options.topMetrics,SurfaceFieldGroup.TOP)
+                    animationRenderer.draw(c,safe,wide,v,animation,day)
+                    return
+                }
             }
             if(options.theme!=SurfaceView.POINTER){
                 val safe=base.intersect(criticalBounds)
