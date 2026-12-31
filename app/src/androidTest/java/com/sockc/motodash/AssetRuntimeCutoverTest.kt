@@ -11,7 +11,8 @@ class AssetRuntimeCutoverTest{
     @Test fun pausedReceiptSurvivesCoverUpgrade(){
         val c=InstrumentationRegistry.getInstrumentation().targetContext
         val fixture=File(c.filesDir,"asset_release_upgrade_fixture")
-        org.junit.Assume.assumeTrue(fixture.exists())
+        if(InstrumentationRegistry.getArguments().getString("requireUpgradeFixture")=="true")assertTrue("RC10.1 fixture missing",fixture.exists())
+        else org.junit.Assume.assumeTrue(fixture.exists())
         val marker=File(c.filesDir,"asset-runtime-cutover-v1.json")
         val before=marker.readText()
         repeat(100){
