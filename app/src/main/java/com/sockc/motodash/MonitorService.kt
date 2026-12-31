@@ -417,7 +417,7 @@ class MonitorService:Service(){
             val wakeSource=if(isPresence)WakeSource.PRESENCE else if(isCar)WakeSource.CAR else WakeSource.PHONE
             val allowed=AutoWakePolicy.automaticEnabled(wakeSource,explicit,prefs.getBoolean("auto_connect",true),prefs.getBoolean("aa_auto_wake",true),SmartPresence.settings(this).enabled)
             val target=AutoWake.saved(this)
-            if(!allowed||target==null||!AutoWake.currentRequest(intent)||
+            if(!allowed||target==null||!AutoWake.currentRequest(intent)||!AutoWake.phoneAdmission(this,intent)||
                 (intent.hasExtra("wake_target")&&!PresenceVisitGate.sameBms(intent.getStringExtra("wake_target"),target))||
                 !AssetSwitchCoordinator.bmsAllowed(this,target)||LocalBackup.state.value.busy||ConfigBackup.state.value.busy||
                 (isPresence&&!SmartPresence.beginDelivery(this,intent))){

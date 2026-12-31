@@ -217,7 +217,7 @@ internal object SmartPresence {
     }
     fun report(c:Context):String{
         val p=prefs(c);val s=settings(c);val g=gate(c);val now=SystemClock.elapsedRealtime()
-        return "Smart Presence RC8.31 · bluetoothOn=${radioEnabled(c)} registered=${p.getBoolean(REGISTERED,false)} observing=${p.getBoolean(OBSERVING,false)} bmsMatch=${sameBms(c)} · enabled=${s.enabled} threshold=${s.threshold}dBm confirm=${s.seconds}s departure=30s reboot=${s.reboot} aa=${s.aa} companion=${associationState(c)} observationRequested=${p.getBoolean(OBSERVING,false)} visit=${g.state} requests=${g.requests} recoverySource=${g.recoverySource.ifEmpty{"—"}} recoveryOpen=${g.recoveryOpen(now)} recoveryRequests=${g.recoveryRequests} recoveryRemainingMs=${if(g.recoveryOpen(now))PresenceVisitGate.RECOVERY_MS-(now-g.recoveryAt) else -1}\n"+
+        return "Smart Presence RC8.33 · bluetoothOn=${radioEnabled(c)} registered=${p.getBoolean(REGISTERED,false)} observing=${p.getBoolean(OBSERVING,false)} bmsMatch=${sameBms(c)} · enabled=${s.enabled} threshold=${s.threshold}dBm confirm=${s.seconds}s departure=30s reboot=${s.reboot} aa=${s.aa} companion=${associationState(c)} observationRequested=${p.getBoolean(OBSERVING,false)} visit=${g.state} requests=${g.requests} recoverySource=${g.recoverySource.ifEmpty{"—"}} recoveryOpen=${g.recoveryOpen(now)} recoveryRequests=${g.recoveryRequests} recoveryRemainingMs=${if(g.recoveryOpen(now))PresenceVisitGate.RECOVERY_MS-(now-g.recoveryAt) else -1}\n"+
             (p.getString("last_status",null)?:status.value)+"\n"+p.getString("events","").orEmpty()
     }
     private fun gate(c:Context):PresenceVisitGate{
@@ -448,6 +448,13 @@ internal object SmartPresence {
             scheduleScanRecovery(c)
         }
     }
+    // Read only: evidence is tied to the currently registered vehicle/BMS and this boot.
+    @Synchronized fun phoneEvidence(c:Context,mac:String,near:Boolean,now:Long):Boolean{
+        if(!AutoWake.bluetoothPermission(c)||!radioEnabled(c)||!windowValid(c,generation(c))||
+            !sameTarget(c,mac)||policyGeneration!=generation(c)||gate(c).absent>=0)return false
+        val p=policy?:return false
+        return if(near)p.freshNear(now,settings(c).seconds*1_000L) else p.freshSignal(now)
+    }
     @Synchronized fun scan(c:Context,generation:String,r:ScanResult){
         if(!scanAllowed(c,generation)||!AutoWake.bluetoothPermission(c))return
         vehicleBindingChanged(c)
@@ -480,6 +487,8 @@ internal object SmartPresence {
         if(lastRadioLog<0||now-lastRadioLog>=(if(g.latched())60000L else 15000L)||triggered){
             lastRadioLog=now;event(c,"RSSI=$rssi filtered=${Math.round(p.filtered)} visit=${g.state} requests=${g.requests}")
         }
+        // Run after this delivery has completed the normal background visit admission.
+        if(MonitorService.phoneVisible.value)recoveryHandler.post{AutoWake.onPresenceEvidence(c.applicationContext)}
         val freshNear=rssi>=s.threshold&&p.filtered>=s.threshold
         // Normal departure/arrival has priority. A restart ticket is independent
         // of the original visit request count and requires NEW consecutive packets.

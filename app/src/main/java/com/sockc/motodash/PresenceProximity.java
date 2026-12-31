@@ -15,6 +15,10 @@ final class PresenceProximity {
         }
         last=t;
         filtered=Double.isNaN(filtered)?rssi:0.5*filtered+0.5*rssi;
+        // Keep fresh proximity evidence even after the durable visit latch was consumed.
+        if(filtered>=threshold && rssi>=threshold){
+            if(nearSince<0)nearSince=t;nearCount++;
+        }else{nearSince=-1;nearCount=0;}
         if(latched){
             if(filtered<=threshold-15 && rssi<=threshold-15){
                 if(farSince<0)farSince=t;farCount++;
@@ -22,10 +26,11 @@ final class PresenceProximity {
             }else{farSince=-1;farCount=0;}
             return false;
         }
-        if(filtered>=threshold && rssi>=threshold){
-            if(nearSince<0)nearSince=t;nearCount++;
-            if(nearCount>=3 && t-nearSince>=duration){latched=true;nearSince=-1;nearCount=0;return true;}
-        }else{nearSince=-1;nearCount=0;}
+        if(nearCount>=3 && nearSince>=0 && t-nearSince>=duration){latched=true;return true;}
         return false;
+    }
+    boolean freshSignal(long now){return last>=0&&now>=last&&now-last<=MAX_GAP;}
+    boolean freshNear(long now,long duration){
+        return freshSignal(now)&&nearSince>=0&&nearCount>=3&&last-nearSince>=duration;
     }
 }

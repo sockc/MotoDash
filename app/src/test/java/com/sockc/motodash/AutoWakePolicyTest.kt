@@ -41,6 +41,18 @@ class AutoWakePolicyTest{
         assertTrue(AutoWakePolicy.phoneDefersToPresence(WakeSource.PHONE,false,true))
         assertFalse(AutoWakePolicy.phoneDefersToPresence(WakeSource.CAR,false,true))
     }
+    @Test fun phoneModeDefaultsAndEvidence(){
+        assertEquals(BmsPhoneMode.SMART,BmsPhoneMode.resolve(null,true))
+        assertEquals(BmsPhoneMode.DIRECT,BmsPhoneMode.resolve("SMART",false))
+        assertEquals(BmsPhoneMode.SIGNAL,BmsPhoneMode.resolve("SIGNAL",true))
+        assertEquals(BmsPhoneMode.SMART,BmsPhoneMode.resolve("invalid",true))
+        assertFalse(AutoWakePolicy.phoneEvidenceAllowed(BmsPhoneMode.SMART,false,true,true))
+        assertTrue(AutoWakePolicy.phoneEvidenceAllowed(BmsPhoneMode.SMART,true,true,false))
+        assertTrue(AutoWakePolicy.phoneEvidenceAllowed(BmsPhoneMode.SIGNAL,false,false,true))
+        assertTrue(AutoWakePolicy.phoneEvidenceAllowed(BmsPhoneMode.SIGNAL,false,true,false))
+        assertFalse(AutoWakePolicy.phoneEvidenceAllowed(BmsPhoneMode.SIGNAL,false,false,false))
+        assertTrue(AutoWakePolicy.phoneEvidenceAllowed(BmsPhoneMode.DIRECT,false,false,false))
+    }
     @Test fun queuedTriggersCannotReplaceExistingTarget(){
         // All deliveries use shouldConnect at the serial service admission boundary.
         var target:String?=null

@@ -15,6 +15,27 @@ class SmartPresenceSettingsTest {
     private val p get()=c.getSharedPreferences("smart_presence_local_v1",Context.MODE_PRIVATE)
     @Before fun clear(){SmartPresence.disable(c);p.edit().clear().commit()}
     @After fun reset(){SmartPresence.disable(c);p.edit().clear().commit()}
+    @Test fun phoneConnectionModeIsRememberedForEachSavedBms(){
+        val dash=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
+        val a="AA:BB:CC:DD:EE:11";val b="AA:BB:CC:DD:EE:12"
+        val keys=listOf("address",VehicleProbeService.SAVED_ADDRESS,"phone_bms_mode_"+a,"phone_bms_mode_"+b)
+        val before=keys.associateWith{dash.getString(it,null)}
+        try{
+            dash.edit().putString(VehicleProbeService.SAVED_ADDRESS,"AA:BB:CC:DD:EE:13").putString("address",a).remove("phone_bms_mode_"+a).remove("phone_bms_mode_"+b).commit()
+            assertEquals(BmsPhoneMode.SMART,AutoWake.phoneMode(c))
+            AutoWake.setPhoneMode(c,a,BmsPhoneMode.SIGNAL)
+            dash.edit().putString("address",b).commit()
+            assertEquals(BmsPhoneMode.SMART,AutoWake.phoneMode(c))
+            AutoWake.setPhoneMode(c,b,BmsPhoneMode.DIRECT)
+            dash.edit().putString("address",a).commit()
+            assertEquals(BmsPhoneMode.SIGNAL,AutoWake.phoneMode(c))
+            dash.edit().remove(VehicleProbeService.SAVED_ADDRESS).commit()
+            assertEquals(BmsPhoneMode.DIRECT,AutoWake.phoneMode(c))
+        }finally{
+            val edit=dash.edit();before.forEach{(key,value)->if(value==null)edit.remove(key)else edit.putString(key,value)};edit.commit()
+            AutoWake.phoneClosed()
+        }
+    }
     @Test fun defaultsAreOptInAndSettingsStayBounded(){
         assertEquals(SmartPresence.Settings(false,-70,3,true,true),SmartPresence.settings(c))
         SmartPresence.update(c,-111,88,false,false)

@@ -57,6 +57,7 @@ class DeviceOverviewTest{
         compose.onNodeWithText("扫描并连接").assertDoesNotExist()
         compose.onNodeWithTag("device-bms-settings").performScrollTo().performClick()
         compose.onNodeWithText("连接通道与详情").assertExists()
+        compose.onNodeWithTag("bms-phone-mode").assertExists()
         compose.onNodeWithText("连接上次设备").assertExists()
         compose.onNodeWithTag("device-quick-action-bms").assertDoesNotExist()
         compose.onNodeWithText("扫描设备").performScrollTo().performClick()

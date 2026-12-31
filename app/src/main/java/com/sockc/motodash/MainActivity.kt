@@ -239,7 +239,7 @@ class MainActivity:ComponentActivity(){
     }
     override fun onNewIntent(intent:Intent){super.onNewIntent(intent);NoticeRouter.accept(intent)}
     override fun onStart(){super.onStart();MonitorService.phoneVisible.value=true;AutoWake.request(this,WakeSource.PHONE,intent.getBooleanExtra("wake_retry",false));intent.removeExtra("wake_retry")}
-    override fun onStop(){MonitorService.phoneVisible.value=false;super.onStop()}
+    override fun onStop(){MonitorService.phoneVisible.value=false;AutoWake.phoneClosed();super.onStop()}
 }
 private fun fmt(v:Double?,digits:Int=1)=v?.let{String.format(Locale.US,"%."+digits+"f",it)}?:"—"
 private fun formatBatteryTime(at:Long,pattern:String="MM-dd HH:mm:ss")=java.time.format.DateTimeFormatter.ofPattern(pattern).withZone(java.time.ZoneId.systemDefault()).format(java.time.Instant.ofEpochMilli(at))
@@ -856,7 +856,10 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         }
         when(page){
             "vehicle"->VehiclePanel(vehicle,onVehicle)
-            "bms"->ConnectionPanel(d,live,onScan,onConnect,onStop)
+            "bms"->{
+                ConnectionPanel(d,live,onScan,onConnect,onStop)
+                BmsPhoneConnectionSettings(settings,update,d.chosen)
+            }
             "wake"->DeviceAutoWakePanel()
             "presence"->SmartPresencePanel()
             "diagnostics"->DeviceDiagnosticsDetail(d,vehicle,onVehicle,now)
@@ -877,6 +880,30 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                         DeviceLink("高级诊断","5 类报告",tag="device-diagnostics"){open("diagnostics")}
                     }
                 }
+            }
+        }
+    }
+}
+@Composable private fun BmsPhoneConnectionSettings(settings:DashboardSettings,update:(DashboardSettings)->Unit,chosen:String?){
+    val c=LocalContext.current
+    val bms=AutoWake.saved(c)
+    val vehicle=AutoWake.vehicle(c)
+    var mode by remember(bms,chosen,vehicle){mutableStateOf(AutoWake.phoneMode(c,bms))}
+    Card(Modifier.fillMaxWidth().testTag("bms-phone-mode"),colors=CardDefaults.cardColors(containerColor=panel),shape=RoundedCornerShape(14.dp)){
+        Column(Modifier.fillMaxWidth().padding(horizontal=11.dp,vertical=6.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
+            Text("自动连接设置",fontSize=14.sp,fontWeight=FontWeight.SemiBold)
+            DeviceSwitch("手机自动连接",settings.autoConnect,{update(settings.copy(autoConnect=it));AutoWake.phoneConfigChanged()},tag="bms-phone-auto")
+            if(bms==null)Text("请先保存保护板",fontSize=11.sp,color=muted)
+            else if(vehicle==null)Text("未绑定车辆 · 使用直接连接",fontSize=12.sp,color=muted)
+            else{
+                Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                    BmsPhoneMode.entries.forEach{item->
+                        FilterChip(selected=mode==item,enabled=settings.autoConnect,onClick={AutoWake.setPhoneMode(c,bms,item);mode=AutoWake.phoneMode(c,bms)},
+                            label={Text(item.title,fontSize=12.sp)},modifier=Modifier.testTag("bms-phone-mode-"+item.name))
+                    }
+                }
+                Text(mode.description,fontSize=11.sp,color=muted)
+                Text("仅影响手机打开 Dash；后台智能唤醒和 AA 保持独立。",fontSize=11.sp,color=muted)
             }
         }
     }
