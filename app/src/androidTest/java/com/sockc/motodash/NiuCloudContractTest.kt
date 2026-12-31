@@ -14,6 +14,13 @@ class NiuCloudContractTest{
         assertTrue(runCatching{NiuCloudRead.parse(raw,1999)}.isFailure)
         assertTrue(runCatching{NiuCloudRead.parse(raw.replace(id,"bad"),3000)}.isFailure)
     }
+    @Test fun multipleOwnedVehiclesStrictList(){
+        val a="a".repeat(64);val b="b".repeat(64)
+        val raw="""{"schema":1,"vehicles":[{"vehicle":"$a","model":"FX","name":"第一辆"},{"vehicle":"$b","model":"N1","name":"第二辆"}]}"""
+        val rows=NiuCloudVehicles.parse(raw)
+        assertEquals(listOf(a,b),rows.map{it.id})
+        assertTrue(runCatching{NiuCloudVehicles.parse(raw.replace(b,a))}.isFailure)
+    }
     @Test fun privateCredentialAndInstallationRevalidation(){
         val c=InstrumentationRegistry.getInstrumentation().targetContext
         val v=AssetId.new();val b=AssetId.new()

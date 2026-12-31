@@ -139,6 +139,7 @@ private fun cloudValue(v:Number?,suffix:String="")=v?.let{"$it$suffix"}?:"—"
             "上报时间：${cloudClock(read?.reportAt)}","查询时间：${cloudClock(read?.queryAt)}","数据年龄：${cloudAge(read?.reportAt)}",
             "最近错误：${state?.lastError?:"—"}","下一允许查询：$next","暂停原因：${if(blocked)"BMS 优先" else "详情页不自动刷新"}").joinToString("\n")
         Text("查询 ${state?.requests?:0} · 失败 ${state?.failures?:0} · 拒绝 ${state?.rejected?:0}",fontSize=12.sp)
+        if(state!=null)Text("下次允许查询：$next",fontSize=12.sp)
         state?.lastError?.let{Text(it,fontSize=12.sp,color=MaterialTheme.colorScheme.error)}
         note?.let{Text(it,fontSize=12.sp)}
         OutlinedButton({copyDeviceReport(c,"MotoDash 云端诊断",report)},modifier=Modifier.fillMaxWidth()){Text("复制脱敏诊断")}
@@ -154,13 +155,15 @@ private fun cloudValue(v:Number?,suffix:String="")=v?.let{"$it$suffix"}?:"—"
     var server by remember(scope){mutableStateOf(old?.endpoint?.substringBefore("/motodash/v1/status")?:draft?.optString("server").orEmpty())}
     var token by remember(scope){mutableStateOf("")}
     var slot by remember(scope){mutableStateOf(old?.slot?:"A")}
+    var vehicles by remember(scope){mutableStateOf<List<NiuCloudVehicle>>(emptyList())}
+    var picked by remember(scope){mutableStateOf<String?>(null)}
     var tested by remember(scope){mutableStateOf<NiuCloudRead?>(null)}
     var confirmed by remember(scope){mutableStateOf(false)}
     var error by remember(scope){mutableStateOf<String?>(null)}
     var busy by remember(scope){mutableStateOf(false)}
     var testNonce by remember(scope){mutableIntStateOf(0)}
     var handledTest by remember(scope){mutableIntStateOf(0)}
-    LaunchedEffect(allowed){if(!allowed){tested=null;confirmed=false}}
+    LaunchedEffect(allowed){if(!allowed){tested=null;confirmed=false;vehicles=emptyList();picked=null}}
     val currentAllowed by rememberUpdatedState(allowed)
     val work=rememberCoroutineScope()
     LaunchedEffect(testNonce,allowed,catalogRevision){
@@ -172,8 +175,18 @@ private fun cloudValue(v:Number?,suffix:String="")=v?.let{"$it$suffix"}?:"—"
         if(!NiuCloudPolicy.validToken(token))return@LaunchedEffect
         busy=true;tested=null;confirmed=false;error=null
         try{
-            val r=NiuCloudClient.fetch(endpoint,token)
-            if(currentAllowed&&cloudAdmitted(c,scope,expectedRevision))tested=r else error="已暂停：BMS/资产状态变化"
+            if(picked==null){
+                val list=NiuCloudClient.vehicles(endpoint,token)
+                if(!currentAllowed||!cloudAdmitted(c,scope,expectedRevision)){error="已暂停：BMS/资产状态变化";return@LaunchedEffect}
+                vehicles=list
+                picked=list.singleOrNull()?.id
+                if(picked==null)return@LaunchedEffect
+            }
+            if(!currentAllowed||!cloudAdmitted(c,scope,expectedRevision)){error="已暂停：BMS/资产状态变化";return@LaunchedEffect}
+            val id=picked?:return@LaunchedEffect
+            val r=NiuCloudClient.fetch(endpoint,token,id)
+            if(r.cloudVehicle!=id){error="云端车辆身份不一致";picked=null;vehicles=emptyList()}
+            else if(currentAllowed&&cloudAdmitted(c,scope,expectedRevision))tested=r else error="已暂停：BMS/资产状态变化"
         }catch(e:CancellationException){throw e}
         catch(e:Exception){error=(e as? NiuCloudFailure)?.kind?:"连接失败"}
         finally{busy=false}
@@ -181,9 +194,13 @@ private fun cloudValue(v:Number?,suffix:String="")=v?.let{"$it$suffix"}?:"—"
     AlertDialog(onDismissRequest=close,title={Text("绑定云端车辆")},text={
         Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(5.dp)){
             Text("请输入 NIU-Monitor HTTPS 地址与独立只读凭据。不会登录小牛或发送控车指令。",fontSize=12.sp)
-            OutlinedTextField(server,{server=it;tested=null;confirmed=false},label={Text("HTTPS 服务器地址")},singleLine=true,enabled=!busy)
-            OutlinedTextField(token,{token=it;tested=null;confirmed=false},label={Text("只读访问凭据")},singleLine=true,enabled=!busy,visualTransformation=PasswordVisualTransformation())
-            OutlinedButton({testNonce++},enabled=allowed&&!busy&&NiuCloudPolicy.validEndpoint(server)!=null&&NiuCloudPolicy.validToken(token),modifier=Modifier.fillMaxWidth().testTag("cloud-test")){Text(if(busy)"测试中…" else "连接测试")}
+            OutlinedTextField(server,{server=it;tested=null;confirmed=false;vehicles=emptyList();picked=null},label={Text("HTTPS 服务器地址")},singleLine=true,enabled=!busy,modifier=Modifier.testTag("cloud-server"))
+            OutlinedTextField(token,{token=it;tested=null;confirmed=false;vehicles=emptyList();picked=null},label={Text("只读访问凭据")},singleLine=true,enabled=!busy,visualTransformation=PasswordVisualTransformation(),modifier=Modifier.testTag("cloud-token"))
+            OutlinedButton({testNonce++},enabled=allowed&&!busy&&NiuCloudPolicy.validEndpoint(server)!=null&&NiuCloudPolicy.validToken(token),modifier=Modifier.fillMaxWidth().testTag("cloud-test")){Text(if(busy)"测试中…" else if(picked!=null)"读取所选车辆" else "连接测试")}
+            if(vehicles.size>1){
+                Text("选择已核验车主车辆",fontSize=12.sp)
+                vehicles.forEach{v->FilterChip(picked==v.id,{picked=v.id;tested=null;confirmed=false},enabled=!busy,label={Text((v.name+" · "+v.model).take(80))},modifier=Modifier.fillMaxWidth())}
+            }
             tested?.let{r->
                 Text("已连接：${r.model} · 上报 ${cloudClock(r.reportAt)}",fontSize=12.sp)
                 Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
@@ -205,6 +222,6 @@ private fun cloudValue(v:Number?,suffix:String="")=v?.let{"$it$suffix"}?:"—"
             work.launch{val ok=withContext(Dispatchers.IO){NiuCloudStore.save(c,binding)}
                 busy=false
                 if(ok){NiuCloudRuntime.clear(old);NiuCloudRuntime.seed(binding,r);token="";close()}else error="保存凭据失败"}
-        },enabled=!busy&&allowed&&confirmed&&tested?.compartment(slot)?.soc!=null){Text("确认绑定")}
+        },enabled=!busy&&allowed&&confirmed&&tested?.cloudVehicle==picked&&tested?.compartment(slot)?.soc!=null){Text("确认绑定")}
     },dismissButton={TextButton(close){Text("取消")}})
 }

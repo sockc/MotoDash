@@ -65,6 +65,18 @@ internal object NiuCloudPolicy {
     fun delaySeconds(failures:Int,retry:Int?)=maxOf(listOf(30,60,120,240,300,600,1800,3600)[(failures-1).coerceIn(0,7)],retry?.coerceIn(15,3600)?:0)
     fun accepts(expected:String,actual:String,admitted:Boolean)=admitted&&expected==actual
 }
+internal data class NiuCloudVehicle(val id:String,val model:String,val name:String)
+internal object NiuCloudVehicles {
+    fun parse(raw:String):List<NiuCloudVehicle>{
+        val o=JSONObject(raw);require(o.opt("schema")==1)
+        val a=o.getJSONArray("vehicles");require(a.length() in 1..32)
+        val list=(0 until a.length()).map{i->
+            val v=a.getJSONObject(i);val id=v.getString("vehicle");require(id.matches(Regex("[0-9a-f]{64}")))
+            NiuCloudVehicle(id,v.optString("model","").take(120),v.optString("name","").take(120))
+        }
+        require(list.map{it.id}.distinct().size==list.size);return list
+    }
+}
 internal data class NiuCloudCompartment(val connected:Boolean?,val soc:Int?)
 internal data class NiuCloudRead(val cloudVehicle:String,val model:String,val reportAt:Long?,val queryAt:Long,
     val online:Boolean?,val acc:Boolean?,val locked:Boolean?,val charging:Boolean?,
@@ -155,13 +167,22 @@ internal object NiuCloudStore{
 }
 internal class NiuCloudFailure(val kind:String,val retry:Int?=null):Exception(kind)
 internal object NiuCloudClient{
-    suspend fun fetch(endpoint:String,token:String):NiuCloudRead=withTimeoutOrNull(75_000L){fetchBounded(endpoint,token)}?:throw NiuCloudFailure("请求超时")
-    private suspend fun fetchBounded(endpoint:String,token:String):NiuCloudRead=suspendCancellableCoroutine{cont->
+    suspend fun fetch(endpoint:String,token:String,vehicle:String):NiuCloudRead{
+        require(vehicle.matches(Regex("[0-9a-f]{64}")))
+        val raw=read(endpoint,token,endpoint+"/"+vehicle)
+        return try{NiuCloudRead.parse(raw,System.currentTimeMillis())}catch(_:Exception){throw NiuCloudFailure("响应或时间无效")}
+    }
+    suspend fun vehicles(endpoint:String,token:String):List<NiuCloudVehicle>{
+        val raw=read(endpoint,token,endpoint.substringBeforeLast("/status")+"/vehicles")
+        return try{NiuCloudVehicles.parse(raw)}catch(_:Exception){throw NiuCloudFailure("车辆列表无效")}
+    }
+    private suspend fun read(endpoint:String,token:String,url:String):String=withTimeoutOrNull(75_000L){fetchBounded(endpoint,token,url)}?:throw NiuCloudFailure("请求超时")
+    private suspend fun fetchBounded(endpoint:String,token:String,url:String):String=suspendCancellableCoroutine{cont->
         val socket=AtomicReference<HttpsURLConnection?>(null)
         val job=CoroutineScope(Dispatchers.IO).launch{
             val result=runCatching{
                 require(NiuCloudPolicy.validToken(token)&&NiuCloudPolicy.validEndpoint(URI(endpoint).resolve("/").toString())==endpoint)
-                val h=(URL(endpoint).openConnection() as HttpsURLConnection)
+                val h=(URL(url).openConnection() as HttpsURLConnection)
                 socket.set(h)
                 try{
                     if(!cont.isActive)throw CancellationException()
@@ -174,7 +195,7 @@ internal object NiuCloudClient{
                         while(true){val n=input.read(chunk);if(n<0)break;require(buffer.size()+n<=65536);buffer.write(chunk,0,n)}
                         buffer.toString("UTF-8")
                     }
-                    try{NiuCloudRead.parse(raw,System.currentTimeMillis())}catch(_:Exception){throw NiuCloudFailure("响应或时间无效")}
+                    raw
                 }finally{socket.set(null);h.disconnect()}
             }
             if(cont.isActive)cont.resumeWith(result.fold({Result.success(it)},{Result.failure(if(it is NiuCloudFailure)it else NiuCloudFailure("网络或 TLS 异常"))}))
@@ -209,7 +230,7 @@ internal object NiuCloudRuntime{
         val ticket=sequence.incrementAndGet()
         update(b){it.copy(requests=it.requests+1,busy=true,ticket=ticket)}
         try{
-            val r=NiuCloudClient.fetch(b.endpoint,b.token)
+            val r=NiuCloudClient.fetch(b.endpoint,b.token,b.cloudVehicle)
             currentCoroutineContext().ensureActive()
             if(!NiuCloudPolicy.accepts(b.cloudVehicle,r.cloudVehicle,admitted())){
                 val changed=b.cloudVehicle!=r.cloudVehicle
