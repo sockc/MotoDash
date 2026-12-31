@@ -14,8 +14,8 @@ class AssetControlledUiTest{
     @Test fun explicitConfirmationAndRecoveryOnly(){
         val s=mutableStateOf(AssetControlledMigrationState())
         val stopped=mutableStateOf(false)
-        var starts=0;var rollbacks=0;var copied=""
-        compose.setContent{MaterialTheme{Column{AssetControlledActions(s.value,stopped.value,{starts++},{rollbacks++},{copied=it})}}}
+        var starts=0;var rollbacks=0;var admissions=0;var copied=""
+        compose.setContent{MaterialTheme{Column{AssetControlledActions(s.value,stopped.value,{starts++},{rollbacks++},{copied=it},{admissions++})}}}
         compose.onNodeWithTag("asset-controlled-start").assertIsNotEnabled()
         compose.onNodeWithTag("asset-controlled-rollback").assertDoesNotExist()
         compose.runOnIdle{stopped.value=true}
@@ -24,9 +24,15 @@ class AssetControlledUiTest{
         compose.runOnIdle{assertEquals(0,starts)}
         compose.onNodeWithTag("asset-controlled-start").performClick()
         compose.onNodeWithTag("asset-controlled-confirm").performClick()
-        compose.runOnIdle{assertEquals(1,starts);s.value=AssetControlledMigrationState(held=true,report="真实档案验证；采集关闭")}
+        compose.runOnIdle{assertEquals(1,starts);s.value=AssetControlledMigrationState(held=true,report="结果：PASS（真实档案验证；采集关闭）")}
         compose.onNodeWithTag("asset-controlled-copy").performClick()
         compose.runOnIdle{assertTrue(copied.contains("采集关闭"))}
+        compose.onNodeWithTag("asset-controlled-admit").performClick()
+        compose.onNodeWithTag("asset-controlled-cancel").performClick()
+        compose.runOnIdle{assertEquals(0,admissions)}
+        compose.onNodeWithTag("asset-controlled-admit").performClick()
+        compose.onNodeWithTag("asset-controlled-confirm").performClick()
+        compose.runOnIdle{assertEquals(1,admissions)}
         compose.onNodeWithTag("asset-controlled-rollback").performClick()
         compose.onNodeWithTag("asset-controlled-confirm").performClick()
         compose.runOnIdle{assertEquals(1,rollbacks);s.value=AssetControlledMigrationState(running=true,held=true,phase="核验")}

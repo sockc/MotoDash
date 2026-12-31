@@ -148,4 +148,49 @@ class AssetControlledStageTest{
             assertFalse(AssetControlledStage.releaseUncommitted(s,j));assertTrue(j.held())
         }}finally{d.deleteRecursively()}
     }
+    @Test fun confirmedInstallationIsAtomicIdempotentAndRollbackKeepsLegacyRows(){
+        val d=dir()
+        try{db(File(d,"real.db")).use{db->
+            seed(db)
+            val src=source(db);val original=intent(src);val before=AssetControlledStage.proof(src)
+            val receipt=AssetControlledStage.stage(db,src,original,profile,File(d,"backup"),t+1000)
+            val old=AssetCatalog.read(AssetRepository(db))
+            var guards=0
+            assertTrue(runCatching{AssetControlledStage.confirmInstallation(db,src,original,t+2000){
+                if(++guards==2)error("interrupted before commit")
+            }}.isFailure)
+            assertEquals(old,AssetCatalog.read(AssetRepository(db)))
+            val topology=AssetControlledStage.confirmInstallation(db,src,original,t+3000)
+            assertTrue(topology.canRide)
+            val install=AssetRepository(db).installations().single()
+            assertEquals(t+3000,install.from)
+            assertEquals(receipt.vehicle,install.vehicle);assertEquals(receipt.battery,install.battery)
+            assertEquals(topology,AssetControlledStage.confirmInstallation(db,src,original,t+4000))
+            assertEquals(listOf(install),AssetRepository(db).installations())
+            val ownership=AssetRepository(db).ownership(AssetRecordType.RIDE,JSONArray(listOf("sessions","ride")).toString())
+            assertEquals(OwnershipConfidence.LEGACY_UNCONFIRMED,ownership?.confidence)
+            assertEquals(before,AssetControlledStage.proof(src))
+            // Actual backup codec + actual cache replay functions on a private namespace.
+            val base=InstrumentationRegistry.getInstrumentation().targetContext
+            val prefix="rc10-fixture-"+UUID.randomUUID()
+            val ctx=object:android.content.ContextWrapper(base){
+                override fun getSharedPreferences(name:String,mode:Int)=base.getSharedPreferences(prefix+name,mode)
+                override fun deleteSharedPreferences(name:String)=base.deleteSharedPreferences(prefix+name)
+            }
+            val p=ctx.getSharedPreferences("motodash",0)
+            try{
+                assertTrue(p.edit().putString("address",defaults.batteryAddress).putString(VehicleProbeService.SAVED_ADDRESS,defaults.vehicleAddress).commit())
+                val originalCache=p.all.toMap()
+                val trial=File(d,"trial").apply{check(mkdirs())}
+                val digest=AssetRc10Admission.backupAndRehearse(ctx,db,topology,original.run,t+4000,File(d,"backup"),trial)
+                assertTrue(AssetRules.validPack(digest))
+                assertEquals(originalCache,p.all)
+                assertTrue(File(d,"backup/rc10-"+original.run.value+"-assets.jsonl").isFile)
+                assertEquals(before,AssetControlledStage.proof(src))
+            }finally{ctx.deleteSharedPreferences("motodash")}
+            AssetControlledStage.rollback(db,src,original)
+            assertTrue(AssetControlledStage.pristine(db));assertEquals(before,AssetControlledStage.proof(src))
+        }}finally{d.deleteRecursively()}
+    }
+
 }

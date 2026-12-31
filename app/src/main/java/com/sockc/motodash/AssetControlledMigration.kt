@@ -157,6 +157,43 @@ internal object AssetControlledStage{
         verified(db,intent)
         return r
     }
+    /** The user explicitly confirms the physical installation TODAY. Legacy
+     * record owners, aliases and saved devices are not converted to confirmed history. */
+    fun confirmInstallation(db:SQLiteDatabase,source:LegacyAssetSource,intent:AssetControlledIntent,now:Long,
+        guard:()->Unit={}):CaptureTopology{
+        check(!db.inTransaction())
+        val before=proof(source)
+        check(before.manifest.digest==intent.sourceSha&&before.rawSha==intent.rawSha){"原始历史或配置已变化"}
+        verified(db,intent)
+        val repo=AssetRepository(db,true)
+        db.beginTransaction()
+        try{
+            guard()
+            val catalog=AssetCatalog.read(repo)
+            val vehicle=catalog.vehicles.single{it.id==catalog.selection.vehicle&&it.archivedAt==null}
+            val battery=catalog.batteries.single{it.id==catalog.selection.monitoredBattery&&it.archivedAt==null}
+            val bms=catalog.devices.single{it.kind==HardwareKind.BMS&&it.archivedAt==null&&it.normalizedAddress==source.defaults.batteryAddress}
+            val ble=catalog.devices.single{it.kind==HardwareKind.VEHICLE_BLE&&it.archivedAt==null&&it.normalizedAddress==source.defaults.vehicleAddress}
+            require(bms.normalizedAddress!=null&&ble.normalizedAddress!=null&&bms.normalizedAddress!=ble.normalizedAddress)
+            require(catalog.bound(bms.id)?.owner==AssetRef(AssetKind.BATTERY,battery.id)&&
+                catalog.bound(ble.id)?.owner==AssetRef(AssetKind.VEHICLE,vehicle.id)){"保存设备绑定与当前资产不一致"}
+            require(battery.nominalMv!=null&&battery.ratedMah!=null&&battery.nominalMv==source.defaults.nominalMv&&battery.ratedMah==source.defaults.ratedMah&&
+                (vehicle.nominalMv==null||vehicle.nominalMv==battery.nominalMv)){"电池额定参数未确认"}
+            val previous=catalog.installations
+            if(previous.isEmpty())repo.install(BatteryInstallation(vehicle=vehicle.id,battery=battery.id,from=now))
+            else require(previous.size==1&&catalog.installed(vehicle.id)?.battery==battery.id){"已有其他安装关系，保持停采集"}
+            val topology=CaptureTopology.resolve(repo,now)
+            require(topology.canRide&&topology.bms?.address==bms.normalizedAddress&&topology.vehicle?.address==ble.normalizedAddress&&
+                topology.bms?.scope?.installation!=null&&topology.bms?.scope?.installation==topology.vehicle?.scope?.installation)
+            // Atomically renew the RC9 ownership fingerprint for precisely this
+            // confirmed relation. A killed process can retry or roll back safely.
+            check(db.update(OWNER,ContentValues().apply{put("meta_sha",metadataSha(db))},"id=1 AND run_id=?",arrayOf(intent.run.value))==1)
+            check(proof(source)==before){"原始数据发生变化"}
+            verified(db,intent)
+            guard();db.setTransactionSuccessful()
+            return topology
+        }finally{db.endTransaction()}
+    }
     /** Explicit abort of the staged metadata, NOT deletion/recovery of user history.
      * The original catalog was absent at admission. Refuse foreign, changed or post-
      * capture metadata. Current raw rows are fingerprinted within the same transaction;
@@ -209,12 +246,13 @@ internal object AssetControlledMigration{
     }
     @Synchronized fun start(c:Context)=launch(c,false)
     @Synchronized fun rollback(c:Context)=launch(c,true)
-    private fun launch(c:Context,rollback:Boolean){
+    @Synchronized fun confirmInstallation(c:Context)=launch(c,false,true)
+    private fun launch(c:Context,rollback:Boolean,admission:Boolean=false){
         check(Looper.myLooper()==Looper.getMainLooper())
         if(state.value.running)return
         val app=c.applicationContext
         val held=connectionBlocked(app)
-        if(rollback&&!held){state.value=AssetControlledMigrationState(error="没有需要回退的受控迁移");return}
+        if((rollback||admission)&&!held){state.value=AssetControlledMigrationState(error="请先完成受控真实迁移");return}
         if(AssetCaptureRuntime.ENABLED||AssetMigration.RUNTIME_ENABLED){
             state.value=AssetControlledMigrationState(held=held,error="当前不允许 RC9 停采集维护");return
         }
@@ -238,7 +276,7 @@ internal object AssetControlledMigration{
                 disconnected(app){guard->
                     guard()
                     if(!rollback)rejectUnfinished(app)
-                    if(rollback)performRollback(app,dir,guard)else performStage(app,dir,guard)
+                    if(rollback)performRollback(app,dir,guard)else if(admission)performAdmission(app,dir,guard)else performStage(app,dir,guard)
                 }
             }
             val cleaned=runCatching{dir.deleteRecursively()}.getOrDefault(false)
@@ -246,9 +284,9 @@ internal object AssetControlledMigration{
             // Publish only a truthful report; a failure after commit still owns the
             // durable hold, and next start/rollback verifies it after a restart.
             val next=result.fold(
-                {report->AssetControlledMigrationState(held=durable,phase=if(rollback)"已恢复旧采集入口" else "元数据迁移通过 · 等待下一阶段",
+                {report->AssetControlledMigrationState(held=durable,phase=if(rollback)"已恢复旧采集入口" else if(admission)"安装及备份验收通过 · 等待采集切换" else "元数据迁移通过 · 等待下一阶段",
                     report=report,error=if(cleaned)null else "临时副本未清理，重试维护前请先检查储存空间")},
-                {err->AssetControlledMigrationState(held=durable,error="维护未完成："+
+                {err->AssetControlledMigrationState(held=durable,report=runCatching{journal(app).read()?.report}.getOrNull(),error="维护未完成："+
                     (err.cause?.message?:err.message?:err.javaClass.simpleName).take(180)+
                     if(durable)"；采集仍关闭，请重试或回退" else "；未建立受控迁移记录")}
             )
@@ -385,6 +423,7 @@ internal object AssetControlledMigration{
         }
         LegacyMigrationBackup.verify(File(backupDir,result.backupName),result.manifest)
         guard()
+        val confirmation=SessionStore.backupAccess(c){db->AssetRc10Admission.summary(AssetCatalog.read(AssetRepository(db)))}
         val report=buildString{
             appendLine("MotoDash "+BuildConfig.VERSION_NAME+" ("+BuildConfig.VERSION_CODE+") 受控真实资产元数据迁移验收")
             appendLine("结果：PASS（实际 SessionStore 增量元数据；新旧采集暂停）")
@@ -399,12 +438,56 @@ internal object AssetControlledMigration{
             appendLine("默认电池："+if(result.battery!=null)"有"else "无")
             appendLine("实际私有备份及元数据指纹：核验通过")
             appendLine("原始历史、配置、壁纸与本机授权参数：一致（授权仅比对，不迁移）")
-            appendLine("历史未确认归属保留；未推断安装关系")
+            appendLine("历史未确认归属保留；不会推断历史安装关系")
+            appendLine(confirmation)
             appendLine("车辆配置已写入元数据；连接缓存未回写")
             appendLine("新资产采集和正式操作：关闭；旧连接入口暂停")
             appendLine("实车采集切换：未测试。可回退本次元数据迁移，恢复旧采集入口。")
         }.trim()
         j.write(actual.copy(report=report))
+        return report
+    }
+    private fun performAdmission(c:Context,dir:File,guard:()->Unit):String{
+        val j=journal(c)
+        val original=checkNotNull(j.read()){"维护记录缺失"}
+        require(original.report?.contains("结果：PASS")==true){"请先完成元数据迁移核验"}
+        requireStageSpace(c)
+        progress(c,"确认本次实际安装关系")
+        val now=System.currentTimeMillis()
+        val topology=snapshot(c,dir,guard){db,source->
+            check(LegacyDigest.sha(AssetVehicleProfiles.capture(c))==original.profileSha&&presenceSha(c)==original.presenceSha)
+            val before=AssetControlledStage.proof(source)
+            check(before.manifest.digest==original.sourceSha&&before.rawSha==original.rawSha)
+            LegacyMigrationBackup.verify(File(File(c.filesDir,"asset-controlled-backup"),"legacy-"+original.sourceSha+".jsonl"),before.manifest)
+            guard()
+            AssetControlledStage.confirmInstallation(db,source,original,now,guard)
+        }
+        progress(c,"建立实际资产关系备份并验证独立恢复")
+        val backupDir=File(c.filesDir,"asset-controlled-backup")
+        val receipt=SessionStore.backupAccess(c){db->
+            guard()
+            AssetRc10Admission.backupAndRehearse(c,db,topology,original.run,now,backupDir,dir,guard)
+        }
+        snapshot(c,dir,guard){_,source->
+            val current=AssetControlledStage.proof(source)
+            check(current.manifest.digest==original.sourceSha&&current.rawSha==original.rawSha)
+            check(LegacyDigest.sha(AssetVehicleProfiles.capture(c))==original.profileSha&&presenceSha(c)==original.presenceSha)
+        }
+        guard()
+        val report=buildString{
+            appendLine("MotoDash "+BuildConfig.VERSION_NAME+" ("+BuildConfig.VERSION_CODE+") RC10 安装及切换准备验收")
+            appendLine("结果：PASS（实际安装关系元数据；新旧采集暂停）")
+            appendLine("原始记录 SHA-256："+original.sourceSha)
+            appendLine("原始 SQLite 行 SHA-256："+original.rawSha)
+            appendLine("安装关系：已由用户确认当前车辆、电池及两个保存的蓝牙设备；仅从确认时刻生效")
+            appendLine("实际资产备份 SHA-256："+receipt)
+            appendLine("实际资产档案备份及独立副本恢复、重复恢复：通过")
+            appendLine("实际连接目标匹配、隔离缓存回写与重读、旧回调拒绝：通过")
+            appendLine("原始历史、配置、壁纸、本机授权：指纹一致")
+            appendLine("真实连接缓存未改写；无 BLE、GPS 或原车启动")
+            appendLine("采集切换：尚未启用；可安全回退本次安装及新增元数据")
+        }.trim()
+        j.write(original.copy(report=report))
         return report
     }
     private fun performRollback(c:Context,dir:File,guard:()->Unit):String{
@@ -418,6 +501,7 @@ internal object AssetControlledMigration{
         }
         if(empty)return "已核验实际数据库不存在任何新增资产表；仅解除维护暂停，未修改原始历史、设置或授权。未进行原始行指纹复验；数据库防降级屏障保留。"
         val actual=runCatching{j.read()}.getOrNull()
+        actual?.let{AssetRc10Admission.cleanScratch(c,it.run)}
         progress(c,"核验原始记录并撤销本次元数据")
         val presenceBefore=runCatching{presenceSha(c)}.getOrNull()
         // Optional full fingerprints are informative, never a prerequisite for
