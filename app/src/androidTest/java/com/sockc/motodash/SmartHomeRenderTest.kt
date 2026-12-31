@@ -83,7 +83,7 @@ class SmartHomeRenderTest{
                         key(scene,narrow,short,light){Column(Modifier.fillMaxSize().padding(10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
                             SmartHomeHeader(d,{},{_ ->},{},{})
                             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)){
-                            HomeOverviewContent(d,emptyList(),true,false,{},{},{},{},{},{},{},{},{},scene=scene,presence=present,evidence=SmartHomeEvidence(now=1000L,assetKey="fixture",monitorActive=d.d.active,bmsLive=d.battery!=null,bmsConnected=d.battery!=null,rideActive=d.trip!=null,chargeActive=d.liveCharge!=null,aaConnected=d.d.aaConnected,vehicleConnected=d.vehicle.connected,vehicleRx=d.vehicle.received>0,vehicleSpeedFresh=d.trip!=null,presence=present),includeHeader=false)
+                            HomeOverviewContent(d,emptyList(),true,false,{},{},{},{},{},{},{},{},{},scene=scene,presence=present,evidence=SmartHomeEvidence(now=1000L,assetKey="fixture",monitorActive=d.d.active,bmsLive=d.battery!=null,bmsConnected=d.battery!=null,rideActive=d.trip!=null,chargeActive=d.liveCharge!=null,aaConnected=d.d.aaConnected,vehicleConnected=d.vehicle.connected,vehicleRx=d.vehicle.received>0,vehicleSpeedFresh=d.trip!=null,presence=present,motion=when(scene){SmartHomeScene.CHARGING,SmartHomeScene.CHARGE_PAUSED,SmartHomeScene.PARKED,SmartHomeScene.PREPARING,SmartHomeScene.TEMPORARY_STOP->SmartHomeMotion.STATIONARY;SmartHomeScene.RIDING->SmartHomeMotion.MOVING;else->SmartHomeMotion.UNKNOWN},chargePaused=scene==SmartHomeScene.CHARGE_PAUSED),includeHeader=false)
                         }}}
                     }
                 }
@@ -102,6 +102,8 @@ class SmartHomeRenderTest{
                 assertTrue("metric outside HUD: "+i,metric.left>=hud.left-1f&&metric.right<=hud.right+1f&&metric.top>=hud.top-1f&&metric.bottom<=hud.bottom+1f)
             }
             compose.onNodeWithTag("home-notice-center").assertExists()
+            if(value in setOf(SmartHomeScene.OFFLINE,SmartHomeScene.RIDING,SmartHomeScene.TEMPORARY_STOP,SmartHomeScene.CHARGE_PAUSED))compose.onNodeWithTag("home-fx-static").assertExists()
+            if(value in setOf(SmartHomeScene.CHARGING,SmartHomeScene.CHARGE_PAUSED))compose.onNodeWithTag("home-fx-charge-times").assertExists()
             when(value){
                 SmartHomeScene.APPROACHING,SmartHomeScene.PREPARING->compose.onNodeWithTag("home-preparation").assertExists()
                 SmartHomeScene.RIDING,SmartHomeScene.TEMPORARY_STOP->compose.onNodeWithTag("home-ride-active").assertExists()
