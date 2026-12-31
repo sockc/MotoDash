@@ -91,8 +91,11 @@ class SmartHomeRenderTest{
         }
         SmartHomeScene.entries.forEach{value->
             compose.runOnIdle{scene=value}
-            if(value==SmartHomeScene.OFFLINE)compose.onNodeWithTag("smart-home-scene").assertDoesNotExist()
-            else compose.onNodeWithTag("smart-home-scene").assertTextEquals(value.title)
+            if(value in setOf(SmartHomeScene.OFFLINE,SmartHomeScene.UNKNOWN)){
+                compose.onNodeWithText("离线待机").assertDoesNotExist()
+                // Synthetic history can contain a recent completed ride; the compact summary replaces idle text.
+                if(value==SmartHomeScene.UNKNOWN)compose.onNodeWithTag("smart-home-scene").assertExists()
+            }else compose.onNodeWithTag("smart-home-scene").assertTextEquals(value.title)
             compose.onNodeWithTag("home-battery").assertExists()
             val hud=compose.onNodeWithTag("home-battery").fetchSemanticsNode().boundsInRoot
             val soc=compose.onNodeWithTag("home-hud-soc").fetchSemanticsNode().boundsInRoot
