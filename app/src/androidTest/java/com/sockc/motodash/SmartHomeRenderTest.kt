@@ -91,7 +91,16 @@ class SmartHomeRenderTest{
         }
         SmartHomeScene.entries.forEach{value->
             compose.runOnIdle{scene=value}
-            compose.onNodeWithTag("smart-home-scene").assertTextEquals(value.title)
+            if(value==SmartHomeScene.OFFLINE)compose.onNodeWithTag("smart-home-scene").assertDoesNotExist()
+            else compose.onNodeWithTag("smart-home-scene").assertTextEquals(value.title)
+            compose.onNodeWithTag("home-battery").assertExists()
+            val hud=compose.onNodeWithTag("home-battery").fetchSemanticsNode().boundsInRoot
+            val soc=compose.onNodeWithTag("home-hud-soc").fetchSemanticsNode().boundsInRoot
+            assertTrue(soc.top>=hud.top&&soc.right<=hud.right+1f)
+            (0 until 6).forEach{i->
+                val metric=compose.onNodeWithTag("home-hud-field-"+i).fetchSemanticsNode().boundsInRoot
+                assertTrue("metric outside HUD: "+i,metric.left>=hud.left-1f&&metric.right<=hud.right+1f&&metric.top>=hud.top-1f&&metric.bottom<=hud.bottom+1f)
+            }
             compose.onNodeWithTag("home-notice-center").assertExists()
             when(value){
                 SmartHomeScene.APPROACHING,SmartHomeScene.PREPARING->compose.onNodeWithTag("home-preparation").assertExists()
