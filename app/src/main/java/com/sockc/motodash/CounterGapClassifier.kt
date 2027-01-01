@@ -39,7 +39,8 @@ internal data class CounterGapContext(
     val charge:CounterGapCharge?=null,
     val clock:CounterGapClock?=null,
     val baseline:CounterGapBaseline?=null,
-    val requirePhysicalClock:Boolean=false
+    val requirePhysicalClock:Boolean=false,
+    val counterLedgerOwnsNotice:Boolean=false
 )
 internal enum class CounterGapKind{NORMAL,UNKNOWN,RESET,IMPLAUSIBLE}
 internal data class CounterGapDecision(val kind:CounterGapKind,val point:BatteryLogPoint,val chargeSessionId:String?=null)

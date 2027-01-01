@@ -174,4 +174,67 @@ class CapacityPromptWorkflowTest{
         assertTrue(AdvancedStore.load(c,pack).reports.isEmpty())
     }
 
+    @Test fun confirmedExternalChargeFreezesDischargeAcrossIgnoreAndProcessRestart()=clean{
+        val (r,anchor)=transition()
+        assertEquals(anchor,AdvancedStore.load(c,pack).run)
+        assertTrue(AdvancedStore.load(c,pack).dischargeHeld)
+        assertNull(CapacityPrompts.choose(c,pack,r.id,NoticeKind.CAPACITY_START,false,pack,135.0))
+        val t=SystemClock.elapsedRealtime();val w=System.currentTimeMillis()
+        emit(sample(t,w,-8.0),r)
+        emit(sample(t+1000,w+1000,-8.0),r)
+        assertEquals(anchor,AdvancedStore.load(c,pack).run)
+        AdvancedStore.pause(c);AdvancedStore.invalidate();CapacityPrompts.invalidate()
+        assertTrue(AdvancedStore.load(c,pack).dischargeHeld)
+        emit(sample(t+2000,w+2000,-8.0),r)
+        assertEquals(anchor,AdvancedStore.load(c,pack).run)
+        assertTrue(AdvancedStore.load(c,pack).reports.isEmpty())
+        AdvancedStore.finish(c,pack)
+        val settled=AdvancedStore.load(c,pack)
+        assertFalse(settled.dischargeHeld)
+        assertNull(settled.run)
+        assertEquals(anchor.copy(finished=true),settled.reports.single())
+    }
+    @Test fun missedOnsetRetainsObservedPartialRunAndNeverClaimsExactEndpoint()=clean{
+        val t=SystemClock.elapsedRealtime();val w=System.currentTimeMillis()
+        val previous=CapacityRun(w-40000,w-20000,false,135.0,95,78,128.0,105.3,null,null,null,null,
+            totals=Measure(outAh=0.1,outWh=7.8,seconds=20.0),trackingGaps=true,startVoltage=84.0,endVoltage=78.0)
+        val json=org.json.JSONObject().put("run",AdvancedStore.runJson(previous)).put("reports",org.json.JSONArray()).toString()
+        assertTrue(c.getSharedPreferences("motodash_advanced_v1",0).edit().putString(pack,json).commit())
+        AdvancedStore.invalidate()
+        val r=rec(w-10000,w,ChargePhase.CHARGING)
+        emit(sample(t,w,-8.0),r)
+        val held=AdvancedStore.load(c,pack)
+        assertTrue(held.dischargeHeld)
+        assertFalse(held.dischargeHeldExact)
+        assertEquals(previous,held.run)
+        assertNull(CapacityPrompts.load(c,pack)!!.dischargeEnd)
+        assertNotNull(CapacityPrompts.choose(c,pack,r.id,NoticeKind.CAPACITY_START,true,pack,135.0))
+        assertFalse(AdvancedStore.start(c,pack,true,135.0))
+        assertEquals(previous,AdvancedStore.load(c,pack).run)
+        AdvancedStore.finish(c,pack)
+        assertEquals(previous.copy(finished=true,endUnconfirmed=true),AdvancedStore.load(c,pack).reports.single())
+    }
+
+    @Test fun counterIdentitySurvivesRestartAndReplacementCannotProvideDetectorGapDelta()=clean{
+        val t=SystemClock.elapsedRealtime();val w=System.currentTimeMillis()
+        fun counters(at:Long,wall:Long,input:Double,output:Double):MeasureSample{
+            val p=sample(at,wall,5.0)
+            return p.copy(battery=p.battery.copy(counters=BmsCounters(chargeAh=input,dischargeAh=output)))
+        }
+        val a=ChargeCounterObservation("a".repeat(64),7L,true)
+        val b=ChargeCounterObservation("b".repeat(64),7L,true)
+        AdvancedStore.sample(c,pack,counters(t,w,10.0,20.0),a)
+        assertTrue(AdvancedStore.start(c,pack,false,135.0))
+        AdvancedStore.pause(c);AdvancedStore.invalidate()
+        assertEquals(a.source,AdvancedStore.load(c,pack).run!!.counterSource)
+        AdvancedStore.sample(c,pack,counters(t+10000,w+10000,10.01,20.01),b)
+        val run=AdvancedStore.load(c,pack).run!!
+        assertFalse(run.validCounters)
+        assertNull(run.counterIn)
+        assertNull(run.counterOut)
+        assertEquals(1,run.unresolvedGaps)
+        assertNull(run.gapEvidence.single().input)
+        assertNull(run.gapEvidence.single().output)
+        assertNull(run.correctedNetAh)
+    }
 }

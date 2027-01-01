@@ -22,14 +22,14 @@ internal object DetectorEvidence {
     private fun agrees(a:Double,b:Double)=a.isFinite()&&b.isFinite()&&abs(a-b)<=maxOf(.05,maxOf(abs(a),abs(b))*.08)
     fun begin(source:String?,boot:Long?,p:MeasureSample):DetectorRunProof?{
         val b=p.battery
-        return if(source!=null&&boot!=null&&b.protection==0L&&b.counters.chargeAh?.let{it.isFinite()&&it>=0}==true&&
+        return if(source!=null&&boot!=null&&b.protectionKnown&&b.protection==0L&&b.counters.chargeAh?.let{it.isFinite()&&it>=0}==true&&
             b.counters.dischargeAh?.let{it.isFinite()&&it>=0}==true)
             DetectorRunProof(source,boot,p.at,p.at).takeIf{it.valid}else null
     }
     fun advance(run:CapacityRun,old:MeasureSample?,p:MeasureSample,m:Measure?,source:String?,boot:Long?):DetectorRunProof?{
         val proof=run.detectorProof?:return null
         if(old==null||m==null||!proof.valid||source!=proof.source||boot!=proof.boot||old.wall!=run.end||old.at!=proof.endAt||
-            old.battery.protection!=0L||p.battery.protection!=0L||
+            !old.battery.protectionKnown||!p.battery.protectionKnown||old.battery.protection!=0L||p.battery.protection!=0L||
             !EngineGapClock.proven(old.wall,old.at,proof.boot,p.wall,p.at,boot,true)||
             CounterReconciliation.between(run.end,p.wall,run.endIn,run.endOut,p.battery.counters.chargeAh,p.battery.counters.dischargeAh)==null)return null
         return proof.copy(endAt=p.at)
@@ -37,7 +37,7 @@ internal object DetectorEvidence {
     fun anchor(run:CapacityRun,sample:EngineSample,source:String,rated:Double):DetectorAnchor?{
         val proof=run.detectorProof?:return null
         if(!proof.valid||proof.source!=source||sample.bootCount!=proof.boot||run.charge||!run.trackingGaps||
-            run.gaps!=0||run.omittedGaps!=0||run.gapEvidence.isNotEmpty()||!run.validCounters||sample.protection||
+            run.endUnconfirmed||run.gaps!=0||run.omittedGaps!=0||run.gapEvidence.isNotEmpty()||!run.validCounters||sample.protection||
             !sample.valid||abs(run.rated-rated)>.01||run.end!=sample.wall||proof.endAt!=sample.at||
             run.endSoc!=sample.soc||run.endAh!=sample.remaining||run.endVoltage!=sample.voltage||
             run.endIn!=sample.inAh||run.endOut!=sample.outAh||

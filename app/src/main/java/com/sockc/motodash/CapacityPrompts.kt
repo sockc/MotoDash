@@ -86,8 +86,9 @@ internal object CapacityPrompts{
         val start=kind==NoticeKind.CAPACITY_START
         val a=p.anchor?.dischargeStart
         if(!start&&a==null)return
-        val title=if(start){if(p.dischargeEnd!=null)"检测到充电 · 结束放电检测？" else "检测到充电 · 是否开启容量检测？"} else "检测到停止充入 · 请确认"
-        val detail=if(start){if(p.dischargeEnd!=null)"已记录外部充电，已保留充电前放电检测端点。可保存放电结果并从接受后的实时样本开始充电检测。" else "当前已记录充入会话。可开启已有独立充电容量检测；从接受后的实时采样开始。"}
+        val held=start&&AdvancedStore.load(c,p.pack).dischargeHeld
+        val title=if(start){if(p.dischargeEnd!=null||held)"检测到充电 · 结束放电检测？" else "检测到充电 · 是否开启容量检测？"} else "检测到停止充入 · 请确认"
+        val detail=if(start){if(p.dischargeEnd!=null)"已记录外部充电，已保留充电前放电检测端点。可保存放电结果并从接受后的实时样本开始充电检测。" else if(held)"放电检测已暂停。充电前端点未完整核验，请先查看容量检测并手动保存已测部分。" else "当前已记录充入会话。可开启已有独立充电容量检测；从接受后的实时采样开始。"}
             else checkNotNull(a).let{end->"确认充电是否结束，可继续开启放电容量检测。基准：${end.startSoc}% · ${homeNum(end.startAh,3)} Ah · ${homeNum(end.startVoltage,2)} V。非满充证明。累计充入 ${homeNum(end.startIn,3)} Ah，放出 ${homeNum(end.startOut,3)} Ah。"+(if(p.gap)" 本次存在离线或不连续区间，按实际证据处理。" else "")}
         val n=NoticeEntry.of(p.pack,if(start)p.since else a!!.start,kind,title,detail,sessionId=p.session,stable=p.session+"|"+kind.name).copy(id=p.id(kind))
         val published=if(start)p.startPublished else p.endPublished
@@ -115,9 +116,13 @@ internal object CapacityPrompts{
             if(p==null||p.session!=r.id){
                 // A previous request is now historical; its old action cannot affect a new session.
                 p?.let{old->if(old.pendingStart)NoticeCenter.read(c,old.id(NoticeKind.CAPACITY_START));if(old.pendingEnd)NoticeCenter.read(c,old.id(NoticeKind.CAPACITY_END))}
-                p=CapacityPromptRecord(k,r.id,r.start,dischargeEnd=AdvancedStore.dischargeCheckpoint(c,k,r.start))
+                p=CapacityPromptRecord(k,r.id,r.start,dischargeEnd=AdvancedStore.holdDischarge(c,k,r.start))
             }
-            val current=checkNotNull(p)
+            // Restore a persisted pre-RC6 pending offer without advancing a mixed run.
+            val current0=checkNotNull(p)
+            val held=AdvancedStore.holdDischarge(c,k,r.start,current0.dischargeEnd)
+            val current=if(current0.dischargeEnd==null&&current0.start in setOf(CapacityPromptDecision.WAIT,CapacityPromptDecision.PENDING)&&held!=null)
+                current0.copy(dischargeEnd=held) else current0
             val resumed=current.pendingEnd
             val activeRun=AdvancedStore.load(c,k).run
             val detectedManually=current.pendingStart&&activeRun?.charge==true

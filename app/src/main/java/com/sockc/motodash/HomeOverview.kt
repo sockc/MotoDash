@@ -380,7 +380,9 @@ internal enum class HomeMonitorPage(val title:String){OVERVIEW("首页"),INSTRUM
         val completed=HomeSceneUi.recentCompletion(data,evidence,System.currentTimeMillis())
         val modules=HomeSceneUi.modules(layout,scene,evidence,completed)
         val run=rememberHomeRunDisplay(data,evidence)
-        SmartHomeVehicleHud(data,layout,scene,SmartHomeModule.BATTERY in modules,onBattery,onEnergy,onInstrument,onCharge,evidence,completed,onSoc={if(data.cloudScope!=null)onDeviceFocus("cloud") else onBattery()},runDisplay=run)
+        val eta=if(scene==SmartHomeScene.CHARGING&&evidence?.bmsLive==true&&evidence.chargeActive&&!evidence.chargePaused&&!evidence.rideActive)
+            ChargeEtaProjection.project(data.d,data.pack,evidence.motion,evidence.now,System.currentTimeMillis())else null
+        SmartHomeVehicleHud(data,layout,scene,SmartHomeModule.BATTERY in modules,onBattery,onEnergy,onInstrument,onCharge,evidence,completed,onSoc={if(data.cloudScope!=null)onDeviceFocus("cloud") else onBattery()},runDisplay=run,chargeEta=eta)
         // Vehicle controls remain phone-only, and only an independent authorized binding renders a row.
         NiuHomeControls(data,run){onDeviceFocus("cloud")}
         SmartHomeParkingProvider(data,showEvidence=modules.any{it==SmartHomeModule.RECENT||(it==SmartHomeModule.PARKING&&scene==SmartHomeScene.PARKED)}){
@@ -392,7 +394,7 @@ internal enum class HomeMonitorPage(val title:String){OVERVIEW("首页"),INSTRUM
                     SmartHomeModule.RIDE->if(scene in setOf(SmartHomeScene.RIDING,SmartHomeScene.TEMPORARY_STOP)||data.trip!=null)SmartHomeRideCard(data,showCore=SmartHomeModule.BATTERY !in modules||scene !in setOf(SmartHomeScene.RIDING,SmartHomeScene.TEMPORARY_STOP),onRide=onRide)
                     SmartHomeModule.PARKING->if(scene==SmartHomeScene.PARKED)SmartHomeParkingCard(data,onLastRide)
                     SmartHomeModule.CHARGE->if(completed?.kind==SessionKind.CHARGE)SmartHomeCompletionCard(completed,data,onCharge)
-                        else if(scene in setOf(SmartHomeScene.CHARGING,SmartHomeScene.CHARGE_PAUSED)||data.liveCharge!=null)SmartHomeChargeCard(data,onCharge)
+                        else if(scene in setOf(SmartHomeScene.CHARGING,SmartHomeScene.CHARGE_PAUSED)||data.liveCharge!=null)SmartHomeChargeCard(data,chargeEta=eta,onCharge=onCharge)
                     SmartHomeModule.CAPACITY->SmartHomeCapacityCard(data,onCapacity)
                     SmartHomeModule.SHORTCUTS->SmartHomeShortcuts(data,layout,onDevices,onBattery,onEnergy,onCharge,onRide,onInstrument,onOverlay,onCurves)
                     SmartHomeModule.TODAY->SmartHomeTodayCard(data,onRide)

@@ -30,7 +30,8 @@ internal object AssetBackupMetadata{
         s("asset_vehicle_profiles","vehicle_id payload updated_ms","vehicle_id","SSI"),
         s("asset_cloud_identities","vehicle_id identity_hash","vehicle_id","SS"),
         s("asset_selection","id vehicle_id monitored_battery_id viewed_battery_id","id","ISSS"),
-        s("asset_counter_samples","pack at input output reset_flag conflict_flag","pack at","SIRRII",true)
+        s("asset_counter_samples","pack at input output reset_flag conflict_flag","pack at","SIRRII",true),
+        s(CounterEnergyLedger.TABLE,"pack start end kind period payload","pack start end kind","SIISIS",true)
     )
     data class Row(val table:String,val row:JSONArray){
         fun json()=JSONObject().put("asset_table",table).put("row",row)
@@ -59,6 +60,11 @@ internal object AssetBackupMetadata{
             "asset_record_owners"->{AssetRecordType.valueOf(v.getAsString("record_type"));OwnershipConfidence.valueOf(v.getAsString("confidence"))}
             "asset_events","asset_empty_tombstones"->AssetKind.valueOf(v.getAsString("asset_kind"))
             "asset_vehicle_profiles"->AssetVehicleProfiles.decode(v.getAsString("payload"))
+            CounterEnergyLedger.TABLE->{
+                val row=CounterEnergyCodec.record(v.getAsString("payload"))
+                require(row.pack==v.getAsString("pack")&&row.start==v.getAsLong("start")&&row.end==v.getAsLong("end")&&
+                    row.kind.name==v.getAsString("kind")&&row.period==v.getAsLong("period"))
+            }
             "asset_capture_scopes"->{
                 val scope=CaptureScope(CaptureSource.valueOf(v.getAsString("source")),v.getAsString("vehicle_id")?.let{AssetId.parse(it)},
                     v.getAsString("battery_id")?.let{AssetId.parse(it)},v.getAsString("device_id")?.let{AssetId.parse(it)},v.getAsString("binding_id")?.let{AssetId.parse(it)},v.getAsString("installation_id")?.let{AssetId.parse(it)})
@@ -98,15 +104,28 @@ internal object AssetBackupMetadata{
         emitRows{r->md.update((r.json().toString()+"\n").toByteArray(Charsets.UTF_8))}
         return md.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
     }
+    private fun occupied(db:SQLiteDatabase,table:String)=AssetHistoryIndex.exists(db,table)&&
+        db.rawQuery("SELECT 1 FROM "+table+" LIMIT 1",null).use{it.moveToFirst()}
+    private fun archiveFingerprint(db:SQLiteDatabase,table:String)=fingerprint{out->export(db,true){if(it.table==table)out(it)}}
+    private fun incomingFingerprint(table:String,each:((Row)->Unit)->Unit)=fingerprint{out->each{if(it.table==table)out(it)}}
+    private val emptyFingerprint get()=fingerprint{}
     fun compatible(db:SQLiteDatabase,archive:Boolean,each:((Row)->Unit)->Unit):Boolean{
-        val occupied=if(archive)AssetHistoryIndex.exists(db,"asset_counter_samples")&&db.rawQuery("SELECT 1 FROM asset_counter_samples LIMIT 1",null).use{it.moveToFirst()}else hasCatalog(db)
-        if(!occupied)return true
-        return fingerprint{export(db,archive,it)}==fingerprint{out->each{r->if(spec(r.table).archive==archive)out(r)}}
+        if(!archive)return !hasCatalog(db)||fingerprint{export(db,false,it)}==fingerprint{out->each{r->if(!spec(r.table).archive)out(r)}}
+        // Counter observations retain the original exact-snapshot contract.
+        // Older backups contain no RC6 ledger: preserve any existing rows.
+        // New ledger imports are empty-destination or exact-repeat only.
+        for(table in listOf("asset_counter_samples",CounterEnergyLedger.TABLE)){
+            if(!occupied(db,table))continue
+            val incoming=incomingFingerprint(table,each)
+            if(table==CounterEnergyLedger.TABLE&&incoming==emptyFingerprint)continue
+            if(archiveFingerprint(db,table)!=incoming)return false
+        }
+        return true
     }
     fun prepareSession(db:SQLiteDatabase){
         AssetSchema.prepare(db);AssetCaptureRegistry.prepare(db);AssetMigration.prepareMetadata(db);AssetVehicleProfiles.prepare(db);AssetCloudIdentity.prepare(db);AssetLegacyRecovery.prepare(db)
     }
-    fun prepareArchive(db:SQLiteDatabase)=AssetCounterIndex.prepare(db)
+    fun prepareArchive(db:SQLiteDatabase){AssetCounterIndex.prepare(db);CounterEnergyLedger.prepare(db)}
     /** Apply exactly a complete metadata snapshot, not an ambiguous merge.
      * Existing identical catalog is idempotent; different history is a conflict.
      * Caller performs preflight before touching raw rows and owns transaction. */
@@ -156,16 +175,21 @@ internal object AssetBackupMetadata{
     }
     fun applyArchive(db:SQLiteDatabase,each:((Row)->Unit)->Unit){
         check(db.inTransaction())
-        val expected=fingerprint{out->each{r->if(spec(r.table).archive)out(r)}}
-        val existing=db.rawQuery("SELECT 1 FROM asset_counter_samples LIMIT 1",null).use{it.moveToFirst()}
-        if(existing){require(fingerprint{export(db,true,it)}==expected){"累计计数来源冲突"};return}
-        var previous:String?=null;var last=Long.MIN_VALUE
-        each{r->if(spec(r.table).archive){
-            val v=values(r);val pack=v.getAsString("pack");val at=v.getAsLong("at")
-            require(previous==null||pack>previous!!||pack==previous&&at>last)
-            previous=pack;last=at;db.insertOrThrow(r.table,null,v)
-        }}
-        require(fingerprint{export(db,true,it)}==expected){"计数备份回读校验失败"}
+        require(compatible(db,true,each)){"累计计数来源冲突"}
+        for(table in listOf("asset_counter_samples",CounterEnergyLedger.TABLE)){
+            val expected=incomingFingerprint(table,each)
+            if(expected==emptyFingerprint&&table==CounterEnergyLedger.TABLE)continue
+            if(occupied(db,table))continue
+            each{r->if(r.table==table){
+                val v=values(r)
+                db.insertOrThrow(table,null,v)
+                // A portable ledger never carries local boot/process witness.
+                // Any old live checkpoint must not be replayed over restored
+                // durable evidence; discard only that runtime checkpoint.
+                if(table==CounterEnergyLedger.TABLE)db.delete(CounterEnergyLedger.CHECKPOINT,"pack=?",arrayOf(v.getAsString("pack")))
+            }}
+            require(archiveFingerprint(db,table)==expected){"计数备份回读校验失败"}
+        }
     }
     fun transaction(db:SQLiteDatabase,block:()->Unit){
         db.beginTransaction();try{block();db.setTransactionSuccessful()}finally{db.endTransaction()}
@@ -209,6 +233,7 @@ internal object AssetBackupMetadata{
             archive.rawQuery("SELECT pack,at FROM asset_counter_samples",null).use{q->
                 while(q.moveToNext())require(index.containsEvidence(q.getString(0),q.getLong(1),q.getLong(1))){"计数样本缺少可信来源"}
             }
+            CounterEnergyLedger.validate(archive,index)
             return index
         }finally{archive.close();session.close()}
     }

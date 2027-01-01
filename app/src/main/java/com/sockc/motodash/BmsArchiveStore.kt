@@ -15,11 +15,14 @@ object BmsArchiveStore{
     private val worker=Executors.newSingleThreadExecutor()
     private var helper:Db?=null
     private var lastPrune=0L
+    // Accessed only on the existing archive worker. A failed batch may have
+    // contained online data saved by another subsystem; never compensate it.
+    private val failedCounterScopes=mutableSetOf<String>()
     private fun db(context:Context):Db=synchronized(this){helper?:Db(context.applicationContext).also{helper=it}}
     // Match the session-store RC9 downgrade barrier. The archive keeps its raw
     // schema; SQLiteOpenHelper advances user_version transactionally and refuses
     // any later attempt to open this file with an older schema helper.
-    internal const val SCHEMA_VERSION=4
+    internal const val SCHEMA_VERSION=5
     internal class Db(context:Context,name:String="motodash_bms_archive.db"):SQLiteOpenHelper(context,name,null,SCHEMA_VERSION){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE logs(pack TEXT NOT NULL, fingerprint TEXT NOT NULL, idx INTEGER NOT NULL, event INTEGER NOT NULL, runtime INTEGER NOT NULL, snapshot TEXT NOT NULL, captured INTEGER NOT NULL, PRIMARY KEY(pack,fingerprint))")
@@ -27,6 +30,7 @@ object BmsArchiveStore{
             db.execSQL("CREATE TABLE cells(pack TEXT NOT NULL, at INTEGER NOT NULL, soc INTEGER NOT NULL, current REAL NOT NULL, voltages TEXT NOT NULL, PRIMARY KEY(pack,at))")
             db.execSQL("CREATE INDEX cells_pack_at ON cells(pack,at DESC)")
             createTelemetry(db)
+            CounterEnergyLedger.prepare(db)
         }
         private fun createTelemetry(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE telemetry(pack TEXT NOT NULL,at INTEGER NOT NULL,voltage REAL NOT NULL,current REAL NOT NULL,power INTEGER NOT NULL,soc INTEGER NOT NULL,remaining REAL NOT NULL,delta INTEGER NOT NULL,temp INTEGER NOT NULL,mos INTEGER NOT NULL,cells TEXT NOT NULL,event TEXT NOT NULL,speed REAL,source TEXT NOT NULL,cum_in REAL,cum_out REAL,ah_change REAL,integrated_ah REAL,PRIMARY KEY(pack,at,event))")
@@ -34,15 +38,55 @@ object BmsArchiveStore{
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
             check(oldVersion in 1 until SCHEMA_VERSION&&newVersion==SCHEMA_VERSION)
+            // Old archive is transactionally cloned and verified BEFORE any
+            // additive upgrade. SQLite rolls back on backup/DDL failure.
+            CounterEnergyMigration.backup(db)
             if(oldVersion==1)createTelemetry(db) else if(oldVersion==2){
             db.execSQL("ALTER TABLE telemetry ADD COLUMN cum_in REAL")
             db.execSQL("ALTER TABLE telemetry ADD COLUMN cum_out REAL")
             db.execSQL("ALTER TABLE telemetry ADD COLUMN ah_change REAL")
             db.execSQL("ALTER TABLE telemetry ADD COLUMN integrated_ah REAL")
-        }}
+            }
+            CounterEnergyLedger.prepare(db)
+        }
     }
     fun <T> backupAccess(context:Context,block:(SQLiteDatabase)->T):T = worker.submit(java.util.concurrent.Callable{block(db(context.applicationContext).writableDatabase)}).get()
-    fun refreshAfterRestore(){state.value=state.value.copy(revision=state.value.revision+1)}
+    fun refreshAfterRestore(){state.value=state.value.copy(revision=state.value.revision+1);CounterEnergyLedger.revision.value++}
+    /** Process admitted physical frames in bounded batches on the existing
+     * archive worker; this is not another sampler, service, or timer. */
+    internal fun saveCounterEnergy(c:Context,frames:List<CounterEnergyFrame>,closePack:String?=null,process:String?=null,invalid:Boolean=false){
+        if(frames.isEmpty()&&closePack==null)return
+        val app=c.applicationContext
+        worker.execute{
+            val key=frames.firstOrNull()?.pack?:closePack?:return@execute
+            runCatching{
+                val d=db(app).writableDatabase
+                d.beginTransaction()
+                try{
+                    val result=CounterEnergyLedger.recordBatch(d,frames,closePack,process,invalid,key in failedCounterScopes)
+                    d.setTransactionSuccessful();result
+                }finally{d.endTransaction()}
+            }.onSuccess{rows->
+                failedCounterScopes.remove(key)
+                CounterEnergyLedger.revision.value++
+                // Notifications are post-commit and idempotent by immutable
+                // event ID, never a second accounting write.
+                rows.forEach{r->r.notice()?.let{n->runCatching{
+                    NoticeCenter.recordCounterCompensation(app,r.pack,r.start,r.end,r.id,n.category,n.inputAh,n.outputAh,n.sessionId)
+                }}}
+            }.onFailure{failedCounterScopes+=key;state.value=state.value.copy(error="计数能量核对未保存；后续保持证据待核对")}
+        }
+    }
+    internal fun noteCounterChargeCoverage(c:Context,pack:String,cover:CounterEnergyChargeCover,process:String){
+        val app=c.applicationContext
+        worker.execute{
+            runCatching{
+                val d=db(app).writableDatabase
+                d.beginTransaction()
+                try{CounterEnergyLedger.noteChargeCoverage(d,pack,cover,process);d.setTransactionSuccessful()}finally{d.endTransaction()}
+            }.onFailure{failedCounterScopes+=pack;state.value=state.value.copy(error="充电会话计数重叠待核对")}
+        }
+    }
     fun saveTelemetry(context:Context,pack:String,points:List<BatteryLogPoint>,deliverNotices:Boolean=false)=
         saveTelemetry(context,pack,points,deliverNotices,CounterGapContext())
     internal fun saveTelemetry(context:Context,pack:String,points:List<BatteryLogPoint>,deliverNotices:Boolean,gapContext:CounterGapContext){
@@ -99,7 +143,7 @@ object BmsArchiveStore{
                     }
                     d.setTransactionSuccessful()
                 }finally{d.endTransaction()}
-                if(deliverNotices)runCatching{NoticeCenter.raw(app,pack,points+listOfNotNull(extraNotice?.point),extraNotice?.chargeSessionId)}
+                if(deliverNotices)runCatching{NoticeCenter.raw(app,pack,points+listOfNotNull(extraNotice?.point),extraNotice?.chargeSessionId,suppressCounterGap=gapContext.counterLedgerOwnsNotice)}
             }.onFailure{state.value=state.value.copy(error="电池采样日志写入失败")}
         }
     }

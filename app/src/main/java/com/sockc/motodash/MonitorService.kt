@@ -54,6 +54,31 @@ class MonitorService:Service(){
     private var lastPhysicalWall=0L
     private var lastPhysicalClockConflict=false
     private var lastPhysicalChargeObservation:ChargeCounterObservation?=null
+    // Same committed physical samples, no extra polling or timer. The existing
+    // archive worker receives at most one bounded batch per 30s / actual link
+    // boundary. Only a confirmed capture scope is eligible for counter accounting.
+    private val counterProcess=java.util.UUID.randomUUID().toString()
+    private val counterFrames=mutableListOf<CounterEnergyFrame>()
+    private var counterPack:String?=null
+    private fun flushCounterEnergy(close:Boolean=false,invalid:Boolean=false){
+        val key=counterPack
+        val frames=counterFrames.toList();counterFrames.clear()
+        if(frames.isNotEmpty()||close&&key!=null)
+            BmsArchiveStore.saveCounterEnergy(this,frames,key.takeIf{close},counterProcess,invalid)
+        if(close)counterPack=null
+    }
+    private fun captureCounterEnergy(key:String,b:Battery,wall:Long,t:Long,boot:Long?,speed:SpeedReading?){
+        if(!AssetCaptureRuntime.ENABLED||assetBms?.scope?.storageKey!=key||assetBms?.scope?.device==null)return
+        val device=address?.let(SessionStore::pack)?:return
+        if(counterPack!=null&&counterPack!=key)flushCounterEnergy(close=true,invalid=true)
+        val stationary=speed?.source in setOf(SpeedSource.VEHICLE,SpeedSource.GPS)&&
+            speed?.kmh?.let{it.isFinite()&&it in 0.0..0.5}==true&&b.current in 0.0..1.0&&b.power>=0&&
+            !rideGate.admitted&&tracker.liveRide==null&&!openCharge()
+        val f=CounterEnergyFrame.from(key,device,b,wall,t,boot,counterProcess,stationary)
+        if(!f.valid){flushCounterEnergy(close=true,invalid=true);return}
+        counterPack=key;counterFrames+=f
+        if(counterFrames.size>=64||counterFrames.last().elapsed-counterFrames.first().elapsed>=30000L)flushCounterEnergy()
+    }
     private data class PhysicalFrame(val battery:Battery,val frame:ByteArray,val wall:Long,val speed:SpeedReading?)
     private val admission=PhysicalAdmission<PhysicalFrame>({a,b->a.battery==b.battery},::commitPhysical)
     // One callback per open acquisition bucket; guard queued work at disconnect/switch.
@@ -75,6 +100,7 @@ class MonitorService:Service(){
     }
     private fun resetBatteryLog(reason:BatteryLogRecoveryReason){
         val safeReason=if(lastPhysicalClockConflict)BatteryLogRecoveryReason.CLOCK_RESET else reason
+        flushCounterEnergy(close=true,invalid=safeReason in setOf(BatteryLogRecoveryReason.CLOCK_RESET,BatteryLogRecoveryReason.PACK_CHANGED))
         batteryLog.reset(safeReason,latestPhysicalGapBaseline())?.let{base->
             // A single metadata-labelled raw sample at interruption, not an extra integral.
             BmsArchiveStore.saveTelemetry(this,base.pack,listOf(base.archivePoint()))
@@ -265,11 +291,25 @@ class MonitorService:Service(){
             val priorCharge=charges?.captureRecord
             charges?.step(sample?.takeIf{lastPhysicalWall>0L&&d.batteryAt==lastBatteryAt}?.copy(elapsed=d.batteryAt,wall=lastPhysicalWall,speed=historySpeed?.kmh,speedSource=historySpeed?.source),
                 allow&&tracker.liveRide!=null,observed?.qualified==true,ChargeBills.state.value.keys,observed)?.forEach(::saveCharge)
+            val afterCharge=charges?.captureRecord
+            if(k!=null&&counterPack==k&&priorCharge!=null&&afterCharge!=null&&priorCharge.id==afterCharge.id&&
+                priorCharge.pack==k&&afterCharge.pack==k&&afterCharge.end>priorCharge.end){
+                val before=priorCharge.evidence?.chargeProof?.recoveredAh
+                val after=afterCharge.evidence?.chargeProof?.recoveredAh
+                if(before!=null&&after!=null&&after-before>0.0){
+                    // Queue physical endpoint(s) before the overlap receipt;
+                    // existing archive worker sees it before delayed settle.
+                    flushCounterEnergy()
+                    BmsArchiveStore.noteCounterChargeCoverage(this@MonitorService,k,
+                        CounterEnergyChargeCover(priorCharge.end,afterCharge.end,after-before,afterCharge.id),counterProcess)
+                }
+            }
             val alertPrefs=AssetBatteryPreferences.read(this@MonitorService,k)
             CapacityPrompts.observe(this@MonitorService,k,charges?.captureRecord,capacitySample,alertPrefs.ratedAh)
             if(k!=null&&logPoints.isNotEmpty())BmsArchiveStore.saveTelemetry(this@MonitorService,k,logPoints,deliverNotices=true,
                 gapContext=CounterGapContext(batteryLog.recoveryReason,CounterGapCharge.from(priorCharge,charges?.captureRecord),
-                     batteryLog.recoveryClock,batteryLog.recoveryBaseline,requirePhysicalClock=true))
+                     batteryLog.recoveryClock,batteryLog.recoveryBaseline,requirePhysicalClock=true,
+                     counterLedgerOwnsNotice=AssetCaptureRuntime.ENABLED&&assetBms?.scope?.storageKey==k&&b?.family==BmsFamily.ANT))
             if(AssetCaptureRuntime.ENABLED){
                 if(priorCharge!=null&&priorCharge.id!=charges?.captureRecord?.id)AssetCaptureRuntime.finish(priorCharge.id)
                 charges?.captureRecord?.let{AssetCaptureRuntime.pin(it)}
@@ -551,7 +591,7 @@ class MonitorService:Service(){
         if(familyChanged){closeLink(nextPhase=BmsLinkState.CONNECTING);bmsFamily=selectedFamily;selectedJkVariant=jkVariant;bmsDriver=checkNotNull(BmsReadDrivers.open(selectedFamily,jkVariant))}
         antChannel=selectedChannel
         preferredRoute=prefs.getString("ant_route_"+pack+"_"+antChannel.name,null)
-        data.update{d->d.copy(logs=AntLogPage(),chosen=target,antChannel=antChannel,bmsFamily=selectedFamily,bmsFamilyVerified=false,bmsLink=BmsLinkState.CONNECTING,bmsRuntime=bmsOwners(),bmsHardwareVersion=null,bmsJkVariant=jkVariant?.name,bmsModel=null,bmsSoftwareVersion=null,diagnostics=if(selectedFamily==BmsFamily.JK)d.diagnostics.copy(capture=false) else d.diagnostics).withSavedJkIdentity(this,target)}
+        data.update{d->d.copy(extendedHistory=if(familyChanged||!sameTarget)emptyList()else d.extendedHistory,logs=AntLogPage(),chosen=target,antChannel=antChannel,bmsFamily=selectedFamily,bmsFamilyVerified=false,bmsLink=BmsLinkState.CONNECTING,bmsRuntime=bmsOwners(),bmsHardwareVersion=null,bmsJkVariant=jkVariant?.name,bmsModel=null,bmsSoftwareVersion=null,diagnostics=if(selectedFamily==BmsFamily.JK)d.diagnostics.copy(capture=false) else d.diagnostics).withSavedJkIdentity(this,target)}
         prefs.edit().putString("address",target).apply{if(selectedFamily==BmsFamily.ANT)putString("ant_channel_"+pack,antChannel.name)}.apply()
         connect()
     }
@@ -587,6 +627,7 @@ class MonitorService:Service(){
         tracker.finish(gap=true)?.let{saveCaptured(it.record,it.point);NoticeCenter.record(this,NoticeRules.session(it.record,NoticeKind.RIDE_END));CorrectionNoticeQueue.sessionFinished(this,it.record)}
         ending?.let{AssetCaptureRuntime.finish(it.id)}
         rideGate.reset(reason);lastEnergy=null;RangeLearningStore.step(this,null,System.currentTimeMillis())
+        flushCounterEnergy(close=true,invalid=reason=="连接目标变更")
         packKey=null;reminders.reset()
         data.update{it.copy(session=null,tripLive=null,recording=false,reminders=emptySet(),rideEndReason=if(wasRide)reason else it.rideEndReason)}
     }
@@ -954,6 +995,7 @@ class MonitorService:Service(){
         lastBattery=b;lastBatteryAt=t;retry=0;transportFailures=0;protocolFailures=0
         snapshotFrame=first.frame;snapshotWall=receivedWall
         val boot=BatteryEngineStore.bootIdentity(this)
+        captureCounterEnergy(key,b,receivedWall,t,boot,first.speed)
         val engineSample=EngineSample.from(receivedWall,t,b,first.speed?.kmh,rideGate.admitted,chargeTrackers[key]?.active!=null,boot)
         val rated=AssetBatteryPreferences.read(this,key).ratedAh
         if(AssetCaptureRuntime.ENABLED)assetBms?.scope?.takeIf{sc->AssetProjectionCache.current()?.catalog?.batteries?.any{it.id==sc.battery&&it.ratedMah!=null}==true}?.let{BatteryEngineStore.sampleAsset(this,it,engineSample,rated)}

@@ -50,5 +50,13 @@ class CapacityAnalysisTest {
         assertEquals(63,AlarmEvent.from("pack1",123,Reminder.TEMP,b,p).measured)
         assertEquals(15,AlarmEvent.from("pack1",123,Reminder.SOC,b,p).measured)
     }
+    @Test fun compensatedOrCorrectionAffectedChargeCannotBecomeCapacityReference(){
+        val p=ChargeProof(phase=ChargePhase.COMPLETE)
+        fun row(id:String,proof:ChargeProof=p,jumps:Int=0)=charge(id).copy(evidence=SessionEvidence(chargeProof=proof,socJumps=jumps))
+        val rows=listOf(row("measured"),row("counter",p.copy(recoveredAh=2.0)),
+            row("unverified",p.copy(referenceAh=2.0)),row("offline",p.copy(offlineSeconds=0.5)),
+            row("correction",jumps=1),row("gapEnd").copy(gapEnd=true),row("paused",p.copy(phase=ChargePhase.PAUSED)))
+        assertEquals(listOf("measured"),CapacityAnalysis.summarize(rows,"pack1",null).samples.map{it.id})
+        assertNull(CapacityAnalysis.summarize(rows,"pack1",null).medianAh)
+    }
 }
-

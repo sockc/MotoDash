@@ -20,8 +20,10 @@ object CapacityAnalysis {
     fun summarize(rows:List<SessionRecord>,pack:String?,activeId:String?):CapacitySummary{
         if(pack==null)return CapacitySummary(emptyList(),null,null,null)
         val observations=rows.distinctBy{it.id}.filter{
-            it.pack==pack&&it.id!=activeId&&it.kind==SessionKind.CHARGE&&!it.gpsMissing&&
-            it.evidence?.chargeProof?.let{p->p.phase==ChargePhase.COMPLETE&&!p.inferred&&p.gaps==0}!=false&&
+            it.pack==pack&&it.id!=activeId&&it.kind==SessionKind.CHARGE&&!it.gpsMissing&&!it.gapEnd&&
+            (it.evidence?.socJumps?:0)==0&&
+            it.evidence?.chargeProof?.let{p->p.phase==ChargePhase.COMPLETE&&!p.inferred&&p.gaps==0&&p.unknownGaps==0&&
+                p.recoveredAh==0.0&&p.referenceAh==0.0&&p.offlineSeconds==0.0}!=false&&
             it.startSoc in 0..100&&it.endSoc in 0..100&&it.endSoc-it.startSoc>=30&&
             it.seconds.isFinite()&&it.seconds>=900&&it.end>it.start&&
             abs((it.end-it.start)/1000.0-it.seconds)<=maxOf(5.0,it.seconds*0.05)&&

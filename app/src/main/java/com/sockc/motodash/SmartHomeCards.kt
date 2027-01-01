@@ -198,7 +198,7 @@ private fun parkingDifference(r:SessionRecord,p:ParkingObservation?):Double?=
     }
 }
 
-@Composable internal fun SmartHomeChargeCard(data:HomeData,onCharge:()->Unit){
+@Composable internal fun SmartHomeChargeCard(data:HomeData,chargeEta:ChargeEta?=null,onCharge:()->Unit){
     val active=SmartHomeCardsPresentation.activeCharge(data)
     val record=active?:SmartHomeCardsPresentation.chargeCheckpoint(data)
     val paused=record?.evidence?.chargeProof?.phase==ChargePhase.PAUSED
@@ -236,11 +236,10 @@ private fun parkingDifference(r:SessionRecord,p:ParkingObservation?):Double?=
             "计数恢复（非实测）" to amount(breakdown.recoveredAh,"Ah",3),
             "未验证计数参考" to amount(breakdown.referenceAh,"Ah",3),
             "未确认缺口" to (breakdown.unknownGaps.toString()+" 段").takeIf{breakdown.phase!=null}.orEmpty().ifBlank{"—"})
-        val estimate=if(live&&!paused&&confirmed&&!data.speedEstimated&&data.speed?.let{it in 0.0..0.5}==true)
-            ChargingEstimate.compute(showLive,data.speed,data.display) else null
-        val eta=estimate?.constantCurrentMinutes?.let{"约 ${it/60}h ${it%60}min"}?:"—"
+        val estimate=chargeEta.takeIf{live&&!paused&&data.d.session?.id?.let{it in partIds}==true}
+        val eta=estimate?.let{"约 "+SurfaceAnimationFrame.duration(it.minutes)}?:"—"
         val fee=rate?.let{v->record.chargeWh.takeIf{measured}?.div(1000)?.times(v)}
-        HomeFields("按当前电流估算充满" to eta,"电池侧费用参考" to (fee?.let{"¥"+homeNum(it,2)}?:"—"))
+        HomeFields((estimate?.source?.let{"预计剩余 · "+it}?:"预计剩余") to eta,"电池侧费用参考" to (fee?.let{"¥"+homeNum(it,2)}?:"—"))
         if(estimate!=null)CardNote("电流后期可能下降，预计时间仅参考。")
         if(!confirmed)CardNote("未确认来源不等同外部充电；骑行动能回收另见骑行记录。")
         CardNote("电池侧实测与计数恢复独立，不作为电网账单。")

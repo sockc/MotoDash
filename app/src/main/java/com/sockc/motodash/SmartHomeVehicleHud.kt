@@ -40,7 +40,7 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
 
 /** Static vehicle image; low-rate phone-only ring is separately lifecycle-gated. */
 @Composable internal fun SmartHomeVehicleHud(data:HomeData,layout:SmartHomeLayout,scene:SmartHomeScene,showMetrics:Boolean,
-    onBattery:()->Unit,onEnergy:()->Unit,onInstrument:()->Unit,onCharge:()->Unit,evidence:SmartHomeEvidence?=null,completed:SessionRecord?=null,onSoc:()->Unit=onBattery,runDisplay:VehicleRunDisplay?=null){
+    onBattery:()->Unit,onEnergy:()->Unit,onInstrument:()->Unit,onCharge:()->Unit,evidence:SmartHomeEvidence?=null,completed:SessionRecord?=null,onSoc:()->Unit=onBattery,runDisplay:VehicleRunDisplay?=null,chargeEta:ChargeEta?=null){
     val live=data.battery
     val saved=data.snapshot
     val shown=live?:saved?.battery
@@ -153,23 +153,19 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
             }
             if(showMetrics)Text("续航详情 ›",Modifier.testTag("home-energy").clickable(onClick=onEnergy).padding(vertical=6.dp),fontSize=11.sp,color=MaterialTheme.colorScheme.primary)
         }
-        if(showMetrics&&isCharging)HomeFxChargeTimes(data,evidence,scene)
+        if(showMetrics&&isCharging)HomeFxChargeTimes(data,chargeEta)
     }
 }
 
-@Composable private fun HomeFxChargeTimes(data:HomeData,evidence:SmartHomeEvidence?,scene:SmartHomeScene){
+@Composable private fun HomeFxChargeTimes(data:HomeData,eta:ChargeEta?){
     val record=SmartHomeEvidence.chargeRecord(data)
     val now=System.currentTimeMillis()
-    val b=data.battery
-    val mins=if(scene==SmartHomeScene.CHARGING&&evidence?.bmsLive==true&&evidence.chargeActive&&!evidence.chargePaused&&
-        !evidence.rideActive&&evidence.motion==SmartHomeMotion.STATIONARY&&record!=null&&b!=null)
-        HomeFxPolicy.remainingMinutes(b.capacity,b.remaining,b.current) else null
-    fun clock(at:Long)=java.text.SimpleDateFormat("MM-dd HH:mm",java.util.Locale.getDefault()).format(java.util.Date(at))
-    val start=record?.start?.takeIf{it in 1L..now}?.let{clock(it)}?:"—"
-    val duration=mins?.let{if(it/60>0)"${it/60}h ${it%60}m" else "${it}m"}?:"—"
-    val finish=mins?.let{clock(now+it*60000L)}?:"—"
+    val start=SurfaceAnimationText.time(record?.start?.takeIf{it in 1L..now},now)
+    val measured=SurfaceAnimationText.elapsed(record?.seconds?.takeIf{it.isFinite()&&it>0}?.toLong())
+    val duration=eta?.let{"约 "+SurfaceAnimationFrame.duration(it.minutes)}?:"—"
+    val finish=SurfaceAnimationText.time(eta?.finishWall,now)
     Row(Modifier.fillMaxWidth().padding(horizontal=4.dp,vertical=4.dp).testTag("home-fx-charge-times"),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-        listOf("开始充电" to start,"预计剩余" to duration,"预计充满" to finish).forEach{(label,value)->
+        listOf("开始充电" to start,"有效充电" to measured,"预计剩余" to duration,"预计充满" to finish).forEach{(label,value)->
             Column(Modifier.weight(1f)){
                 Text(label,fontSize=10.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1)
                 Text(value,fontSize=13.sp,fontWeight=FontWeight.SemiBold,color=MaterialTheme.colorScheme.onSurface,maxLines=2)
