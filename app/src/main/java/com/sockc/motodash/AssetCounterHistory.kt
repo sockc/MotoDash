@@ -68,7 +68,7 @@ internal object AssetCounterIndex{
 }
 internal enum class CounterBoundary{NEW_SOURCE,RESET_OR_ROLLBACK,CONFLICT_OR_MISSING,IMPLAUSIBLE_DELTA}
 internal data class CounterPeriod(
-    val pack:String,val battery:AssetId,val device:AssetId,val binding:AssetId,
+    val pack:String,val battery:AssetId,val device:AssetId,val binding:AssetId?,
     val start:Long,val end:Long,val baseIn:Double,val baseOut:Double,
     val lastIn:Double,val lastOut:Double,val inputAh:Double,val outputAh:Double,val reason:CounterBoundary
 )
@@ -78,7 +78,14 @@ internal data class AssetCounterSummary(val periods:List<CounterPeriod>,val unkn
     val reportedInAh get()=periods.sumOf{it.inputAh}
     val reportedOutAh get()=periods.sumOf{it.outputAh}
 }
-internal class CounterPeriodBuilder(private val window:ScopeWindow){
+internal data class CounterHistoryWindow(val pack:String,val battery:AssetId,val device:AssetId,val binding:AssetId?,val containsAt:(Long)->Boolean){
+    companion object{
+        fun scoped(w:ScopeWindow)=CounterHistoryWindow(w.scope.storageKey,requireNotNull(w.scope.battery),requireNotNull(w.scope.device),requireNotNull(w.scope.binding),w::contains)
+        fun legacy(w:LegacyHistoryOwner)=CounterHistoryWindow(w.pack,w.battery,w.device,null,w::contains)
+    }
+}
+internal class CounterPeriodBuilder(private val window:CounterHistoryWindow){
+    constructor(window:ScopeWindow):this(CounterHistoryWindow.scoped(window))
     private val periods=mutableListOf<CounterPeriod>()
     private var current:CounterPeriod?=null
     private var previous:CounterObservation?=null
@@ -88,7 +95,7 @@ internal class CounterPeriodBuilder(private val window:ScopeWindow){
     private fun finish(){current?.let{periods+=it};current=null;previous=null}
     private fun breakBefore(reason:CounterBoundary){finish();nextReason=reason;unknown++}
     fun accept(p:CounterObservation){
-        if(p.pack!=window.scope.storageKey||!window.contains(p.at))return
+        if(p.pack!=window.pack||!window.containsAt(p.at))return
         require(p.at>last){"Counter observations must be canonical and ordered"};last=p.at
         if(!p.valid){breakBefore(CounterBoundary.CONFLICT_OR_MISSING);return}
         val i=p.input!!;val o=p.output!!
@@ -105,8 +112,7 @@ internal class CounterPeriodBuilder(private val window:ScopeWindow){
                 }
             }
         }else if(p.reset&&nextReason==CounterBoundary.NEW_SOURCE)nextReason=CounterBoundary.RESET_OR_ROLLBACK
-        val scope=window.scope
-        current=CounterPeriod(p.pack,requireNotNull(scope.battery),requireNotNull(scope.device),requireNotNull(scope.binding),p.at,p.at,i,o,i,o,0.0,0.0,nextReason)
+        current=CounterPeriod(p.pack,window.battery,window.device,window.binding,p.at,p.at,i,o,i,o,0.0,0.0,nextReason)
         previous=p
     }
     fun result():AssetCounterSummary{finish();return AssetCounterSummary(periods.toList(),unknown)}
@@ -114,7 +120,8 @@ internal class CounterPeriodBuilder(private val window:ScopeWindow){
 /** One chronology per physical battery. Reappearing scope after another
  * partition is a fresh baseline, otherwise its counter delta would include
  * the intervals already counted by the intervening partition. */
-internal class AssetCounterProjection(private val windows:Map<String,ScopeWindow>){
+internal class AssetCounterProjection(scoped:Map<String,ScopeWindow>,legacy:Map<String,LegacyHistoryOwner> = emptyMap()){
+    private val windows=scoped.mapValues{CounterHistoryWindow.scoped(it.value)}+legacy.mapValues{CounterHistoryWindow.legacy(it.value)}
     private val periods=mutableListOf<CounterPeriod>()
     private var builder:CounterPeriodBuilder?=null
     private var pack:String?=null
@@ -128,7 +135,7 @@ internal class AssetCounterProjection(private val windows:Map<String,ScopeWindow
         if(bucket.isEmpty())return
         val current=bucket.singleOrNull()
         if(current==null){finish();unknown++}
-        else if(windows[current.pack]?.contains(current.at)==true){
+        else if(windows[current.pack]?.containsAt?.invoke(current.at)==true){
             if(pack!=current.pack){finish();pack=current.pack;builder=CounterPeriodBuilder(windows.getValue(current.pack))}
             builder?.accept(current)
         }else{finish();unknown++}
@@ -145,8 +152,9 @@ internal object AssetCounterHistory{
     fun read(c:android.content.Context,index:AssetHistoryIndex,battery:AssetId):AssetCounterSummary{
         val windows=index.scopes.filterValues{it.scope.battery==battery}
         return BmsArchiveStore.backupAccess(c){db->
-            val p=AssetCounterProjection(windows)
-            AssetCounterIndex.visitOrdered(db,windows.keys,p::accept)
+            val legacy=index.legacy.filterValues{it.battery==battery}
+            val p=AssetCounterProjection(windows,legacy)
+            AssetCounterIndex.visitOrdered(db,windows.keys+legacy.keys,p::accept)
             p.result()
         }
     }

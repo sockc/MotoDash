@@ -1095,7 +1095,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                 val originalDisplay=selectedBattery
                 val currentDashboard=d
                 val viewing=assetCatalog?.selection?.let{it.viewedBattery?:it.monitoredBattery}
-                val sources=if(viewing!=null&&assetHistory!=null)assetHistory.index.scopes.values.filter{it.scope.battery==viewing}.sortedByDescending{it.from}.map{it.scope.storageKey}else emptyList()
+                val sources=if(viewing!=null&&assetHistory!=null)assetHistory.index.sourceKeys(viewing)else emptyList()
                 var pickedSource by rememberSaveable(viewing?.value){mutableStateOf<String?>(null)}
                 val viewPack=if(assetCatalog!=null)pickedSource?.takeIf{it in sources}?:activePack?.takeIf{it in sources}?:sources.firstOrNull()else activePack
                 val viewLive=activeB!=null&&viewPack==activePack&&(assetCatalog==null||viewing==assetCatalog.selection.monitoredBattery)
@@ -1107,8 +1107,10 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                 }
                 val cachedBattery=if(assetCatalog==null)originalCached else offlineView
                 val viewEngine=if(assetCatalog!=null)viewing?.let(AssetModelKeys::engine)else pack
+                val historicalLegacy=viewPack!=null&&assetHistory?.index?.legacy?.containsKey(viewPack)==true
+                val shownEngine=if(historicalLegacy)viewPack else viewEngine
                 val displayRawAt=if(viewLive)rawAt else cachedBattery?.capturedAt
-                val selectedBattery=if(assetCatalog==null)originalDisplay else if(viewPack!=sources.firstOrNull()&&!viewLive)BatteryEngine.display(null,cachedBattery?.battery,displayRawAt,BatterySource.BMS,false)
+                val selectedBattery=if(assetCatalog==null)originalDisplay else if(historicalLegacy)BatteryEngineStore.display(context,shownEngine,cachedBattery?.battery,displayRawAt,false) else if(viewPack!=sources.firstOrNull()&&!viewLive)BatteryEngine.display(null,cachedBattery?.battery,displayRawAt,BatterySource.BMS,false)
                     else BatteryEngineStore.display(context,viewEngine,b?:cachedBattery?.battery,displayRawAt,viewLive)
                 val legacyPrefs=prefs
                 var assetPrefs by remember(viewEngine){mutableStateOf(if(assetCatalog==null)legacyPrefs else AssetBatteryPreferences.forBattery(context,viewing,assetCatalog))}
@@ -1133,7 +1135,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                     Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(5.dp)){
                         when(section){
                             "price"->ElectricityPriceSettings()
-                            "engine"->BatteryEnginePanel(viewEngine,b?:cachedBattery?.battery,selectedBattery,b!=null,prefs)
+                            "engine"->BatteryEnginePanel(shownEngine,b?:cachedBattery?.battery,selectedBattery,b!=null,prefs,readOnly=historicalLegacy)
                             else->RideSettings(prefs,onPrefs,viewEngine,!d.active&&!vehicle.active,onDemo,section)
                         }
                     }
@@ -1149,14 +1151,17 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                         Box(Modifier.widthIn(max=100.dp)){StatusLabel(if(b!=null)"BMS 在线" else if(cachedBattery!=null)"历史快照" else "BMS 离线",b!=null)}
                         PanelTools(batteryMenu)
                     }
-                    if(assetCatalog!=null)AssetBatterySourcePicker(sources,pack){pickedSource=it}
+                    if(assetCatalog!=null){
+                        AssetLegacyRecoveryCard(assetCatalog,!currentDashboard.active&&!vehicle.active&&!currentDashboard.aaConnected)
+                        AssetBatterySourcePicker(sources,pack){pickedSource=it}
+                    }
                     BatteryPages(Modifier.weight(1f),pack,batteryTab,localScrolls,bg,{batteryTab=it},subHeader={p->
                         if(p==3)StatsSectionTabs(listOf("概览","电芯","容量","修正"),healthTab,"battery-health"){healthTab=it}
                         if(p==4)BatterySectionTabs(listOf("BMS日志","报警历史","采样/事件"),logTab,"battery-log",bg,{logTab=it})
                     }){selectedPage->
                         when(selectedPage){
                             0->{BatteryPanel(b?:cachedBattery?.battery,wide,b!=null,speed,prefs,selectedBattery)
-                                DetailDisclosure("独立计算与 BMS 对照"){BatteryEnginePanel(viewEngine,b?:cachedBattery?.battery,selectedBattery,b!=null,prefs)}
+                                DetailDisclosure("独立计算与 BMS 对照"){BatteryEnginePanel(shownEngine,b?:cachedBattery?.battery,selectedBattery,b!=null,prefs,readOnly=historicalLegacy)}
                             }
                             1->{ChargingPanel(b,speed,session=charge,selected=selectedBattery)
                                 val counterBattery=b?:cachedBattery?.battery
@@ -1186,7 +1191,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                                 key(logTab){when(logTab){
                                     0->AntLogPanel(d.logs,b!=null,pack,onReadLogs,onStopLogs)
                                     1->AlarmHistoryPanel(pack,b)
-                                    2->{BatteryEngineEvents(viewEngine);BatteryTelemetryPanel(pack,scroll=localLogScrolls[2])}
+                                    2->{BatteryEngineEvents(shownEngine);BatteryTelemetryPanel(pack,scroll=localLogScrolls[2])}
                                 }}
                             }
                         }
@@ -3023,7 +3028,7 @@ class DemoActivity:ComponentActivity(){
         UiHelp("协议原始字段，类型 ID、均衡位及运行单位需实车核对，缺失不推算。","协议字段说明")
     }
 }
-@Composable private fun BatteryEnginePanel(pack:String?,raw:Battery?,selected:BatteryDisplay,live:Boolean,prefs:RidePreferences){
+@Composable private fun BatteryEnginePanel(pack:String?,raw:Battery?,selected:BatteryDisplay,live:Boolean,prefs:RidePreferences,readOnly:Boolean=false){
     val c=LocalContext.current
     val states by BatteryEngineStore.state.collectAsState()
     val rev by BatteryEngineStore.modeRevision.collectAsState()
@@ -3032,9 +3037,9 @@ class DemoActivity:ComponentActivity(){
     val mode=remember(pack,rev){BatteryEngineStore.mode(c,pack)}
     var anchor by remember(pack){mutableStateOf<Boolean?>(null)}
     var message by remember(pack){mutableStateOf("")}
-    Text("独立电池计算",fontWeight=FontWeight.Bold)
+    Text(if(readOnly)"旧来源独立计算 · 历史参考"else "独立电池计算",fontWeight=FontWeight.Bold)
     Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
-        BatterySource.entries.forEach{v->FilterChip(selected=mode==v,enabled=pack!=null,onClick={BatteryEngineStore.setMode(c,pack,v)},label={Text(when(v){BatterySource.BMS->"BMS";BatterySource.DASH->"Dash";BatterySource.FUSION->"融合"},fontSize=12.sp)},modifier=Modifier.weight(1f))}
+        BatterySource.entries.forEach{v->FilterChip(selected=mode==v,enabled=pack!=null&&!readOnly,onClick={BatteryEngineStore.setMode(c,pack,v)},label={Text(when(v){BatterySource.BMS->"BMS";BatterySource.DASH->"Dash";BatterySource.FUSION->"融合"},fontSize=12.sp)},modifier=Modifier.weight(1f))}
     }
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
         Metric("Dash 估算电量",fmt(s?.soc,1)+"%",Modifier.weight(1f))
@@ -3080,7 +3085,7 @@ class DemoActivity:ComponentActivity(){
         }
         DetailDisclosure("容量校准与学习"){
             Text("仅正常使用。独立满充／正常使用下限需由你依据电池厂家或充电器确认；不要求放到底，不改变任何保护参数。",fontSize=12.sp,color=amber)
-            val rested=live&&it.rest?.let{r->it.last.wall-r.since>=60000}==true
+            val rested=!readOnly&&live&&it.rest?.let{r->it.last.wall-r.since>=60000}==true
             Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                 OutlinedButton(enabled=rested,onClick={anchor=true},modifier=Modifier.weight(1f)){Text("确认满充",fontSize=12.sp)}
                 OutlinedButton(enabled=rested&&it.cycle!=null,onClick={anchor=false},modifier=Modifier.weight(1f)){Text("确认使用下限",fontSize=12.sp)}

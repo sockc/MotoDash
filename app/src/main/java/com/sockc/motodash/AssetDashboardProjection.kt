@@ -24,7 +24,7 @@ internal data class AssetDashboardProjection(val catalog:AssetCatalog,val index:
         val v=selectedVehicle?:return null;val b=monitoredBattery?:return null
         return currentPack(d).takeIf{catalog.installed(v)?.battery==b}
     }
-    fun sourceKeys(battery:AssetId)=index.scopes.values.filter{it.scope.battery==battery}.sortedByDescending{it.from}.map{it.scope.storageKey}
+    fun sourceKeys(battery:AssetId)=index.sourceKeys(battery)
     fun rangeKey():String?{
         val v=selectedVehicle?:return null;val b=monitoredBattery?:return null
         if(catalog.installed(v)?.battery!=b)return null

@@ -17,7 +17,8 @@ import kotlinx.coroutines.withContext
 
 @Composable internal fun rememberAssetHistory(catalog:AssetCatalog?,history:SessionHistory):AssetHistorySnapshot?{
     val c=LocalContext.current
-    val snapshot by produceState<AssetHistorySnapshot?>(null,catalog?.revision,history.rows){
+    val revision by AssetCatalogService.revision.collectAsState()
+    val snapshot by produceState<AssetHistorySnapshot?>(null,catalog?.revision,history.rows,revision){
         if(catalog!=null)value=withContext(Dispatchers.IO){runCatching{AssetHistoryReader.snapshot(c)}.getOrNull()}
         else value=null
     }
@@ -100,4 +101,36 @@ import kotlinx.coroutines.withContext
             corrections?.let{Text("近30天容量修正：${it.groups} 组 · 净 ${n(it.net)} Ah（非真实充放电）",fontSize=11.sp)}
         }
     }
+}
+
+/** Confirmation is made on the actual phone, after an exact source preview. */
+@Composable internal fun AssetLegacyRecoveryCard(catalog:AssetCatalog,stopped:Boolean){
+    val c=LocalContext.current
+    val revision by AssetCatalogService.revision.collectAsState()
+    val history by SessionStore.state.collectAsState()
+    val preview by produceState<LegacyRecoveryPreview?>(null,catalog.revision,revision,history.rows){
+        value=withContext(Dispatchers.IO){runCatching{SessionStore.backupAccess(c,AssetLegacyRecovery::preview)}.getOrNull()}
+    }
+    val candidate=preview?:return
+    val coroutine=rememberCoroutineScope()
+    var dialog by remember{mutableStateOf(false)}
+    var running by remember{mutableStateOf(false)}
+    var error by remember{mutableStateOf<String?>(null)}
+    Card(Modifier.fillMaxWidth().testTag("legacy-history-recovery")){
+        Column(Modifier.padding(10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+            Text("恢复旧电池历史",fontSize=15.sp)
+            Text("发现旧来源：骑行 ${candidate.rides} 次 · 充电 ${candidate.charges} 次",fontSize=12.sp)
+            Text("原始记录仍在，确认归属后即可查看。",fontSize=12.sp)
+            OutlinedButton({dialog=true},enabled=stopped&&!running){Text(if(running)"核验中…"else "确认历史归属")}
+            if(!stopped)Text("请先停止监控并断开车机",fontSize=11.sp)
+            error?.let{Text(it,fontSize=12.sp,color=MaterialTheme.colorScheme.error)}
+        }
+    }
+    if(dialog)AlertDialog(onDismissRequest={dialog=false},title={Text("确认旧历史归属")},
+        text={Text("来源 ${candidate.pack.takeLast(8)} 的历史均属于：\n车辆：${candidate.vehicleName}\n电池：${candidate.batteryName}\n\n骑行 ${candidate.rides} 次 · 充电 ${candidate.charges} 次。仅增加历史归属，不更改原始记录、连接或过去安装时间。")},
+        confirmButton={TextButton({dialog=false;running=true;error=null;coroutine.launch{
+            AssetLegacyRecovery.confirm(c,candidate).onFailure{error=it.message?:"历史确认失败"}
+            running=false
+        }},enabled=stopped&&!running){Text("全部属于，确认")}},
+        dismissButton={TextButton({dialog=false}){Text("取消")}})
 }

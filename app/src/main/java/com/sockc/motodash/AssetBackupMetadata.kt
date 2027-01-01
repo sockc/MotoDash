@@ -26,6 +26,7 @@ internal object AssetBackupMetadata{
         s("asset_capture_scopes","storage_key source vehicle_id battery_id device_id binding_id installation_id created_ms","storage_key","SSSSSSSI"),
         s("asset_migration_refs","source original_key source_sha legacy_pack vehicle_id battery_id device_id confidence source_ms","original_key","SSSSSSSSI"),
         s("asset_migration_packs","legacy_pack device_id confidence","legacy_pack","SSS"),
+        s(AssetLegacyRecovery.TABLE,"legacy_pack vehicle_id battery_id device_id before_ms confirmed_ms","legacy_pack","SSSSII"),
         s("asset_vehicle_profiles","vehicle_id payload updated_ms","vehicle_id","SSI"),
         s("asset_cloud_identities","vehicle_id identity_hash","vehicle_id","SS"),
         s("asset_selection","id vehicle_id monitored_battery_id viewed_battery_id","id","ISSS"),
@@ -103,7 +104,7 @@ internal object AssetBackupMetadata{
         return fingerprint{export(db,archive,it)}==fingerprint{out->each{r->if(spec(r.table).archive==archive)out(r)}}
     }
     fun prepareSession(db:SQLiteDatabase){
-        AssetSchema.prepare(db);AssetCaptureRegistry.prepare(db);AssetMigration.prepareMetadata(db);AssetVehicleProfiles.prepare(db);AssetCloudIdentity.prepare(db)
+        AssetSchema.prepare(db);AssetCaptureRegistry.prepare(db);AssetMigration.prepareMetadata(db);AssetVehicleProfiles.prepare(db);AssetCloudIdentity.prepare(db);AssetLegacyRecovery.prepare(db)
     }
     fun prepareArchive(db:SQLiteDatabase)=AssetCounterIndex.prepare(db)
     /** Apply exactly a complete metadata snapshot, not an ambiguous merge.
@@ -149,6 +150,8 @@ internal object AssetBackupMetadata{
                 require(ref in ids||ref in tombstones&&q.getString(2) in setOf("CREATE","DELETE_EMPTY"))
             }
         }
+        val confirmations=db.rawQuery("SELECT count(*) FROM "+AssetLegacyRecovery.TABLE,null).use{check(it.moveToFirst());it.getInt(0)}
+        require(AssetLegacyRecovery.read(db).size==confirmations){"历史归属确认与原始来源不一致"}
         require(fingerprint{export(db,false,it)}==expected){"资产备份回读校验失败"}
     }
     fun applyArchive(db:SQLiteDatabase,each:((Row)->Unit)->Unit){
@@ -203,9 +206,8 @@ internal object AssetBackupMetadata{
                 }
             }
             val index=AssetHistoryIndex.read(session)
-            val sources=index.scopes
             archive.rawQuery("SELECT pack,at FROM asset_counter_samples",null).use{q->
-                while(q.moveToNext())require(sources[q.getString(0)]?.contains(q.getLong(1))==true){"计数样本缺少可信来源"}
+                while(q.moveToNext())require(index.containsEvidence(q.getString(0),q.getLong(1),q.getLong(1))){"计数样本缺少可信来源"}
             }
             return index
         }finally{archive.close();session.close()}

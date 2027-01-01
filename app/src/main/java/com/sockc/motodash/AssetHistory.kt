@@ -31,7 +31,8 @@ internal data class AssetHistorySummary(
     val confirmedRows:Int,val unconfirmedRows:Int,val unconfirmedTotals:ReportTotals
 )
 internal class AssetHistoryIndex(
-    val scopes:Map<String,ScopeWindow>,private val owners:Map<Pair<AssetRecordType,String>,RecordOwnership>
+    val scopes:Map<String,ScopeWindow>,private val owners:Map<Pair<AssetRecordType,String>,RecordOwnership>,
+    val legacy:Map<String,LegacyHistoryOwner> = emptyMap()
 ){
     companion object{
         fun exists(db:SQLiteDatabase,table:String)=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",arrayOf(table)).use{it.moveToFirst()}
@@ -72,32 +73,37 @@ internal class AssetHistoryIndex(
                     owners[o.type to o.originalKey]=o
                 }
             }
-            return AssetHistoryIndex(scopeMap,owners)
+            return AssetHistoryIndex(scopeMap,owners,AssetLegacyRecovery.read(db))
         }
         fun key(vararg parts:String)=JSONArray(parts.toList()).toString()
     }
     fun raw(pack:String,at:Long,type:AssetRecordType,key:String):AssetAttribution{
-        val explicit=owners[type to key]?.takeIf{it.observedAt==at}
+        val explicit=owners[type to key]
+        if(explicit!=null&&explicit.observedAt!=at)return AssetAttribution()
+        val historical=legacy[pack]?.takeIf{it.contains(at)}
         val sw=scopes[pack]
         if(sw!=null&&!sw.contains(at))return AssetAttribution()
         val scoped=sw?.attribution()?.copy(vehicle=null)
         if(explicit!=null){
             val a=AssetAttribution.of(explicit)
-            if(!a.confirmed)return a
+            if(!a.confirmed)return historical?.takeIf{a.device==null||a.device==it.device}?.attribution()?:a
+            if(historical!=null&&(a.battery!=historical.battery||a.device!=historical.device))return AssetAttribution()
             if(scoped!=null&&(a.battery!=scoped.battery||a.device!=scoped.device))return AssetAttribution()
             return a
         }
-        return scoped?:AssetAttribution(confidence=OwnershipConfidence.LEGACY_UNCONFIRMED)
+        return scoped?:historical?.attribution()?:AssetAttribution(confidence=OwnershipConfidence.LEGACY_UNCONFIRMED)
     }
     fun session(r:SessionRecord):AssetAttribution{
         val type=if(r.kind==SessionKind.RIDE)AssetRecordType.RIDE else AssetRecordType.CHARGE
         val exact=owners[type to r.id]
         val migrated=owners[type to key("sessions",r.id)]
         if(exact!=null&&migrated!=null)return AssetAttribution(confidence=OwnershipConfidence.LEGACY_UNCONFIRMED)
-        val o=exact?:migrated?:return AssetAttribution(confidence=OwnershipConfidence.LEGACY_UNCONFIRMED)
+        val o=exact?:migrated
+        val historical=legacy[r.pack]?.takeIf{it.contains(r.start)&&it.contains(r.end)&&r.end>=r.start}
+        if(o==null)return historical?.attribution(r.kind==SessionKind.RIDE)?:AssetAttribution(confidence=OwnershipConfidence.LEGACY_UNCONFIRMED)
         if(o.observedAt!=r.start)return AssetAttribution()
         val a=AssetAttribution.of(o)
-        if(!a.confirmed)return a
+        if(!a.confirmed)return historical?.takeIf{exact==null&&(a.device==null||a.device==it.device)}?.attribution(r.kind==SessionKind.RIDE)?:a
         // Future confirmed legacy ownership is permitted only when explicitly recorded.
         // A live scoped row also has to match its immutable physical partition and interval.
         val sw=scopes[r.pack]
@@ -108,8 +114,12 @@ internal class AssetHistoryIndex(
         if(a.battery==null||r.kind==SessionKind.RIDE&&a.vehicle==null)return AssetAttribution()
         return if(r.kind==SessionKind.CHARGE)a.copy(vehicle=null)else a
     }
-    fun withOwnership(owner:RecordOwnership)=AssetHistoryIndex(scopes,owners+((owner.type to owner.originalKey) to owner))
-    fun packKeys(battery:AssetId)=scopes.filterValues{it.scope.battery==battery}.keys
+    fun withOwnership(owner:RecordOwnership)=AssetHistoryIndex(scopes,owners+((owner.type to owner.originalKey) to owner),legacy)
+    fun packKeys(battery:AssetId)=sourceKeys(battery).toSet()
+    fun sourceKeys(battery:AssetId)=scopes.values.filter{it.scope.battery==battery}.sortedByDescending{it.from}.map{it.scope.storageKey}+
+        legacy.values.filter{it.battery==battery}.sortedByDescending{it.before}.map{it.pack}
+    fun containsEvidence(pack:String,start:Long,end:Long)=scopes[pack]?.contains(start,end)==true||
+        legacy[pack]?.let{end>=start&&it.contains(start)&&it.contains(end)}==true
     fun rows(records:List<SessionRecord>,active:SessionRecord?=null):List<OwnedSession> =
         SessionStats.combined(records,active).map{OwnedSession(it,session(it))}
     fun summarize(records:List<SessionRecord>,filter:AssetHistoryFilter,bills:Map<String,ChargeBill> = emptyMap(),
@@ -154,8 +164,7 @@ internal object AssetHistoryReader{
                 val point=a.point
                 val type=when{CapacityCorrection.jumpLabel(point)->AssetRecordType.CORRECTION;point.event.startsWith("BMS 累计")->AssetRecordType.COUNTER;else->AssetRecordType.TELEMETRY}
                 val owner=s.index.raw(pack,point.at,type,AssetHistoryIndex.key("telemetry",pack,point.at.toString(),point.event))
-                val sw=s.index.scopes[pack]
-                if(owner.confirmed&&owner.battery==battery&&sw!=null&&sw.contains(a.start,a.end))OwnedEvidence(pack,a,owner)else null
+                if(owner.confirmed&&owner.battery==battery&&s.index.containsEvidence(pack,a.start,a.end))OwnedEvidence(pack,a,owner)else null
             }
         }.distinctBy{Triple(it.pack,it.value.point.at,it.value.point.event)}.sortedByDescending{it.value.end}
     fun correctionTotals(rows:List<OwnedEvidence<BatteryAnomaly>>)=CorrectionTotals.from(rows.map{it.value})
