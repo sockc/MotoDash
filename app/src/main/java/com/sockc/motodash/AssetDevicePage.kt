@@ -38,7 +38,7 @@ private fun AssetCatalog.status(ref:AssetRef):String=when(ref.kind){
         installedOn(b.id)?.let{name(AssetRef(AssetKind.VEHICLE,it.vehicle))}?: "未装车").joinToString(" · ")}
     AssetKind.DEVICE->{val d=devices.single{it.id==ref.id};if(d.archivedAt!=null)"已归档"else bound(d.id)?.let{name(it.owner)}?:"未绑定"}
 }
-internal data class AssetDiscoveredDevice(val kind:HardwareKind,val name:String,val address:String)
+internal data class AssetDiscoveredDevice(val kind:HardwareKind,val name:String,val address:String,val familyHint:BmsFamily?=null)
 @Composable internal fun AssetManagementLive(catalog:AssetCatalog,stopped:Boolean,onView:()->Unit={},discovered:List<AssetDiscoveredDevice> = emptyList(),initialVehicle:AssetId?=null){
     val c=LocalContext.current
     val scope=rememberCoroutineScope()
@@ -213,6 +213,7 @@ internal data class AssetDiscoveredDevice(val kind:HardwareKind,val name:String,
     var series by remember{mutableStateOf(battery?.series?.toString()?:"")}
     var hardware by remember{mutableStateOf(device?.kind?:HardwareKind.BMS)}
     var protocol by remember{mutableStateOf(device?.protocol?:"")}
+    var family by remember{mutableStateOf(BmsDeviceProfile.family(device?.protocol.orEmpty())?:BmsFamily.ANT)}
     var address by remember{mutableStateOf(device?.bluetoothAddress?:"")}
     var error by remember{mutableStateOf<String?>(null)}
     fun scaled(raw:String)=raw.trim().takeIf{it.isNotEmpty()}?.let{val n=it.toDouble();require(n.isFinite()&&n>0&&n<1000000);(n*1000).toInt()}
@@ -223,7 +224,7 @@ internal data class AssetDiscoveredDevice(val kind:HardwareKind,val name:String,
         return when(kind){
             AssetKind.VEHICLE->if(vehicle==null)AssetCommand.AddVehicle(VehicleAsset(name=n,brand=brand,model=model,nominalMv=scaled(voltage),odometerBaselineMeters=odometerMeters(),createdAt=now))else AssetCommand.EditVehicle(vehicle.copy(name=n,brand=brand,model=model,nominalMv=scaled(voltage)))
             AssetKind.BATTERY->if(battery==null)AssetCommand.AddBattery(BatteryAsset(name=n,brand=brand,model=model,chemistry=chemistry,nominalMv=scaled(voltage),ratedMah=scaled(capacity),nominalWh=scaled(nominalEnergy),series=series.trim().takeIf{it.isNotEmpty()}?.toInt(),parallel=parallel.trim().takeIf{it.isNotEmpty()}?.toInt(),manufacturedAt=date(manufactured),enabledAt=date(enabledAt),createdAt=now))else AssetCommand.EditBattery(battery.copy(name=n,brand=brand,model=model,chemistry=chemistry,nominalMv=scaled(voltage),ratedMah=scaled(capacity),nominalWh=scaled(nominalEnergy),series=series.trim().takeIf{it.isNotEmpty()}?.toInt(),parallel=parallel.trim().takeIf{it.isNotEmpty()}?.toInt(),manufacturedAt=date(manufactured),enabledAt=date(enabledAt)))
-            AssetKind.DEVICE->if(device==null)AssetCommand.AddDevice(DeviceAsset(kind=hardware,name=n,protocol=protocol,bluetoothAddress=address.trim().takeIf{it.isNotEmpty()},createdAt=now))else AssetCommand.EditDevice(device.copy(name=n,protocol=protocol))
+            AssetKind.DEVICE->if(device==null)AssetCommand.AddDevice(DeviceAsset(kind=hardware,name=n,protocol=if(hardware==HardwareKind.BMS)family.name else protocol,bluetoothAddress=address.trim().takeIf{it.isNotEmpty()},createdAt=now))else AssetCommand.EditDevice(device.copy(name=n,protocol=protocol))
         }
     }
     AlertDialog(onDismissRequest=onDismiss,title={Text(if(ref==null)"添加档案" else "编辑档案")},text={
@@ -247,12 +248,18 @@ internal data class AssetDiscoveredDevice(val kind:HardwareKind,val name:String,
             if(kind==AssetKind.DEVICE){
                 if(device==null&&discovered.isNotEmpty())DeviceDisclosure("从已扫描设备填写","请确认自己的硬件"){
                     discovered.distinctBy{it.kind to it.address}.forEach{candidate->DeviceLink(candidate.name,candidate.kind.label()+" · "+candidate.address.takeLast(5)){
-                        hardware=candidate.kind;name=candidate.name;address=candidate.address
+                        hardware=candidate.kind;name=candidate.name;address=candidate.address;candidate.familyHint?.let{family=it}
                     }}
                 }
                 if(device==null)HardwareKind.entries.forEach{h->Row(verticalAlignment=Alignment.CenterVertically){RadioButton(hardware==h,{hardware=h});Text(h.label())}}
                 else Text(device.kind.label())
-                OutlinedTextField(protocol,{protocol=it},label={Text("协议说明（可选）")},singleLine=true)
+                if(hardware==HardwareKind.BMS&&device==null){
+                    Text("保护板品牌",fontSize=12.sp)
+                    listOf(BmsFamily.ANT,BmsFamily.JBD).forEach{f->Row(verticalAlignment=Alignment.CenterVertically){
+                        RadioButton(family==f,{family=f});Text(f.title)
+                    }}
+                    Text("实际连接时核验只读协议响应",fontSize=11.sp)
+                }else OutlinedTextField(protocol,{protocol=it},label={Text("协议说明（可选）")},singleLine=true,enabled=hardware!=HardwareKind.BMS)
                 OutlinedTextField(address,{address=it},label={Text("已验证蓝牙标识（可选）")},singleLine=true,enabled=device==null)
                 Text("仅保存档案，不发送指令",fontSize=11.sp)
             }

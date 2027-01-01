@@ -18,8 +18,8 @@ import androidx.lifecycle.Observer
 import java.util.UUID
 import kotlin.math.abs
 
-data class Device(val name:String,val address:String,val rssi:Int)
-data class Dashboard(val status:String="未连接",val devices:List<Device> = emptyList(),val battery:Battery?=null,val batteryAt:Long=0,val speed:Double?=null,val gpsAt:Long=0,val km:Double=0.0,val wh:Double=0.0,val pairedKm:Double=0.0,val active:Boolean=false,val chosen:String?=null,val gpsStatus:String="未启动",val history:List<LivePoint> = emptyList(),val logs:AntLogPage=AntLogPage(),val session:SessionRecord?=null,val pack:String?=null,val reminders:Set<Reminder> = emptySet(),val overlay:Boolean=false,val overlayStatus:String="",val diagnostics:AntDiagnostics=AntDiagnostics(),val antChannel:AntChannel=AntChannel.STANDARD,val speedSource:SpeedSource?=null,val aaConnected:Boolean=false,val recording:Boolean=false,val peakKw:Double?=null,val tripLive:SessionRecord?=null,val rideEndReason:String?=null,val estimate:SpeedReading?=null,val extendedHistory:List<LiveDetailPoint> = emptyList())
+data class Device(val name:String,val address:String,val rssi:Int,val familyHint:BmsFamily?=null)
+data class Dashboard(val status:String="未连接",val devices:List<Device> = emptyList(),val battery:Battery?=null,val batteryAt:Long=0,val speed:Double?=null,val gpsAt:Long=0,val km:Double=0.0,val wh:Double=0.0,val pairedKm:Double=0.0,val active:Boolean=false,val chosen:String?=null,val gpsStatus:String="未启动",val history:List<LivePoint> = emptyList(),val logs:AntLogPage=AntLogPage(),val session:SessionRecord?=null,val pack:String?=null,val reminders:Set<Reminder> = emptySet(),val overlay:Boolean=false,val overlayStatus:String="",val diagnostics:AntDiagnostics=AntDiagnostics(),val antChannel:AntChannel=AntChannel.STANDARD,val speedSource:SpeedSource?=null,val aaConnected:Boolean=false,val recording:Boolean=false,val peakKw:Double?=null,val tripLive:SessionRecord?=null,val rideEndReason:String?=null,val estimate:SpeedReading?=null,val extendedHistory:List<LiveDetailPoint> = emptyList(),val bmsFamily:BmsFamily=BmsFamily.ANT,val bmsFamilyVerified:Boolean=false,val bmsHardwareVersion:String?=null)
 @SuppressLint("MissingPermission")
 class MonitorService:Service(){
     companion object {
@@ -164,7 +164,7 @@ class MonitorService:Service(){
     private var transportFailures=0;private var protocolFailures=0
     private var sleepingStop=false
     private var snapshotFrame:ByteArray?=null;private var snapshotWall=0L;private var snapshotAt=0L
-    private fun flushSnapshot(){val frame=snapshotFrame?:return;BatterySnapshotStore.save(this,packKey,frame,snapshotWall);snapshotFrame=null}
+    private fun flushSnapshot(){val frame=snapshotFrame?:return;BatterySnapshotStore.save(this,packKey,frame,snapshotWall,lastBattery);snapshotFrame=null}
     private fun gpsMode()=GpsMode.parse(prefs.getString("gps_mode",null))
     private fun manualWake()=RecordMode.parse(prefs.getString("record_mode",null))==RecordMode.MANUAL&&manualRide.value
     private val tracker=SessionTracker()
@@ -245,7 +245,7 @@ class MonitorService:Service(){
             val capacitySample=if(b!=null&&k!=null&&lastPhysicalWall>0L&&d.batteryAt==lastBatteryAt&&!lastPhysicalClockConflict)MeasureSample(d.batteryAt,lastPhysicalWall,b,historySpeed,allow)else null
             if(capacitySample!=null&&k!=null)AdvancedStore.sample(this@MonitorService,k,capacitySample,observed)else AdvancedStore.pause(this@MonitorService)
             val rideSpeed=RideSpeedSample.measured(speed,t)
-            val sample=if(b!=null&&k!=null)SessionSample(k,t,wall,rideSpeed?.kmh,b.power.toDouble(),b.current,b.soc,b.delta,(b.temperatures+listOf(b.mos,b.balanceTemp)).maxOrNull()?:b.mos,rideSpeed?.source,b.counters.chargeAh,b.counters.dischargeAh,b.voltage,b.remaining,routeFix?.takeIf{routeEnabled&&allow&&t-routeFixElapsed in 0..2999},b.counters.chargeSeconds,historySpeed?.takeIf{kotlin.math.abs(it.at-d.batteryAt)<=1500}?.let{d.batteryAt}) else null
+            val sample=if(b!=null&&k!=null)SessionSample(k,t,wall,rideSpeed?.kmh,b.power.toDouble(),b.current,b.soc,b.delta,b.maxTemperature?:BMS_UNKNOWN_TEMPERATURE,rideSpeed?.source,b.counters.chargeAh,b.counters.dischargeAh,b.voltage,b.remaining,routeFix?.takeIf{routeEnabled&&allow&&t-routeFixElapsed in 0..2999},b.counters.chargeSeconds,historySpeed?.takeIf{kotlin.math.abs(it.at-d.batteryAt)<=1500}?.let{d.batteryAt}) else null
             val logPoints=if(b!=null&&k!=null&&lastBatteryAt==d.batteryAt&&lastBattery==b&&lastPhysicalWall>0L&&!lastPhysicalClockConflict)
                 batteryLog.step(k,d.batteryAt,lastPhysicalWall,b,lastPhysicalSpeed,allow)
                 else {resetBatteryLog(BatteryLogRecoveryReason.SAMPLE_UNAVAILABLE);emptyList()}
@@ -327,7 +327,7 @@ class MonitorService:Service(){
                     display.range(DynamicRange.overall(profile,history).consumption,alertPrefs)
                 }
             }
-            val extended=LiveDetailPoint(t,wall,speed?.kmh,b?.power?.toDouble()?.div(1000),b?.voltage,b?.current,b?.soc?.toDouble(),b?.remaining,b?.delta?.toDouble(),b?.let{(it.temperatures+listOf(it.mos,it.balanceTemp)).maxOrNull()?.toDouble()},b?.mos?.toDouble())
+            val extended=LiveDetailPoint(t,wall,speed?.kmh,b?.power?.toDouble()?.div(1000),b?.voltage,b?.current,b?.soc?.toDouble(),b?.remaining,b?.delta?.toDouble(),b?.maxTemperature?.toDouble(),b?.mosTemperature?.toDouble())
             data.update{v->v.copy(extendedHistory=LiveDetail.append(if(v.pack==k)v.extendedHistory else emptyList(),extended),history=LiveHistory.append(v.history,LiveHistory.sample(if(lastPhysicalClockConflict)v.copy(battery=null,batteryAt=0)else v,t)),session=charges?.present?:tracker.active,tripLive=tracker.liveRide,pack=k,reminders=warning.active)}
             if(presenceDiagnosticGeneration.isNotEmpty()&&!SmartPresence.windowValid(this@MonitorService,presenceDiagnosticGeneration))presenceDiagnosticGeneration=""
             if(presenceDiagnosticGeneration.isNotEmpty()){
@@ -362,7 +362,9 @@ class MonitorService:Service(){
             handler.postDelayed(this,1000L)
         }
     }
-    private val bmsDriver=checkNotNull(BmsReadDrivers.open(BmsFamily.ANT))
+    private var bmsDriver:BmsReadDriver=AntReadDriver()
+    private var bmsFamily=BmsFamily.ANT
+    private var jbdRequestAt=0L;private var jbdSubscribedAt=0L
     private var logIndex:Int?=null;private var logSentAt=0L;private var lastWriteWasLog=false
     private val prefs get()=getSharedPreferences("motodash",MODE_PRIVATE)
     private fun now()=SystemClock.elapsedRealtime()
@@ -370,7 +372,7 @@ class MonitorService:Service(){
     private fun diag(transform:(AntDiagnostics)->AntDiagnostics)=data.update{it.copy(diagnostics=transform(it.diagnostics))}
     private fun permission(p:String)=checkSelfPermission(p)==PackageManager.PERMISSION_GRANTED
     override fun onBind(intent:Intent?)=null
-    override fun onCreate(){ super.onCreate(); SessionStore.load(this);ChargeBills.load(this);NoticeCenter.load(this);NoticePublisher.prepare(this); data.update { it.copy(chosen=prefs.getString("address",null)) }; getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("monitor","实时仪表",NotificationManager.IMPORTANCE_LOW));getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("battery_reminders","电池自定义提醒",NotificationManager.IMPORTANCE_DEFAULT)) }
+    override fun onCreate(){ super.onCreate(); SessionStore.load(this);ChargeBills.load(this);NoticeCenter.load(this);NoticePublisher.prepare(this); data.update { it.copy(chosen=prefs.getString("address",null),bmsFamily=BmsDeviceProfile.saved(this,prefs.getString("address",null))) }; getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("monitor","实时仪表",NotificationManager.IMPORTANCE_LOW));getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("battery_reminders","电池自定义提醒",NotificationManager.IMPORTANCE_DEFAULT)) }
     private fun startMonitor(resumeVehicle:Boolean=true):Boolean {
         if(foreground)return true
         val bt=if(Build.VERSION.SDK_INT>=31) permission(Manifest.permission.BLUETOOTH_CONNECT)&&permission(Manifest.permission.BLUETOOTH_SCAN) else permission(Manifest.permission.ACCESS_FINE_LOCATION)
@@ -397,7 +399,7 @@ class MonitorService:Service(){
             OVERLAY_ON -> {if(foreground){overlay.show();overlay.render(data.value,now())}else stopSelf();return START_NOT_STICKY}
             OVERLAY_OFF -> {overlay.hide();if(!foreground)stopSelf();return START_NOT_STICKY}
             LOG_READ -> {
-                if(ready&&lastBatteryAt>0&&now()-lastBatteryAt in 0..3000&&!data.value.logs.running){
+                if(bmsFamily==BmsFamily.ANT&&ready&&lastBatteryAt>0&&now()-lastBatteryAt in 0..3000&&!data.value.logs.running){
                     logIndex=null;logSentAt=0
                     val args=intent.getStringExtra("address").orEmpty().split(":")
                     val start=args.getOrNull(0)?.toIntOrNull()?:1
@@ -469,7 +471,7 @@ class MonitorService:Service(){
         if(intent?.action==SCAN||intent?.action==CONNECT)presenceOwned=false
         when(intent?.action){
             SCAN -> scan()
-            CONNECT -> intent.getStringExtra("address")?.let{selectAddress(it,intent.getStringExtra("ant_channel"),"MANUAL")}
+            CONNECT -> intent.getStringExtra("address")?.let{selectAddress(it,intent.getStringExtra("ant_channel"),"MANUAL",intent.getStringExtra("bms_family")?.let{raw->BmsFamily.entries.firstOrNull{f->f.name==raw}})}
         }
         return START_NOT_STICKY
     }
@@ -477,22 +479,29 @@ class MonitorService:Service(){
         diag{it.copy(events=(it.events+"BMS_REQUEST source=$source result=$result generation=$generation").takeLast(40))}
         collectorLog("BMS_REQUEST source=$source result=$result generation=$generation")
     }
-    private fun selectAddress(target:String,channel:String?,source:String){
+    private fun selectAddress(target:String,channel:String?,source:String,requestedFamily:BmsFamily?=null){
         if(!AssetSwitchCoordinator.bmsAllowed(this,target)){status("BMS 必须先绑定到当前监控电池");return}
         val pack=SessionStore.pack(target)
+        val assigned=BmsDeviceProfile.assetFamily(this,target)
+        if(assigned!=null&&requestedFamily!=null&&assigned!=requestedFamily){status("保护板品牌与资产绑定不符 · 请先核验设备档案");return}
+        val selectedFamily=requestedFamily?:BmsDeviceProfile.saved(this,target)
+        if(BmsReadDrivers.open(selectedFamily)==null){status("此保护板协议尚未支持");return}
         val selectedChannel=AntChannel.parse(channel?:prefs.getString("ant_channel_"+pack,null))
-        if(AutoWakePolicy.reuseBms(target,address,selectedChannel,antChannel,gatt!=null,bmsRetryPending)){
+        if(selectedFamily==bmsFamily&&AutoWakePolicy.reuseBms(target,address,selectedChannel,antChannel,gatt!=null,bmsRetryPending)){
             bmsRequestEvent(source,if(bmsRetryPending)"REUSE_BACKOFF" else if(lastBatteryAt>0)"REUSE_LINK" else "REUSE_INITIALIZING")
             return
         }
         val sameTarget=address?.equals(target,true)==true
         bmsRequestEvent(source,if(sameTarget&&selectedChannel!=antChannel)"CHANGE_CHANNEL" else "START")
-        if(address!=null&&!sameTarget){cancelPresenceWindow();presenceDiagnosticGeneration=""}
-        if(!sameTarget){chargeTrackers.values.forEach{it.invalidateInterval()?.let(::saveCharge)};AdvancedStore.invalidateAllIntervals(this);finishSession("连接目标变更")}
+        val familyChanged=selectedFamily!=bmsFamily
+        if(address!=null&&(!sameTarget||familyChanged)){cancelPresenceWindow();presenceDiagnosticGeneration=""}
+        if(!sameTarget||familyChanged){chargeTrackers.values.forEach{it.invalidateInterval()?.let(::saveCharge)};AdvancedStore.invalidateAllIntervals(this);finishSession("连接目标变更")}
         address=target;hasConnectionTarget.value=true;retry=0;profileIndex=0;snapshotAt=0L;reconnectSleeping=false;transportFailures=0;protocolFailures=0;sleepingStop=false;gpsPolicy.reset();missingSince=null
+        if(familyChanged){closeLink();bmsFamily=selectedFamily;bmsDriver=checkNotNull(BmsReadDrivers.open(selectedFamily))}
         antChannel=selectedChannel
         preferredRoute=prefs.getString("ant_route_"+pack+"_"+antChannel.name,null)
-        data.update{d->d.copy(logs=AntLogPage(),chosen=target,antChannel=antChannel)}
+        data.update{d->d.copy(logs=AntLogPage(),chosen=target,antChannel=antChannel,bmsFamily=selectedFamily,bmsFamilyVerified=false,bmsHardwareVersion=null)}
+        BmsDeviceProfile.save(this,target,selectedFamily)
         prefs.edit().putString("address",target).putString("ant_channel_"+pack,antChannel.name).apply()
         connect()
     }
@@ -505,16 +514,20 @@ class MonitorService:Service(){
         val cb=object:ScanCallback(){
             override fun onScanResult(type:Int,r:ScanResult){handler.post{
                 if(scanSession!==this)return@post
-                val name=r.scanRecord?.deviceName ?: runCatching { r.device.name }.getOrNull() ?: return@post
-                if(!bmsDriver.matchesAdvertisement(name))return@post
-                val d=Device(name.trim(),r.device.address,r.rssi)
+                val name=r.scanRecord?.deviceName ?: runCatching { r.device.name }.getOrNull()
+                val advertised=r.scanRecord?.serviceUuids.orEmpty().map{it.uuid}
+                val hint=BmsDiscovery.hint(name.orEmpty())
+                // Unnamed unrelated peripherals are not candidates. Named devices
+                // may be manually identified, even when their advertisement omits a UUID.
+                if(name.isNullOrBlank()&&advertised.none{it==SERVICE||it==JbdProtocol.SERVICE_UUID})return@post
+                val d=Device(name?.trim()?.takeIf{it.isNotBlank()}?:"未命名蓝牙设备",r.device.address,r.rssi,hint)
                 data.update{it.copy(devices=(it.devices.filterNot{old->old.address==d.address}+d).sortedByDescending{v->v.rssi})}
             }}
             override fun onScanFailed(errorCode:Int){handler.post{if(scanSession===this){stopScan();status("扫描失败 $errorCode")}}}
         }
         scanSession=cb;scanning=true
         try{scanner.startScan(null,ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),cb)}catch(e:Exception){stopScan();status("无法扫描蓝牙");return}
-        handler.postDelayed({if(scanSession===cb){stopScan();status(if(data.value.devices.isEmpty())"未发现蚂蚁设备" else "请选择保护板")}},10000)
+        handler.postDelayed({if(scanSession===cb){stopScan();status(if(data.value.devices.isEmpty())"未发现保护板候选设备" else "请选择保护板")}},10000)
     }
     private fun stopScan(){val cb=scanSession;scanSession=null;if(scanning&&cb!=null)runCatching{adapter.bluetoothLeScanner?.stopScan(cb)};scanning=false}
     private fun stopLogs(message:String){logIndex=null;logSentAt=0;data.update{it.copy(logs=it.logs.stop(message))}}
@@ -531,7 +544,7 @@ class MonitorService:Service(){
         bmsRetryPending=false
         handler.removeCallbacks(flushAdmission);admission.finish()
         pauseCharge();AdvancedStore.pause(this);resetBatteryLog(if(gatt!=null)BatteryLogRecoveryReason.TRANSPORT_CLOSED else BatteryLogRecoveryReason.SAMPLE_UNAVAILABLE);BatteryEngineStore.pause(this)
-        flushSnapshot();generation++;pendingAt=0L;waitingMtu=false;profile=null;route=null;notifyCharacteristic=null;infoPending=false;linkRx=0;linkWrites=0
+        flushSnapshot();generation++;pendingAt=0L;jbdRequestAt=0L;jbdSubscribedAt=0L;waitingMtu=false;profile=null;route=null;notifyCharacteristic=null;infoPending=false;linkRx=0;linkWrites=0
         val resume=allowRideResume&&rideGate.admitted&&tracker.liveRide!=null&&(if(AssetCaptureRuntime.ENABLED)tracker.liveRide?.pack==packKey else address?.let{SessionStore.pack(it)}==packKey)
         if(resume){
             tracker.step(null,keepRide=true).forEach{saveCaptured(it.record,it.point)}
@@ -540,7 +553,7 @@ class MonitorService:Service(){
         }else finishSession(if(allowRideResume)"连接中断" else "监控停止或切换设备")
         stopLogs("连接断开，保留已读取记录");ready=false;pending=false;lastWriteWasLog=false;characteristic=null;bmsDriver.clear();lastBattery=null;lastBatteryAt=0;lastPhysicalSpeed=null;lastPhysicalWall=0L;lastPhysicalClockConflict=false;lastPhysicalChargeObservation=null
         AssetCaptureRuntime.close(assetBms);assetBms=null
-        val old=gatt;gatt=null;runCatching{old?.disconnect();old?.close()};data.update{it.copy(battery=null,batteryAt=0)}
+        val old=gatt;gatt=null;runCatching{old?.disconnect();old?.close()};data.update{it.copy(battery=null,batteryAt=0,bmsFamilyVerified=false,bmsHardwareVersion=null)}
     }
     private fun connect(){
         reconnectSleeping=false;stopScan();closeLink(allowRideResume=true);val addr=address?:return
@@ -550,14 +563,14 @@ class MonitorService:Service(){
         }
         packKey=AssetCaptureRuntime.pack(assetBms,SessionStore.pack(addr))
         data.update{it.copy(pack=packKey,extendedHistory=if(it.pack==packKey)it.extendedHistory else emptyList())}
-        status("连接中… · "+antChannel.title)
+        status("连接中… · "+if(bmsFamily==BmsFamily.ANT)antChannel.title else bmsFamily.title)
         diag{it.copy(attempts=it.attempts+1,stage="CONNECT",mtu=null,properties="",profile="",linkNotifications=0,linkWriteCallbacks=0,subscription="",services="")}
         try{gatt=adapter.getRemoteDevice(addr).connectGatt(this,false,callback,BluetoothDevice.TRANSPORT_LE)}catch(e:Exception){fail("连接失败");return}
         val attempt=gatt;if(attempt==null){fail("连接未建立");return};handler.postDelayed({if(gatt===attempt&&!ready)fail("连接超时")},15000)
     }
     private fun fail(s:String,advance:Boolean=false){
         val detail=data.value.diagnostics
-        val probe=advance&&lastBatteryAt==0L
+        val probe=advance&&lastBatteryAt==0L&&bmsFamily==BmsFamily.ANT
         if(probe)profileIndex=(profileIndex+1)%1024
         closeLink(allowRideResume=true);status(s);diag{it.copy(failures=it.failures+1,lastFailure=s,stage="FAILED",events=(it.events+"失败: ${detail.profile} · RX=${detail.linkNotifications} · ACK=${detail.linkWriteCallbacks} · $s").takeLast(40))};val target=address?:return
         val token=generation
@@ -616,6 +629,24 @@ class MonitorService:Service(){
         }}
         override fun onServicesDiscovered(g:BluetoothGatt,status:Int){handler.post{
             if(gatt!==g)return@post
+            if(bmsFamily==BmsFamily.JBD){
+                val service=g.getService(JbdProtocol.SERVICE_UUID)
+                val tx=service?.getCharacteristic(JbdProtocol.WRITE_UUID)
+                val rx=service?.getCharacteristic(JbdProtocol.NOTIFY_UUID)
+                val d=rx?.getDescriptor(CCC)
+                val write=tx!=null&&tx.properties and (BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE)!=0
+                val notify=rx!=null&&rx.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY!=0
+                if(status!=BluetoothGatt.GATT_SUCCESS||tx==null||rx==null||d==null||!write||!notify){
+                    fail("JBD 只读服务未核验 · 请核对保护板品牌");return@post
+                }
+                characteristic=tx;notifyCharacteristic=rx
+                diag{it.copy(stage="SUBSCRIBE",profile="JBD FF00/FF02→FF01",properties="TX:0x"+tx.properties.toString(16)+" RX:0x"+rx.properties.toString(16),subscription="NOTIFY",candidateCount=1,services="FF00/FF01/FF02")}
+                if(!runCatching{g.setCharacteristicNotification(rx,true)}.getOrDefault(false)){fail("JBD 通知订阅失败");return@post}
+                val v=BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                val ok=runCatching{if(Build.VERSION.SDK_INT>=33)g.writeDescriptor(d,v)==BluetoothStatusCodes.SUCCESS else {d.value=v;g.writeDescriptor(d)}}.getOrDefault(false)
+                if(!ok)fail("JBD 通知订阅失败")
+                return@post
+            }
             val service=g.getService(SERVICE)
             val ids=listOf(0xffe1,0xfff1,0xfff2,0xfff3,0xfff4,0xfff5,0xfff6)
             val features=ids.mapNotNull{id->service?.getCharacteristic(characteristicId(id))?.let{q->AntGattFeature(id,q.properties,q.getDescriptor(CCC)!=null)}}
@@ -639,9 +670,10 @@ class MonitorService:Service(){
             if(gatt!==g||d.uuid!=CCC||d.characteristic.uuid!=notifyCharacteristic?.uuid)return@post
             if(status!=BluetoothGatt.GATT_SUCCESS){fail("通知订阅失败 · GATT $status",true);return@post}
             if(ready)return@post
-            ready=true;infoPending=route?.tx==0xffe1
+            ready=true;infoPending=bmsFamily==BmsFamily.ANT&&route?.tx==0xffe1
             diag{it.copy(stage="READ")}
-            this@MonitorService.status("等待 BMS 响应 · "+route?.label.orEmpty())
+            this@MonitorService.status("等待 BMS 响应 · "+(if(bmsFamily==BmsFamily.JBD)"JBD 实验性" else route?.label.orEmpty()))
+            if(bmsFamily==BmsFamily.JBD){jbdSubscribedAt=now();handler.postDelayed({poll(g)},350);return@post}
             handler.postDelayed({if(gatt===g&&lastBatteryAt==0L&&linkRx==0L)fail("当前通道无 BLE 通知 · 尝试其他读取模式",true)},6500)
             handler.postDelayed({if(gatt===g&&lastBatteryAt==0L)fail(if(linkRx==0L)"无 BLE 通知 · 尝试其他读取模式" else "收到通知但无有效实时帧 · 尝试其他读取模式",true)},12000)
             handler.postDelayed({poll(g)},350)
@@ -658,6 +690,7 @@ class MonitorService:Service(){
     private fun poll(g:BluetoothGatt){
         if(gatt!==g||!ready)return
         val c=characteristic?:return
+        if(bmsFamily==BmsFamily.JBD){pollJbd(g,c);return}
         val mode=profile?:return
         val writeType=if(mode.noResponse)BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE else BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
         val t=now()
@@ -681,11 +714,35 @@ class MonitorService:Service(){
         }
         handler.postDelayed({poll(g)},750)
     }
+    private fun pollJbd(g:BluetoothGatt,c:BluetoothGattCharacteristic){
+        val driver=bmsDriver as? JbdReadDriver?:return
+        val t=now()
+        if(lastBatteryAt==0L&&t-jbdSubscribedAt>12000L||lastBatteryAt>0L&&t-lastBatteryAt>6000L){fail("JBD 未收到完整有效实时数据 · 重连中");return}
+        if(pending&&t-pendingAt>=2000L){fail("JBD 读请求写回调超时");return}
+        if(driver.awaiting&&t-jbdRequestAt>=2000L){
+            if(driver.waitingForInfo&&!pending){
+                driver.abandonInfo()
+                diag{it.copy(events=(it.events+"JBD 设备信息读取超时 · 可选字段不可用").takeLast(40))}
+            }else{fail("JBD 只读响应超时 · 请检查型号及是否需要厂商授权");return}
+        }
+        if(!pending&&!driver.awaiting){
+            val operation=driver.nextOperation()
+            val req=driver.request(operation)?:run{fail("JBD 读取状态异常");return}
+            val writeType=if(c.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE!=0)
+                BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE else BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            jbdRequestAt=t;pending=true;pendingAt=t
+            diag{it.packet(t,"TX JBD FF02",req).copy(requests=it.requests+1)}
+            val ok=runCatching{if(Build.VERSION.SDK_INT>=33)g.writeCharacteristic(c,req,writeType)==BluetoothStatusCodes.SUCCESS else {c.writeType=writeType;c.value=req;g.writeCharacteristic(c)}}.getOrDefault(false)
+            if(!ok){fail("JBD 读取请求被系统拒绝");return}
+        }
+        handler.postDelayed({poll(g)},500)
+    }
     private fun receive(g:BluetoothGatt,c:BluetoothGattCharacteristic,value:ByteArray){handler.post{
         if(gatt!==g||c.uuid!=notifyCharacteristic?.uuid)return@post
         if(!AssetCaptureRuntime.accepts(assetBms,System.currentTimeMillis()))return@post
-        linkRx++;diag{it.packet(now(),"RX "+route?.rx?.toString(16).orEmpty(),value).copy(notifications=it.notifications+1,linkNotifications=linkRx)}
+        linkRx++;diag{it.packet(now(),"RX "+(if(bmsFamily==BmsFamily.JBD)"JBD FF01" else route?.rx?.toString(16).orEmpty()),value).copy(notifications=it.notifications+1,linkNotifications=linkRx)}
         for(message in bmsDriver.receive(value)){
+            if(message is BmsReadFrame.JbdInfo){data.update{it.copy(bmsHardwareVersion=message.hardwareVersion)};continue}
             if(message is BmsReadFrame.AntHistory){
                 val log=message.log
                 if(log!=null&&log.index==logIndex&&data.value.logs.running){
@@ -764,7 +821,7 @@ class MonitorService:Service(){
         val qualified=modelPack?.let{BatteryEngineStore.load(this,it)}?.let{it.verifiedIn&&it.verifiedOut&&it.last==engineSample}==true
         lastPhysicalChargeObservation=source?.let{ChargeCounterObservation(it,boot,qualified)}
         if(snapshotAt==0L||t-snapshotAt>=10000L){flushSnapshot();snapshotAt=t}
-        data.update{it.copy(battery=b,batteryAt=t,status="BMS 已连接")}
+        data.update{it.copy(battery=b,batteryAt=t,status="BMS 已连接",bmsFamilyVerified=true)}
     }
     private val listener=LocationListener{l->
         val now=now();val t=l.elapsedRealtimeNanos/1000000

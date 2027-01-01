@@ -214,7 +214,7 @@ internal object AssetSwitchCoordinator{
             if(oldScope!=NiuVehicleScope.selected(c))NiuAutoSession.revokeRuntime("车辆绑定切换 · 原运行授权已结束")
             val p=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
             MonitorService.verifiedVehicleSpeed.value=null
-            MonitorService.data.value=Dashboard(chosen=p.getString("address",null),status="资产已选择 · 等待连接")
+            MonitorService.data.value=Dashboard(chosen=p.getString("address",null),status="资产已选择 · 等待连接",bmsFamily=BmsDeviceProfile.saved(c,p.getString("address",null)))
             VehicleProbeService.state.value=VehicleState(selectedAddress=p.getString(VehicleProbeService.SAVED_ADDRESS,null),selectedName=p.getString(VehicleProbeService.SAVED_NAME,null))
             Result.success(next)
         }catch(e:Throwable){Result.failure(e)}finally{busy.set(false);AssetOperationFence.leave(AssetOperationFence.Owner.SWITCH)}

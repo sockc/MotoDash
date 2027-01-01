@@ -142,7 +142,7 @@ internal val DeviceStatusGroupWidth=DeviceStatusItemWidth*3
 @Composable internal fun DeviceStatusIcons(d:Dashboard,v:VehicleState,live:Boolean,onDevice:(String)->Unit,tagPrefix:String){
     val items=listOf(
         Triple("vehicle","原车车辆",DevicePresentation.vehicle(v)),
-        Triple("bms","蚂蚁 BMS",DevicePresentation.bms(d,live)),
+        Triple("bms",if(d.bmsFamily==BmsFamily.ANT)"蚂蚁 BMS" else d.bmsFamily.title,DevicePresentation.bms(d,live)),
         Triple("aa","Android Auto",DevicePresentation.aa(d.aaConnected))
     )
     Row(verticalAlignment=Alignment.CenterVertically){

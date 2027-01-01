@@ -36,7 +36,7 @@ class DeviceOverviewTest{
                 val scroll=rememberScrollState()
                 Column(Modifier.fillMaxSize().verticalScroll(scroll)){
                     DeviceOverview(d,VehicleState(),d.status=="BMS 已连接",DashboardSettings(),{},
-                        {scanCount++},{addr,channel->connected=addr;assertEquals(AntChannel.A,channel)},{stopCount++},{act,_->vehicleAction=act},0L,{aaNavigation++},parentScroll=scroll)
+                        {scanCount++},{addr,channel,_->connected=addr;assertEquals(AntChannel.A,channel)},{stopCount++},{act,_->vehicleAction=act},0L,{aaNavigation++},parentScroll=scroll)
                 }
             }
         }
@@ -94,7 +94,7 @@ class DeviceOverviewTest{
                 val scroll=rememberScrollState()
                 Column(Modifier.fillMaxSize().verticalScroll(scroll)){
                     DeviceOverview(Dashboard(),VehicleState(),false,settings,{settings=it;updates++},
-                        {},{_,_->},{},{_,_->},0L,{},parentScroll=scroll)
+                        {},{_,_,_->},{},{_,_->},0L,{},parentScroll=scroll)
                 }
             }
         }
