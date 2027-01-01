@@ -77,18 +77,41 @@ internal object NoticePrefs {
     fun reminderKind(r:Reminder)=when(r){Reminder.DELTA->NoticeKind.DELTA;Reminder.TEMP->NoticeKind.TEMP;Reminder.SOC->NoticeKind.SOC_LOW}
     fun reminderDurations(c:Context)=Reminder.entries.associateWith{duration(c,reminderKind(it))*1000L}
 }
+/** A durable reconciliation row is the source of this notice. Legacy telemetry observation
+ * notices remain pointers to raw evidence; do not mistake either pointer for an accounting write. */
+internal enum class CounterNoticeCategory{UNCLASSIFIED,CHARGE,PARKING,REFERENCE,RESET,MISMATCH}
+internal data class CounterNoticeEvidence(
+    val reference:String,val category:CounterNoticeCategory,val firstAt:Long,val lastAt:Long,
+    val recoveredInAh:Double?,val recoveredOutAh:Double?
+){
+    val valid get()=reference.matches(Regex("[a-f0-9]{24,64}"))&&firstAt>0&&lastAt>firstAt&&
+        listOf(recoveredInAh,recoveredOutAh).all{it==null||it.isFinite()&&it>=0}
+    val accounted get()=category in setOf(CounterNoticeCategory.UNCLASSIFIED,CounterNoticeCategory.CHARGE,CounterNoticeCategory.PARKING)
+    val level get()=if(category==CounterNoticeCategory.MISMATCH)NoticeLevel.WARNING else NoticeLevel.DATA
+    fun noticeId(pack:String)=SharedEvidence.eventId(pack,firstAt,"rc6_counter|"+reference)
+    fun encode()=JSONObject().put("reference",reference).put("category",category.name)
+        .put("first",firstAt).put("last",lastAt).put("inAh",recoveredInAh?:JSONObject.NULL).put("outAh",recoveredOutAh?:JSONObject.NULL)
+    companion object{
+        fun decode(o:JSONObject):CounterNoticeEvidence{
+            fun quantity(key:String)=if(o.isNull(key))null else o.getDouble(key)
+            return CounterNoticeEvidence(o.getString("reference"),CounterNoticeCategory.valueOf(o.getString("category")),
+                o.getLong("first"),o.getLong("last"),quantity("inAh"),quantity("outAh")).also{require(it.valid)}
+        }
+    }
+}
 internal data class NoticeEntry(
     val id:String,val pack:String,val at:Long,val kind:NoticeKind,val title:String,val detail:String,
     val event:String?=null,val sessionId:String?=null,val activeKey:String?=null,val recovery:Boolean=false,
     val read:Boolean=false,val resolvedAt:Long?=null,val count:Int=1,val lastAt:Long=at,val lastSystemAt:Long?=null,
-    val systemStatus:String?=null,val lastAttemptAt:Long?=null,val mergedInto:String?=null,val classifiedLevel:NoticeLevel?=null
+    val systemStatus:String?=null,val lastAttemptAt:Long?=null,val mergedInto:String?=null,val classifiedLevel:NoticeLevel?=null,
+    val counterEvidence:CounterNoticeEvidence?=null
 ){
     // Category identifies the source; level describes this occurrence. Protection cannot be downgraded by metadata.
     val level get()=when{
         recovery->NoticeLevel.STATUS
         kind==NoticeKind.PROTECT->NoticeLevel.SEVERE
         kind==NoticeKind.WARNING&&NoticeRules.isSafetyFlag(event?:title)->NoticeLevel.SEVERE
-        kind==NoticeKind.COUNTER->if(NoticeRules.counterWarning(event?:title))NoticeLevel.WARNING else NoticeLevel.DATA
+        kind==NoticeKind.COUNTER->counterEvidence?.level?:if(NoticeRules.counterWarning(event?:title))NoticeLevel.WARNING else NoticeLevel.DATA
         classifiedLevel!=null->classifiedLevel
         kind in setOf(NoticeKind.WARNING,NoticeKind.DELTA,NoticeKind.TEMP,NoticeKind.SOC_LOW,NoticeKind.JUMP,NoticeKind.CAPACITY_CORRECTION,NoticeKind.RANGE_LOW,NoticeKind.DEVICE_LINK)->NoticeLevel.WARNING
         else->NoticeLevel.STATUS
@@ -106,12 +129,15 @@ internal data class NoticeEntry(
             val at=o.getLong("at")
             val id=o.getString("id");require(id.matches(Regex("[a-f0-9]{24}"))&&at>0)
             val pack=o.getString("pack");require(pack.isNotBlank()&&pack.length<=128)
-            return NoticeEntry(id,pack,at,NoticeKind.valueOf(o.getString("kind")),o.getString("title"),o.getString("detail"),string("event"),string("session"),string("active"),o.optBoolean("recovery"),o.optBoolean("read"),time("resolved"),o.optInt("count",1).coerceAtLeast(1),time("last")?:at,time("system"),string("systemStatus"),time("attempt"),string("mergedInto"),string("level")?.let{NoticeLevel.valueOf(it)})
+            val kind=NoticeKind.valueOf(o.getString("kind"))
+            val counter=o.optJSONObject("counter")?.let{CounterNoticeEvidence.decode(it)}
+            if(counter!=null)require(kind==NoticeKind.COUNTER&&counter.noticeId(pack)==id&&counter.lastAt==at)
+            return NoticeEntry(id,pack,at,kind,o.getString("title"),o.getString("detail"),string("event"),string("session"),string("active"),o.optBoolean("recovery"),o.optBoolean("read"),time("resolved"),o.optInt("count",1).coerceAtLeast(1),time("last")?:at,time("system"),string("systemStatus"),time("attempt"),string("mergedInto"),string("level")?.let{NoticeLevel.valueOf(it)},counter)
         }
     }
     fun encode()=JSONObject().put("id",id).put("pack",pack).put("at",at).put("kind",kind.name).put("title",title).put("detail",detail)
         .put("event",event.orEmpty()).put("session",sessionId.orEmpty()).put("active",activeKey.orEmpty()).put("recovery",recovery).put("read",read)
-        .put("resolved",resolvedAt?:0).put("count",count).put("last",lastAt).put("system",lastSystemAt?:0).put("systemStatus",systemStatus.orEmpty()).put("attempt",lastAttemptAt?:0).put("mergedInto",mergedInto.orEmpty()).put("level",classifiedLevel?.name.orEmpty())
+        .put("resolved",resolvedAt?:0).put("count",count).put("last",lastAt).put("system",lastSystemAt?:0).put("systemStatus",systemStatus.orEmpty()).put("attempt",lastAttemptAt?:0).put("mergedInto",mergedInto.orEmpty()).put("level",classifiedLevel?.name.orEmpty()).apply{counterEvidence?.let{put("counter",it.encode())}}
 }
 /** Normalize legacy low-SOC keys and only follow verified same-pack alias links.
  * Invalid or orphaned aliases become individually visible rather than hiding evidence. */
@@ -159,6 +185,39 @@ internal object NoticeRules {
     // Only an explicit reported BMS safety flag is elevated, not a custom threshold or guessed cause.
     fun isSafetyFlag(flag:String)=listOf("单体过压","单体欠压","单体高压","单体低压","总压过压","总压欠压","过温","高温","过流","短路").any{it in flag}
     fun normalCompensation(event:String?)=event?.startsWith("正常计数补偿")==true
+    fun isCounterCompensation(n:NoticeEntry)=n.kind==NoticeKind.COUNTER&&n.counterEvidence!=null
+    /** Create exactly one data record for one committed reconciliation event. Evidence-only
+     * rows are explicitly not compensated. No SOC or implied kWh is invented here. */
+    fun counterCompensation(pack:String,firstAt:Long,lastAt:Long,eventId:String,category:String,
+        recoveredInAh:Double?,recoveredOutAh:Double?,sessionId:String?=null):NoticeEntry?{
+        val cat=CounterNoticeCategory.entries.firstOrNull{it.name==category}?:return null
+        val e=CounterNoticeEvidence(eventId,cat,firstAt,lastAt,recoveredInAh,recoveredOutAh)
+        if(!e.valid||pack.isBlank()||pack.length>128)return null
+        if(e.accounted&&(recoveredInAh?:0.0)<=0.0&&(recoveredOutAh?:0.0)<=0.0)return null
+        val title=when(cat){
+            CounterNoticeCategory.UNCLASSIFIED->when{
+                (recoveredInAh?:0.0)>0&&(recoveredOutAh?:0.0)>0->"离线充放电数据已补偿 · 未分类"
+                (recoveredInAh?:0.0)>0->"离线充入数据已补偿 · 未分类"
+                else->"离线放电数据已补偿 · 未分类"
+            }
+            CounterNoticeCategory.CHARGE->"离线充电数据已补偿"
+            CounterNoticeCategory.PARKING->"停车耗电已核对"
+            CounterNoticeCategory.REFERENCE->"离线能量差额待核对"
+            CounterNoticeCategory.RESET->"BMS 累计计数器重置 · 建立新基准"
+            CounterNoticeCategory.MISMATCH->"BMS 计数变化异常 · 拒绝补偿"
+        }
+        val qty="充入 "+homeNum(recoveredInAh,3)+" Ah · 放出 "+homeNum(recoveredOutAh,3)+" Ah"
+        val detail=when(cat){
+            CounterNoticeCategory.UNCLASSIFIED->qty+"；外部充电、回收、骑行与停车归属未确认。"
+            CounterNoticeCategory.CHARGE->qty+"；关联计数补偿与已有充电证据。"
+            CounterNoticeCategory.PARKING->qty+"；关联已确认的停车证据。"
+            CounterNoticeCategory.REFERENCE->"仅保留核对证据，不计入实际耗电或充入。"
+            CounterNoticeCategory.RESET->"前后计数周期已分隔，不跨周期核算；不代表电池故障。"
+            CounterNoticeCategory.MISMATCH->"经核验的计数异常，保留证据；该异常未进入能量补偿。"
+        }
+        return NoticeEntry(e.noticeId(pack),pack,lastAt,NoticeKind.COUNTER,title,detail+"\n核对范围 "+homeTime(firstAt)+" → "+homeTime(lastAt),
+            sessionId=sessionId,read=e.level==NoticeLevel.DATA,counterEvidence=e)
+    }
     fun counterWarning(event:String)=event.startsWith("BMS 计数变化异常")
     fun flagKind(flag:String)=if(flag.startsWith("保护·"))NoticeKind.PROTECT else NoticeKind.WARNING
     fun raw(pack:String,p:BatteryLogPoint,chargeSessionId:String?=null):NoticeEntry?{
@@ -235,7 +294,7 @@ internal object NoticeCenter {
         val a=decodeBackup(old);val b=decodeBackup(new)
         val rows=(a+b).groupBy{it.id}.values.map{group->
             val first=group.first()
-            require(group.all{it.pack==first.pack&&(it.at==first.at||
+            require(group.all{it.pack==first.pack&&it.counterEvidence==first.counterEvidence&&(it.at==first.at||
                 first.sessionId!=null&&it.sessionId==first.sessionId&&it.kind==first.kind&&
                 it.event==null&&first.event==null&&it.activeKey==null&&first.activeKey==null&&
                 it.kind in setOf(NoticeKind.CHARGE_START,NoticeKind.CHARGE_PAUSE,NoticeKind.CHARGE_END,NoticeKind.CHARGE_TARGET,NoticeKind.CAPACITY_START,NoticeKind.CAPACITY_END,NoticeKind.RIDE_END))})
@@ -364,11 +423,18 @@ internal object NoticeCenter {
         save(c,listOf(entry)+s.rows.filterNot{it.id==id}.map{if(it.id in related&&it.kind in setOf(NoticeKind.JUMP,NoticeKind.CAPACITY_CORRECTION))it.copy(mergedInto=id)else it})
         if(send&&state.value.error==null)submitSystem(c,entry)
     }
-    fun raw(c:Context,pack:String,points:List<BatteryLogPoint>,chargeSessionId:String?=null){
+    /** Called only for newly committed counter reconciliation rows. The persistent ledger
+     * controls replay; notice retention is bounded and must never drive accounting. */
+    internal fun recordCounterCompensation(c:Context,pack:String,firstAt:Long,lastAt:Long,eventId:String,category:String,
+        recoveredInAh:Double?,recoveredOutAh:Double?,sessionId:String?=null){
+        NoticeRules.counterCompensation(pack,firstAt,lastAt,eventId,category,recoveredInAh,recoveredOutAh,sessionId)
+            ?.let{record(c,it,coalesce=false)}
+    }
+    fun raw(c:Context,pack:String,points:List<BatteryLogPoint>,chargeSessionId:String?=null,suppressCounterGap:Boolean=false){
         val jumps=points.filter{CapacityCorrection.jumpLabel(it)}
         if(jumps.isNotEmpty())CorrectionNoticeQueue.enqueue(c,pack,jumps)
         points.filter{it.event.startsWith("BMS ")||NoticeRules.normalCompensation(it.event)}.forEach{p->
-            NoticeRules.raw(pack,p,chargeSessionId)?.let{n->
+            NoticeRules.raw(pack,p,chargeSessionId)?.takeUnless{suppressCounterGap&&it.kind==NoticeKind.COUNTER}?.let{n->
                 if(n.recovery)n.activeKey?.let{resolve(c,pack,it,n.at)}
                 record(c,n)
             }

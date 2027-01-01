@@ -10,6 +10,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -28,6 +29,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable internal fun NoticeInbox(state:NoticeState,livePack:String?,close:()->Unit,open:(NoticeEntry)->Unit,markAll:()->Unit,history:()->Unit,settings:()->Unit,assetCatalog:AssetCatalog?=null,assetHistory:AssetHistorySnapshot?=null,markRows:((Set<String>)->Unit)?=null){
     var filtersOpen by rememberSaveable{mutableStateOf(false)}
@@ -123,6 +127,67 @@ import androidx.compose.ui.unit.sp
         }
     }
 }
+/** A reconciliation ledger notice has no synthetic telemetry-event timestamp. Open its
+ * exact battery partition, and inspect only actual archived endpoints where available. */
+@Composable internal fun CounterCompensationDetailDialog(n:NoticeEntry,catalog:AssetCatalog?,
+    history:AssetHistorySnapshot?,livePack:String?,onBatteryOpened:()->Unit,close:()->Unit){
+    val e=n.counterEvidence?:return
+    val c=LocalContext.current
+    val scope=rememberCoroutineScope()
+    val owner=remember(n.id,history){history?.let{AssetHistoryReader.notices(it,listOf(n),AssetHistoryFilter()).singleOrNull()}?.owner}
+    val battery=owner?.battery?.takeIf{owner?.confirmed==true&&history?.index?.containsEvidence(n.pack,e.firstAt,e.lastAt)==true&&catalog?.batteries?.any{b->b.id==it}==true}
+    val label=battery?.let{catalog?.name(AssetRef(AssetKind.BATTERY,it))}
+        ?:if(catalog==null&&livePack==n.pack)"当前电池" else "历史电池 "+n.pack.takeLast(8)
+    var raw by remember(n.id){mutableStateOf<Pair<BatteryLogPoint?,BatteryLogPoint?>?>(null)}
+    var failed by remember(n.id){mutableStateOf(false)}
+    var busy by remember(n.id){mutableStateOf(false)}
+    var error by remember(n.id){mutableStateOf<String?>(null)}
+    LaunchedEffect(n.id){
+        val result=withContext(Dispatchers.IO){runCatching{
+            fun endpoint(at:Long):BatteryLogPoint?{
+                val rows=mutableListOf<BatteryLogPoint>()
+                BmsArchiveStore.visitTelemetry(c,n.pack,HistoryWindow(at,at)){rows.add(it)}
+                return CounterGapClassifier.endpoint(rows)
+            }
+            endpoint(e.firstAt) to endpoint(e.lastAt)
+        }}
+        raw=result.getOrNull();failed=result.isFailure
+    }
+    fun stamp(at:Long)=java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+        .withZone(java.time.ZoneId.systemDefault()).format(java.time.Instant.ofEpochMilli(at))
+    AlertDialog(onDismissRequest=close,title={Text(n.title,fontSize=18.sp)},text={
+        Column(Modifier.heightIn(max=440.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)){
+            Text(label,fontWeight=FontWeight.SemiBold)
+            Text("来源：BMS 累计计数核对",fontSize=12.sp)
+            Text("核对范围：\n"+stamp(e.firstAt)+" → "+stamp(e.lastAt),fontSize=12.sp)
+            Text(n.detail,fontSize=13.sp)
+            Text("两端观测不代表连续实测；不由 Ah 推算 kWh、功率或精确起止时刻。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            if(e.accounted){
+                Text("补偿充入 "+homeNum(e.recoveredInAh,3)+" Ah · 补偿放出 "+homeNum(e.recoveredOutAh,3)+" Ah",fontSize=12.sp)
+            }
+            HorizontalDivider()
+            Text("实际遥测端点",fontWeight=FontWeight.SemiBold,fontSize=12.sp)
+            if(failed)Text("原始遥测读取失败",fontSize=12.sp)
+            else if(raw==null)Text("读取原始证据…",fontSize=12.sp)
+            else listOf("前值" to raw?.first,"后值" to raw?.second).forEach{(title,p)->
+                Text(title+" · "+(if(p==null)"未留档或采样冲突" else stamp(p.at)+" · 累计充/放 "+homeNum(p.cumIn,3)+" / "+homeNum(p.cumOut,3)+" Ah"),fontSize=12.sp)
+            }
+            Text("核对编号 "+e.reference,fontSize=10.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            if(catalog!=null&&battery==null)Text("当前资产归属待核对，不跳转到其他电池。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            error?.let{Text(it,fontSize=11.sp,color=MaterialTheme.colorScheme.error)}
+        }
+    },confirmButton={TextButton(onClick=close){Text("关闭")}},dismissButton={
+        if(battery!=null&&catalog!=null)TextButton(enabled=!busy,onClick={
+            busy=true;scope.launch{
+                // ViewBattery deliberately does not change monitoredBattery, current vehicle, or capture.
+                AssetCatalogService.apply(c,catalog.revision,AssetCommand.ViewBattery(battery))
+                    .onSuccess{onBatteryOpened()}
+                    .onFailure{error="查看电池失败，请重新打开详情";busy=false}
+            }
+        }){Text("查看对应电池")}
+        else if(catalog==null&&n.pack==livePack)TextButton(onClick=onBatteryOpened){Text("查看电池能量")}
+    })
+}
 @Composable private fun NoticeNumber(label:String,value:Int,min:Int,max:Int,unit:String,onSave:(Int)->Unit){
     var draft by rememberSaveable(label,value){mutableStateOf(value.toString())}
     val n=draft.toIntOrNull()
@@ -148,7 +213,7 @@ import androidx.compose.ui.unit.sp
     OutlinedButton(onClick={
         runCatching{c.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE,c.packageName))}
     },modifier=Modifier.fillMaxWidth()){Text("Android 通知频道设置")}
-    UiHelp("系统横幅与声音由 Android 控制。数据记录不弹窗、不计未读；自定义容量修正超阈值仍按设置提醒。","通知规则")
+    UiHelp("系统横幅与声音由 Android 控制。已补偿、来源待核对及计数周期重置仅为数据记录；经核验的计数异常才按设置提醒。数据记录不弹窗、不计未读。自定义容量修正超阈值仍按设置提醒。","通知规则")
     NoticeCategory.entries.forEach{category->
         Card(Modifier.fillMaxWidth()){
             Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
