@@ -46,7 +46,7 @@ class NoticeInboxTest{
         compose.onNodeWithText("未读 1").assertExists()
     }
     @Test fun notificationExplanationIsCollapsedButAccessible(){
-        val rules="系统横幅与声音由 Android 控制。数据记录不弹窗、不计未读；自定义容量修正超阈值仍按设置提醒。"
+        val rules="系统横幅与声音由 Android 控制。已补偿、来源待核对及计数周期重置仅为数据记录；经核验的计数异常才按设置提醒。数据记录不弹窗、不计未读。自定义容量修正超阈值仍按设置提醒。"
         compose.setContent{
             MaterialTheme{Column(Modifier.verticalScroll(rememberScrollState())){NoticeSettingsPanel()}}
         }
