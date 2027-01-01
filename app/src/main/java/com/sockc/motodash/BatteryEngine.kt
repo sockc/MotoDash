@@ -77,7 +77,15 @@ data class EngineState(val last:EngineSample,val rated:Double,val remaining:Doub
     val latestFull get()=lastFullAt?:events.lastOrNull{it.kind=="确认满充锚点"}?.at?:cycle?.start
     val learnedCapacity:Double? get(){
         // Verified observed endpoint pairs only. Counter-recovered cycles are reference evidence, not used to activate the learned capacity.
-        val a=capacityEvidence.filter{it.recoveredGaps==0}.takeLast(5).map{it.ah}.sorted()
+        // A recovered amount cannot qualify even if an older record lost its gap count.
+        // Only independent, nonoverlapping confirmed endpoint cycles vote, once each.
+        val eligible=capacityEvidence.filter{it.recoveredGaps==0&&it.recoveredAh==0.0&&it.start>0&&it.end>it.start&&
+            it.rated==rated&&it.ah.isFinite()&&it.ah in rated*.5..rated*1.5&&
+            it.observedAh.isFinite()&&abs(it.ah-it.observedAh)<=.000001}
+            .distinctBy{it.start to it.end}.sortedByDescending{it.end}
+        val independent=mutableListOf<CapacityEvidence>()
+        for(e in eligible)if(independent.none{it.start<e.end&&it.end>e.start})independent+=e
+        val a=independent.take(5).map{it.ah}.sorted()
         if(a.size<2)return null
         val median=if(a.size%2==1)a[a.size/2]else (a[a.size/2-1]+a[a.size/2])/2
         return median.takeIf{a.last()-a.first()<=median*.10}

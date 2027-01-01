@@ -82,4 +82,14 @@ class BatteryEngineTest{
         assertEquals(0.0,full.measured.input,0.0)
         assertTrue(full.sinceFull)
     }
+    @Test fun learnedCapacityRejectsRecoveredAmountAndRepeatedOrOverlappingEndpoints(){
+        val e=CapacityEvidence(base,base+3600000,130.0,130.0,0.0,135.0)
+        val state=step(null,sample(3600000))
+        val second=e.copy(start=base+4000000,end=base+7600000,ah=132.0,observedAh=132.0)
+        assertNull(state.copy(capacityEvidence=listOf(e,e)).learnedCapacity)
+        assertNull(state.copy(capacityEvidence=listOf(e,second.copy(start=base+2000000))).learnedCapacity)
+        assertNull(state.copy(capacityEvidence=listOf(e,second.copy(recoveredAh=1.0))).learnedCapacity)
+        assertNull(state.copy(capacityEvidence=listOf(e,second.copy(observedAh=131.0))).learnedCapacity)
+        assertEquals(131.0,state.copy(capacityEvidence=listOf(e,second)).learnedCapacity!!,1e-9)
+    }
 }
