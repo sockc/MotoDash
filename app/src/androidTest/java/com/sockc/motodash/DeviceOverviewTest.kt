@@ -242,7 +242,7 @@ class DeviceOverviewTest{
         }
         compose.onNodeWithTag("device-bms-settings").performScrollTo().performClick()
         compose.onNodeWithText("默认 FFE1").assertDoesNotExist()
-        compose.onNodeWithText("Unknown BMS",substring=true).performScrollTo().performClick()
+        compose.onNodeWithText("Unknown BMS · 品牌待确认 · -45 dBm").performScrollTo().performClick()
         compose.onNodeWithTag("bms-brand-auto").assertIsNotEnabled()
         compose.onNodeWithTag("bms-brand-connect").assertIsNotEnabled()
         compose.onNodeWithTag("bms-brand-JBD").performClick()
