@@ -307,7 +307,20 @@ internal fun cloudTotalKm(read:NiuCloudRead?)=read?.mileageTotalKm?:read?.mileag
     }
     if(showEditor)NiuCloudBindingEditor(scope,binding,allowed,catalogRevision,{showEditor=false})
     if(unlink)AlertDialog(onDismissRequest={unlink=false},title={Text("解除云端绑定？")},text={Text("只删除当前车辆的服务器配置和本机读取凭据，不影响车辆及历史记录。")},
-        confirmButton={TextButton({unlink=false;work.launch{if(withContext(Dispatchers.IO){binding!=null&&NiuCloudStore.removeBinding(c,binding)})NiuCloudRuntime.clear(binding)}}){Text("解除")}},
+        confirmButton={TextButton({unlink=false;work.launch{
+            val target=binding?:return@launch
+            val done=runCatching{
+                val identity=AssetCloudIdentity.hash(target.endpoint,target.cloudVehicle)
+                if(target.scope.vehicle!=null){
+                    val catalog=withContext(Dispatchers.IO){AssetCatalogService.read(c)}?:error("资产尚未核验")
+                    require(catalog.selection.vehicle==target.scope.vehicle){"当前车辆已切换"}
+                    if(catalog.cloudIdentities[target.scope.vehicle]!=identity)
+                        AssetCatalogService.apply(c,catalog.revision,AssetCommand.ClaimCloudVehicle(target.scope.vehicle,identity)).getOrThrow()
+                }
+                withContext(Dispatchers.IO){NiuCloudStore.removeBinding(c,target)}
+            }.getOrDefault(false)
+            if(done)NiuCloudRuntime.clear(target)else note="解除失败：请先安全停车、停止监控并核对当前车辆"
+        }}){Text("解除")}},
         dismissButton={TextButton({unlink=false}){Text("取消")}})
 }
 @Composable private fun NiuCloudBindingEditor(scope:NiuCloudScope,old:NiuCloudBinding?,allowed:Boolean,catalogRevision:Long,close:()->Unit){
