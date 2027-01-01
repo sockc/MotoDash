@@ -575,22 +575,32 @@ class VehicleProbeService:Service(){
         val gpsAge=ref?.let{t-it.at}
         val battery=dash.battery?.takeIf{LiveHistory.fresh(t,dash.batteryAt)&&t>=dash.batteryAt}
         val result=NiuSpeedCandidate.decode(c.service.uuid.toString(),c.uuid.toString(),value)
-        // Pre-confirmation replay may feed speed display, never initialization/stop proof.
-        if(NiuSpeedCandidate.matches(c.service.uuid.toString(),c.uuid.toString())&&t>=speedSubscribedAt)smartInit.frame(g,value,result.kind==NiuSpeedCandidate.Kind.CANDIDATE,t)
-        if(result.kind==NiuSpeedCandidate.Kind.CANDIDATE){lastSpeedAt=t;aaRecovery.validSpeed(t)}
-        if(result.kind==NiuSpeedCandidate.Kind.CANDIDATE&&MonitorService.data.value.active){
-            result.kmh?.let{kmh->
-                MonitorService.verifiedVehicleSpeed.value=SpeedReading(kmh.toDouble(),t,SpeedSource.VEHICLE)
-                if(SpeedMode.parse(prefs.getString("speed_mode",null))!=SpeedMode.GPS){
-                    MonitorService.data.update{if(it.active)it.copy(speed=kmh.toDouble(),gpsAt=t,speedSource=SpeedSource.VEHICLE)else it}
+        val candidate=result.kind==NiuSpeedCandidate.Kind.CANDIDATE
+        // A buffered replay or delayed callback cannot replace a newer reading
+        // or reset its recovery age. A valid zero has exactly the same gate.
+        val newSpeed=candidate&&result.kmh!=null&&NativeSpeedPublication.newer(t,lastSpeedAt,now())
+        if(candidate&&!newSpeed)countReason("SPEED_DUPLICATE_OLDER_OR_EXPIRED")
+        // Pre-confirmation replay may feed speed display, never initialization proof.
+        if(NiuSpeedCandidate.matches(c.service.uuid.toString(),c.uuid.toString())&&t>=speedSubscribedAt&&(!candidate||newSpeed))
+            smartInit.frame(g,value,newSpeed,t)
+        if(newSpeed){
+            lastSpeedAt=t;aaRecovery.validSpeed(t)
+            val reading=SpeedReading(checkNotNull(result.kmh).toDouble(),t,SpeedSource.VEHICLE)
+            if(MonitorService.data.value.active){
+                // Keep physical original-speed evidence; the selected display
+                // and recording paths still enforce current asset pairing.
+                MonitorService.verifiedVehicleSpeed.value=reading
+                if(NativeSpeedPublication.mayDisplay(reading,now(),SpeedMode.parse(prefs.getString("speed_mode",null)),
+                        AssetCaptureRuntime.speedAllowed(SpeedSource.VEHICLE))){
+                    MonitorService.data.update{if(it.active)it.copy(speed=reading.kmh,gpsAt=reading.at,speedSource=reading.source)else it}
                 }
             }
         }
         state.update{s->
             val frame=VehicleDiagnostics.frame(t-s.startedAt,c.uuid.toString(),value,gps,result.kmh,gpsAge).copy(bmsVoltage=battery?.voltage,bmsCurrent=battery?.current,bmsPower=battery?.power,bmsAgeMs=battery?.let{t-dash.batteryAt})
-            s.copy(frames=VehicleDiagnostics.append(s.frames,frame),received=s.received+1,candidate=s.candidate.step(result,t,gps,gpsAge),
+            s.copy(frames=VehicleDiagnostics.append(s.frames,frame),received=s.received+1,candidate=NativeSpeedPublication.diagnostics(s.candidate,result,t,gps,gpsAge,newSpeed),
                 continuity=if(NiuSpeedCandidate.matches(c.service.uuid.toString(),c.uuid.toString()))s.continuity.step(t,result.kind.name,value.size)else s.continuity,
-                status=if(result.kind==NiuSpeedCandidate.Kind.CANDIDATE)"原车车速数据接收中" else if(s.received==0L)"收到车辆通知 · 等待有效数据" else s.status)
+                status=if(newSpeed)"原车车速数据接收中" else if(s.received==0L)"收到车辆通知 · 等待有效数据" else s.status)
         }
     }
     override fun onDestroy(){

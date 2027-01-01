@@ -27,6 +27,7 @@ class MonitorService:Service(){
         // Read-only vehicle speed and separate GPS diagnostic reference.
         internal val verifiedVehicleSpeed=MutableStateFlow<SpeedReading?>(null)
         internal val gpsReference=MutableStateFlow<SpeedReading?>(null)
+        internal val speedSourceSwitchCount=MutableStateFlow<Long?>(null)
         const val WEB_ON="web_on";const val WEB_OFF="web_off";const val SCAN="scan"; const val CONNECT="connect"; const val AUTO_CONNECT="auto_connect_saved"; const val STOP="stop"; const val RESET="reset"; const val LOG_READ="log_read"; const val LOG_STOP="log_stop";const val OVERLAY_ON="overlay_on";const val OVERLAY_OFF="overlay_off"
         private val SERVICE=UUID.fromString("0000ffe0-0000-1000-8000-00805f9b34fb")
         private fun characteristicId(n:Int)=UUID.fromString("0000"+n.toString(16)+"-0000-1000-8000-00805f9b34fb")
@@ -83,7 +84,8 @@ class MonitorService:Service(){
     private var routeFix:RouteFix?=null;private var routeFixElapsed=0L
     private var lastGpsAttempt=0L;private var lastGpsCallback=0L
     private val rideGate=RideGate();private var lastEnergy:EnergySample?=null
-    private fun selectedSpeed(t:Long)=SpeedSelector.choose(SpeedMode.parse(prefs.getString("speed_mode",null)),t,gpsReading,verifiedVehicleSpeed.value,fusedReading)?.takeIf{AssetCaptureRuntime.speedAllowed(it.source)}
+    private fun selectedSpeed(t:Long)=NativeSpeedPublication.selectAllowed(SpeedMode.parse(prefs.getString("speed_mode",null)),t,
+        gpsReading,verifiedVehicleSpeed.value,fusedReading,AssetCaptureRuntime::speedAllowed)
     private var vehicleAttempts=0
     private var vehicleAttemptAt:Long?=null
     private var vehicleWaitingSince:Long?=null
@@ -96,6 +98,7 @@ class MonitorService:Service(){
     private var presenceOwned=false
     private val presenceExit=PresenceExitPolicy()
     private val speedContinuity=SpeedContinuity()
+    private var speedContinuityTarget:String?=null
     private val frameEvidence=LastFrameEvidence()
     private var lastExitReason=""
     private var lastContinuityReport=-1L
@@ -206,8 +209,12 @@ class MonitorService:Service(){
             val speedMode=SpeedMode.parse(prefs.getString("speed_mode",null))
             val motion=selectedSpeed(t)
             val requested=gpsPolicy.step(t,mode,phone,aa,manual,b?.power?.toDouble(),b?.current,motion?.kmh)
-            val baseDemand=if(mode==GpsMode.SMART&&rideGate.admitted&&b!=null&&!requested.enabled)
-                GpsDemand(true,"骑行采集中 · 按需定位") else requested
+            // A confirmed ride already owns a bounded BMS-loss grace interval.
+            // Keep its existing location/native demand through that same interval;
+            // never create an idle/unknown ride just because GPS is available.
+            val rideContinuity=rideGate.admitted&&(b!=null||rideGate.canWaitForBms(t))
+            val baseDemand=if(mode==GpsMode.SMART&&rideContinuity&&!requested.enabled)
+                GpsDemand(true,"骑行采集中 · 短时 BMS 缺失保留定位") else requested
             val timedAa=aa&&NiuAutoSettings.aaLinked(this@MonitorService)&&(NiuAutoSettings.authorizedSelection(this@MonitorService)||NiuAutoSession.grant?.let{it.timedEnabled&&NiuAutoSession.valid(it,t)}==true)
             // The presence window can initiate a bounded attempt; once a ride is active or
             // fresh native motion is available, expiry alone is not a reason to end its GATT.
@@ -223,7 +230,7 @@ class MonitorService:Service(){
             val presenceDemand=!VehicleProbeService.paused&&presenceVehicleUntil>0&&(t<presenceVehicleUntil||presenceRide)
             val vehicleWanted=speedMode!=SpeedMode.GPS&&(aa||baseDemand.enabled||mode==GpsMode.BATTERY_ONLY&&phone&&b!=null||NiuAutoSession.hold(t)||timedAa||presenceDemand)
             manageVehicle(t,vehicleWanted)
-            val normalDemand=speedHandoff.step(baseDemand,speedMode,verifiedVehicleSpeed.value,t,vehicleWaitingSince,manual||b?.power?.let{it>=100}==true,rideActive=rideGate.admitted&&b!=null)
+            val normalDemand=speedHandoff.step(baseDemand,speedMode,verifiedVehicleSpeed.value?.takeIf{AssetCaptureRuntime.speedAllowed(SpeedSource.VEHICLE)},t,vehicleWaitingSince,manual||b?.power?.let{it>=100}==true,rideActive=rideContinuity)
             val routeEnabled=prefs.getBoolean("record_gps_route",false)
             val routeDemand=routeEnabled&&rideGate.admitted&&b!=null&&mode!=GpsMode.BATTERY_ONLY&&(mode!=GpsMode.AA_ONLY||aa)
             val nextDemand=if(routeDemand)GpsDemand(true,"可选 GPS 轨迹采集")else normalDemand
@@ -282,7 +289,8 @@ class MonitorService:Service(){
             val usedWh=if(previous!=null&&energy!=null&&previous.source==energy.source&&previous.pack==energy.pack&&energy.at-previous.at in 1..2500)
                 (previous.power.coerceAtLeast(0.0)+energy.power.coerceAtLeast(0.0))/2*(energy.at-previous.at)/3600000.0 else 0.0
             lastEnergy=energy
-            val estimate=if(allow&&b!=null&&speedMode!=SpeedMode.GPS)verifiedVehicleSpeed.value?.takeIf{it.kmh>=2&&t-it.at in 0..5000} else null
+            val estimate=if(allow&&b!=null&&speedMode!=SpeedMode.GPS&&AssetCaptureRuntime.speedAllowed(SpeedSource.VEHICLE))
+                verifiedVehicleSpeed.value?.takeIf{it.kmh>=2&&t-it.at in 0..5000} else null
             data.update{it.copy(speed=speed?.kmh,gpsAt=speed?.at?:0L,speedSource=speed?.source,estimate=estimate,recording=allow,rideEndReason=rideGate.endReason?:it.rideEndReason,
                 gpsStatus=if(!gpsDemand.enabled)gpsDemand.reason else if(speed!=null&&speed.source==SpeedSource.VEHICLE)"原车蓝牙 · GPS 对照中" else if(speed!=null)speed.source.label else if(!permission(Manifest.permission.ACCESS_FINE_LOCATION))"未授予精确定位" else if(!gpsRunning)(gpsBlock?:"GPS 不可用 / 等待重试") else "定位中 / 等待有效速度",
                 peakKw=if(energy!=null)maxOf(it.peakKw?:0.0,energy.power.coerceAtLeast(0.0)/1000.0)else it.peakKw,
@@ -340,7 +348,16 @@ class MonitorService:Service(){
             val vehicleConnected=vehicleState.connected&&!vehicleState.discovering&&vehicleState.selectedAddress!=null&&vehicleState.selectedAddress==prefs.getString(VehicleProbeService.SAVED_ADDRESS,null)
             frameEvidence.observe(vehicleState.selectedAddress,vehicleState.transportSession,vehicleState.continuity)
             val nativeFresh=vehicleConnected&&verifiedVehicleSpeed.value?.fresh(t)==true
-            val gapEvent=speedContinuity.observe(t,vehicleConnected&&(aa||allow)&&speedMode!=SpeedMode.GPS,nativeFresh,speed?.source?.name)
+            val continuityTarget=prefs.getString(VehicleProbeService.SAVED_ADDRESS,null)
+            if(speedContinuityTarget!=continuityTarget){
+                speedContinuityTarget=continuityTarget;speedContinuity.reset();lastContinuityReport=-1L
+            }
+            // Demand spans genuine native GATT loss/reconnect, not just the
+            // connected callback window. GPS/null fallback remains measurable.
+            val expectedNative=continuityTarget!=null&&!VehicleProbeService.paused&&
+                vehicleWanted&&(aa||allow)&&speedMode!=SpeedMode.GPS
+            val gapEvent=speedContinuity.observe(t,expectedNative,nativeFresh,speed?.source?.name)
+            speedSourceSwitchCount.value=speedContinuity.sourceChanges
             if(gapEvent!=null)collectorLog(gapEvent)
             if(lastContinuityReport<0||t-lastContinuityReport>=60000L){
                 lastContinuityReport=t;collectorLog(speedContinuity.report(t)+" "+frameEvidence.report(vehicleState.selectedAddress,vehicleState.transportSession,vehicleState.continuity))
@@ -384,7 +401,8 @@ class MonitorService:Service(){
         monitorNotification=notification;gpsPromoted=false;AutoWake.gpsPromoted(false)
         foreground=true;manualRide.value=false;if(resumeVehicle)VehicleProbeService.resumeAutomatic()
         data.update{it.copy(active=true,history=emptyList(),extendedHistory=emptyList())}
-        gpsPolicy.reset();speedHandoff.reset();gpsDemand=GpsDemand(false,"等待监控需求");missingSince=null;reconnectSleeping=false
+        gpsPolicy.reset();speedHandoff.reset();speedContinuity.reset();speedContinuityTarget=null;speedSourceSwitchCount.value=null
+        gpsDemand=GpsDemand(false,"等待监控需求");missingSince=null;reconnectSleeping=false
         handler.post(sampleHistory);return true
     }
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
@@ -440,7 +458,7 @@ class MonitorService:Service(){
             if(!isPresence&&intent.getBooleanExtra("wake_explicit",false))presenceOwned=false
             if(isPresence){
                 presenceOwned=presenceOwned||!alreadyForeground;presenceExit.reset();lastExitReason="";rideEndedAt=-1
-                speedContinuity.reset();frameEvidence.reset();lastContinuityReport=-1
+                speedContinuity.reset();speedSourceSwitchCount.value=null;frameEvidence.reset();lastContinuityReport=-1
                 presenceStarted=now();presenceVehicleUntil=presenceStarted+SmartPresence.VEHICLE_WINDOW_MS
                 presenceGeneration=intent.getStringExtra(SmartPresence.GENERATION).orEmpty()
                 presenceDiagnosticGeneration=presenceGeneration

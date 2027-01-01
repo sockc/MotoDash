@@ -40,7 +40,7 @@ class PresenceRc823Test {
         assertNull(s.observe(4200,true,false,"GPS"))
         assertEquals("SPEED_GAP_END reason=RESTORED durationMs=2000",s.observe(5200,true,true,"VEHICLE"))
         assertTrue(s.report(5200).contains("losses=1 totalObservedMs=2000"))
-        assertTrue(s.report(5200).contains("sourceChanges=3"))
+        assertTrue(s.report(5200).contains("sourceChanges=2")) // native → GPS → native; initial absence is not a source
         s.observe(6200,false,false,null)
         assertNull(s.observe(7200,true,false,null))
     }

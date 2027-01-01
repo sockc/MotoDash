@@ -34,7 +34,11 @@ internal class PersistentChargeTracker(private val ids:()->String={UUID.randomUU
     val active get()=record?.takeIf{it.qualified&&previous!=null&&it.evidence?.chargeProof?.phase==ChargePhase.CHARGING}
     val present get()=record?.takeIf{it.qualified&&previous!=null&&it.evidence?.chargeProof?.open==true}
     fun restore(r:SessionRecord?){
-        record=r?.takeIf{it.kind==SessionKind.CHARGE&&it.evidence?.chargeProof?.open==true}
+        // Only a previously qualified, explicitly open saved charge is a
+        // resumable session. An unqualified/imported or finalized history
+        // record cannot become a live charge after a process restart.
+        record=r?.takeIf{it.kind==SessionKind.CHARGE&&it.qualified&&it.seconds.isFinite()&&
+            it.id.isNotBlank()&&it.pack.isNotBlank()&&it.start>0L&&it.end>it.start&&it.evidence?.chargeProof?.open==true}
         previous=null;endpoint=null;persisted=record!=null;lastSaved=record?.end?:0
     }
     fun detach():ChargeUpdate?{
