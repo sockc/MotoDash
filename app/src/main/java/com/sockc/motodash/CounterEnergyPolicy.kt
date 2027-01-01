@@ -41,7 +41,7 @@ internal data class CounterEnergyRecord(
     val period:Long=start,val baselineIn:Double?=null,val baselineOut:Double?=null,val endIn:Double?=null,val endOut:Double?=null,
     val gapStart:Long?=null,val gapEnd:Long?=null,val gapCount:Int=0,
     val comparedOnlineIn:Double=0.0,val comparedOnlineOut:Double=0.0,val uncertaintyIn:Double=0.0,val uncertaintyOut:Double=0.0,
-    val reason:String="",val coveredChargeAh:Double=0.0
+    val reason:String="",val coveredChargeAh:Double=0.0,val parkingStartSoc:Int?=null,val parkingEndSoc:Int?=null
 ){
     val id get()=SessionStore.pack(listOf(pack,start,end,kind.name,period).joinToString("|"))
     val compensated get()=kind in setOf(CounterEnergyKind.UNCLASSIFIED,CounterEnergyKind.CHARGE,CounterEnergyKind.PARKING)
@@ -117,7 +117,8 @@ internal object CounterEnergyPolicy{
         val stationarySince=if(adjacent&&a.stationary&&b.stationary)old.stationarySince?:a.wall else b.wall.takeIf{b.stationary}
         if(adjacent){
             val park=if(stationarySince!=null&&a.wall-stationarySince>=VERIFY_MS&&a.stationary&&b.stationary)m else Measure()
-            rows+=CounterEnergyRecord(b.pack,a.wall,b.wall,CounterEnergyKind.ONLINE,null,null,online=m,parking=park,period=old.period)
+            rows+=CounterEnergyRecord(b.pack,a.wall,b.wall,CounterEnergyKind.ONLINE,null,null,online=m,parking=park,period=old.period,
+                parkingStartSoc=a.soc.takeIf{park.seconds>0},parkingEndSoc=b.soc.takeIf{park.seconds>0})
         }
         if(resets(a,b)){
             rows+=row(CounterEnergyKind.RESET,old.anchor,"COUNTER_ROLLBACK")

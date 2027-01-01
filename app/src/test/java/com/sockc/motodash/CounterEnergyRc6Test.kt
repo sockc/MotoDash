@@ -93,6 +93,9 @@ class CounterEnergyRc6Test{
         val r=Run()
         for(s in 0L..120L)r.add(frame(s,current=.5,stationary=true,output=200.0+s*.5/3600))
         assertEquals(60.0,r.rows.sumOf{it.parking.seconds},1e-7)
+        val parks=r.rows.filter{it.parking.seconds>0}
+        assertEquals(70,parks.first().parkingStartSoc);assertEquals(70,parks.last().parkingEndSoc)
+        assertTrue(r.rows.filter{it.parking.seconds==0.0}.all{it.parkingStartSoc==null&&it.parkingEndSoc==null})
         val observed=r.rows.sumOf{it.parking.outAh}
         r.add(frame(1000,current=.5,stationary=true,output=200.5))
         assertEquals(observed,r.rows.sumOf{it.parking.outAh},1e-8)

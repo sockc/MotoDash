@@ -67,7 +67,7 @@ internal object CounterEnergyLedger{
             if(a!=null&&a.end==r.start&&a.period==r.period&&
                 (a.parking.seconds>0)==(r.parking.seconds>0)&&
                 kotlin.math.abs(a.online.seconds+r.online.seconds-(r.end-a.start)/1000.0)<=2.0){
-                online=a.copy(end=r.end,online=a.online+r.online,parking=a.parking+r.parking)
+                online=a.copy(end=r.end,online=a.online+r.online,parking=a.parking+r.parking,parkingEndSoc=r.parkingEndSoc)
             }else{flush();online=r}
         }
         var last=old?.previous?.wall?:lastEnd?:0L
@@ -147,8 +147,8 @@ internal object CounterEnergyLedger{
                         onlineCount++;m+=r.online;parked+=r.parking
                         if(r.parking.seconds>0){
                             val a=active
-                            if(a?.first==r.pack&&a.second.end==r.start)active=r.pack to ParkingSpan(a.second.start,r.end,a.second.wh+r.parking.outWh,a.second.ah+r.parking.outAh)
-                            else{closeParking();active=r.pack to ParkingSpan(r.start,r.end,r.parking.outWh,r.parking.outAh)}
+                            if(a?.first==r.pack&&a.second.end==r.start)active=r.pack to ParkingSpan(a.second.start,r.end,a.second.wh+r.parking.outWh,a.second.ah+r.parking.outAh,a.second.startSoc,r.parkingEndSoc)
+                            else{closeParking();active=r.pack to ParkingSpan(r.start,r.end,r.parking.outWh,r.parking.outAh,r.parkingStartSoc,r.parkingEndSoc)}
                         }else closeParking()
                     }else{
                         recent+=r;if(recent.size>100)recent.poll()
@@ -239,18 +239,20 @@ internal object CounterEnergyCodec{
         .put("period",r.period).n("in0",r.baselineIn).n("out0",r.baselineOut).n("in1",r.endIn).n("out1",r.endOut)
         .n("gapStart",r.gapStart).n("gapEnd",r.gapEnd).put("gapCount",r.gapCount)
         .put("observedIn",r.comparedOnlineIn).put("observedOut",r.comparedOnlineOut).put("uncertaintyIn",r.uncertaintyIn).put("uncertaintyOut",r.uncertaintyOut)
-        .put("reason",r.reason).put("coveredChargeAh",r.coveredChargeAh).toString()
+        .put("reason",r.reason).put("coveredChargeAh",r.coveredChargeAh).n("parkingSoc0",r.parkingStartSoc).n("parkingSoc1",r.parkingEndSoc).toString()
     fun record(raw:String):CounterEnergyRecord{
         val j=JSONObject(raw);require(j.getInt("v")==1)
         return CounterEnergyRecord(j.getString("pack"),j.getLong("start"),j.getLong("end"),CounterEnergyKind.valueOf(j.getString("kind")),
             j.d("input"),j.d("output"),if(j.isNull("session"))null else j.getString("session"),measure(j.getJSONArray("online")),measure(j.getJSONArray("parking")),
             j.getLong("period"),j.d("in0"),j.d("out0"),j.d("in1"),j.d("out1"),j.l("gapStart"),j.l("gapEnd"),j.getInt("gapCount"),
-            j.getDouble("observedIn"),j.getDouble("observedOut"),j.getDouble("uncertaintyIn"),j.getDouble("uncertaintyOut"),j.getString("reason"),j.optDouble("coveredChargeAh",0.0)).also{
+            j.getDouble("observedIn"),j.getDouble("observedOut"),j.getDouble("uncertaintyIn"),j.getDouble("uncertaintyOut"),j.getString("reason"),j.optDouble("coveredChargeAh",0.0),j.l("parkingSoc0")?.toInt(),j.l("parkingSoc1")?.toInt()).also{
             require(AssetRules.validPack(it.pack)&&it.start>0&&it.end>it.start&&it.period in 1..it.start&&it.gapCount>=0&&it.reason.length<=100&&
                 listOf(it.inputAh,it.outputAh,it.baselineIn,it.baselineOut,it.endIn,it.endOut,it.comparedOnlineIn,it.comparedOnlineOut,it.uncertaintyIn,it.uncertaintyOut,it.coveredChargeAh)
                     .all{v->v==null||v.isFinite()&&v>=0}&&(it.gapStart==null)==(it.gapEnd==null)&&
                 (it.gapStart==null||it.gapStart>=it.start&&it.gapEnd!!>it.gapStart&&it.gapEnd<=it.end)&&
                 ((it.gapStart==null)==(it.gapCount==0)))
+            require((it.parkingStartSoc==null)==(it.parkingEndSoc==null)&&listOf(it.parkingStartSoc,it.parkingEndSoc).all{s->s==null||s in 0..100}&&
+                (it.parking.seconds>0||it.parkingStartSoc==null))
             if(it.kind==CounterEnergyKind.ONLINE)require(it.inputAh==null&&it.outputAh==null&&it.gapCount==0&&
                 it.online.seconds>0&&it.online.seconds<=(it.end-it.start)/1000.0+2&&
                 it.parking.seconds<=it.online.seconds&&it.parking.outAh<=it.online.outAh&&it.parking.outWh<=it.online.outWh&&it.parking.inAh==0.0&&it.parking.inWh==0.0)
