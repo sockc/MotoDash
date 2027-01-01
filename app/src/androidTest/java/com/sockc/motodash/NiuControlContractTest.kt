@@ -116,6 +116,6 @@ class NiuControlContractTest{
             assertNull(NiuCloudCache.restore(c,NiuCloudBinding(UUID.randomUUID().toString(),b.scope,b.endpoint,b.token,b.cloudVehicle,b.slot,true,60),3000))
             assertNull(NiuCloudCache.restore(c,NiuCloudBinding(b.generation,b.scope.copy(witness="other"),b.endpoint,b.token,b.cloudVehicle,b.slot,true,60),3000))
             assertNull(NiuCloudCache.restore(c,NiuCloudBinding(b.generation,b.scope,b.endpoint,b.token,b.cloudVehicle,"B",true,60),3000))
-        }finally{NiuCloudStore.remove(c,b)}
+        }finally{NiuCloudStore.remove(c,b.scope)}
     }
 }
