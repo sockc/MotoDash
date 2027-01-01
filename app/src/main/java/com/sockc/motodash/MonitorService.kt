@@ -12,9 +12,6 @@ import android.location.*
 import android.os.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
-import androidx.car.app.connection.CarConnection
-import androidx.lifecycle.LiveData
-import androidx.lifecycle.Observer
 import java.util.UUID
 import kotlin.math.abs
 
@@ -85,8 +82,6 @@ class MonitorService:Service(){
     private var gpsReading:SpeedReading?=null; private var fusedReading:SpeedReading?=null
     private var routeFix:RouteFix?=null;private var routeFixElapsed=0L
     private var lastGpsAttempt=0L;private var lastGpsCallback=0L
-    private var aaConnection:LiveData<Int>?=null
-    private val aaObserver=Observer<Int>{value->data.update{it.copy(aaConnected=value==CarConnection.CONNECTION_TYPE_PROJECTION)}}
     private val rideGate=RideGate();private var lastEnergy:EnergySample?=null
     private fun selectedSpeed(t:Long)=SpeedSelector.choose(SpeedMode.parse(prefs.getString("speed_mode",null)),t,gpsReading,verifiedVehicleSpeed.value,fusedReading)?.takeIf{AssetCaptureRuntime.speedAllowed(it.source)}
     private var vehicleAttempts=0
@@ -389,12 +384,11 @@ class MonitorService:Service(){
         monitorNotification=notification;gpsPromoted=false;AutoWake.gpsPromoted(false)
         foreground=true;manualRide.value=false;if(resumeVehicle)VehicleProbeService.resumeAutomatic()
         data.update{it.copy(active=true,history=emptyList(),extendedHistory=emptyList())}
-        runCatching{CarConnection(this).type.also{aaConnection=it;it.observeForever(aaObserver)}}
         gpsPolicy.reset();speedHandoff.reset();gpsDemand=GpsDemand(false,"等待监控需求");missingSince=null;reconnectSleeping=false
         handler.post(sampleHistory);return true
     }
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
-        if(intent?.action!=STOP&&!AssetSwitchCoordinator.connectionAllowed(this)){if(!foreground)stopSelf();return START_NOT_STICKY}
+        if(intent?.action!=STOP&&!AssetSwitchCoordinator.connectionAllowed(this)){AutoWake.serviceReceipt(intent,"SERVICE_ASSET_BLOCKED");if(!foreground)stopSelf();return START_NOT_STICKY}
         when(intent?.action){
             STOP -> {AutoWake.invalidatePending();SmartPresence.suppressCurrentVisit(this);DashboardWeb.stop();stopSelf();return START_NOT_STICKY}
             WEB_ON -> {if(foreground)DashboardWeb.start(this);else stopSelf();return START_NOT_STICKY}
@@ -422,11 +416,11 @@ class MonitorService:Service(){
             val wakeSource=if(isPresence)WakeSource.PRESENCE else if(isCar)WakeSource.CAR else WakeSource.PHONE
             val allowed=AutoWakePolicy.automaticEnabled(wakeSource,explicit,prefs.getBoolean("auto_connect",true),prefs.getBoolean("aa_auto_wake",true),SmartPresence.settings(this).enabled)
             val target=AutoWake.saved(this)
-            if(!allowed||target==null||!AutoWake.currentRequest(intent)||!AutoWake.phoneAdmission(this,intent)||
+            if(!allowed||target==null||!AutoWake.currentRequest(intent)||!AutoWake.phoneAdmission(this,intent)||!AutoWake.carAdmission(intent)||
                 (intent.hasExtra("wake_target")&&!PresenceVisitGate.sameBms(intent.getStringExtra("wake_target"),target))||
                 !AssetSwitchCoordinator.bmsAllowed(this,target)||LocalBackup.state.value.busy||ConfigBackup.state.value.busy||
                 (isPresence&&!SmartPresence.beginDelivery(this,intent))){
-                AutoWake.stage("自动连接已取消/无已保存设备")
+                AutoWake.stage("自动连接已取消/无已保存设备");AutoWake.serviceReceipt(intent,"SERVICE_ADMISSION_DENIED")
                 if(!foreground)stopSelf()
                 return START_NOT_STICKY
             }
@@ -437,6 +431,7 @@ class MonitorService:Service(){
                 return START_NOT_STICKY
             }
             if(!startMonitor(resumeVehicle=!isPresence)){
+                AutoWake.serviceReceipt(intent,"SERVICE_FOREGROUND_FAILED")
                 if(isPresence)SmartPresence.finishDelivery(this,intent,false)
                 return START_NOT_STICKY
             }
@@ -463,9 +458,10 @@ class MonitorService:Service(){
             if((!isPresence||!alreadyForeground)&&AutoWakePolicy.shouldConnect(target,address,scanning)){
                 selectAddress(target,null,source.orEmpty().ifEmpty{"AUTO"})
                 if(jkIdentityRefusal==null)AutoWake.stage("已唤醒 · 正在连接已保存 BMS")
+                AutoWake.serviceReceipt(intent,if(jkIdentityRefusal==null)"SERVICE_CONNECT_PATH" else "SERVICE_IDENTITY_REFUSED")
             }else {
                 bmsRequestEvent(source.orEmpty().ifEmpty{"AUTO"},"REUSE_AUTO")
-                AutoWake.stage("已唤醒 · 保留原连接/扫描")
+                AutoWake.stage("已唤醒 · 保留原连接/扫描");AutoWake.serviceReceipt(intent,"SERVICE_REUSED")
             }
             if(isPresence)SmartPresence.finishDelivery(this,intent,true)
             return START_NOT_STICKY
@@ -998,7 +994,7 @@ class MonitorService:Service(){
         data.update{it.copy(gpsStatus=if(gpsRunning)"GPS 定位中" else "GPS 不可用",speed=selected?.kmh,gpsAt=selected?.at?:0L,speedSource=selected?.source)}
     }
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);if(data.value.overlay)overlay.clamp()}
-    override fun onDestroy(){SmartPresence.monitorEnded(this,presenceDiagnosticGeneration,"SERVICE_DESTROYED");cancelPresenceWindow();DashboardWeb.stop();if(data.value.overlay)overlay.hide();foreground=false;manualRide.value=false;manageVehicle(now(),false);verifiedVehicleSpeed.value=null;aaConnection?.removeObserver(aaObserver);aaConnection=null;address=null;hasConnectionTarget.value=false;stopScan();closeLink();handler.removeCallbacksAndMessages(null);stopGps();gpsPolicy.reset();gpsPromoted=false;monitorNotification=null;AutoWake.gpsPromoted(false);data.update{it.copy(active=false,status=jkIdentityRefusal?.let{"连接拒绝 · "+it}?:if(sleepingStop)"离车休眠" else "已停止",speed=null,gpsAt=0,gpsStatus=if(sleepingStop)"离车休眠" else "已停止",aaConnected=false,recording=false,speedSource=null,diagnostics=it.diagnostics.copy(capture=false))};super.onDestroy()}
+    override fun onDestroy(){SmartPresence.monitorEnded(this,presenceDiagnosticGeneration,"SERVICE_DESTROYED");cancelPresenceWindow();DashboardWeb.stop();if(data.value.overlay)overlay.hide();foreground=false;manualRide.value=false;manageVehicle(now(),false);verifiedVehicleSpeed.value=null;address=null;hasConnectionTarget.value=false;stopScan();closeLink();handler.removeCallbacksAndMessages(null);stopGps();gpsPolicy.reset();gpsPromoted=false;monitorNotification=null;AutoWake.gpsPromoted(false);data.update{it.copy(active=false,status=jkIdentityRefusal?.let{"连接拒绝 · "+it}?:if(sleepingStop)"离车休眠" else "已停止",speed=null,gpsAt=0,gpsStatus=if(sleepingStop)"离车休眠" else "已停止",recording=false,speedSource=null,diagnostics=it.diagnostics.copy(capture=false))};super.onDestroy()}
 }
 
 

@@ -24,8 +24,11 @@ internal object NiuVehicleScope {
     internal fun invalidate(){cached=null}
     /** Only published by the existing serialized SessionStore worker after
      * topology validation. No query during BLE callbacks or root polling. */
-    internal fun install(db:android.database.sqlite.SQLiteDatabase,topology:CaptureTopology){
-        val ready=AssetCaptureRuntime.ENABLED&&AssetActivationPolicy.READY&&AssetMigration.RUNTIME_ENABLED&&
+    internal fun install(db:android.database.sqlite.SQLiteDatabase,topology:CaptureTopology,verifiedStarting:Boolean=false){
+        // During cold start verifyCache has already verified the local receipt,
+        // journal and device targets. Stage this identity before ACTIVE is
+        // published; resolve() still refuses it until the normal admission gate.
+        val ready=canStage(AssetCaptureRuntime.ENABLED,AssetActivationPolicy.READY,AssetMigration.RUNTIME_ENABLED,verifiedStarting,AssetRuntimeCutover.status)&&
             AssetHistoryIndex.exists(db,"asset_migration_run")&&
             db.rawQuery("SELECT state FROM asset_migration_run WHERE id=1",null).use{it.moveToFirst()&&it.getString(0)=="VERIFIED"}
         val address=topology.vehicle?.address
@@ -33,6 +36,8 @@ internal object NiuVehicleScope {
         // otherwise unchanged verified vehicle scope.
         cached=if(ready&&address!=null)fromTopology(topology,address)?.let{Cached(address,it)}else null
     }
+    internal fun canStage(assetPaths:Boolean,ready:Boolean,runtime:Boolean,verifiedStarting:Boolean,phase:AssetRuntimeCutover.Phase)=
+        assetPaths&&runtime&&(ready||verifiedStarting&&phase==AssetRuntimeCutover.Phase.STARTING)
     fun resolve(c:Context,address:String?):Scope?{
         if(!AssetCaptureRuntime.ENABLED)return Scope(LEGACY,LEGACY)
         if(!AssetActivationPolicy.READY||!AssetMigration.RUNTIME_ENABLED||AssetRestoreGuard.pending(c)!=null)return null

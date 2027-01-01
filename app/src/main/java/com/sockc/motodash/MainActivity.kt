@@ -248,7 +248,12 @@ class MainActivity:ComponentActivity(){
             }
         }
     }
-    override fun onNewIntent(intent:Intent){super.onNewIntent(intent);NoticeRouter.accept(intent)}
+    override fun onNewIntent(intent:Intent){
+        super.onNewIntent(intent);setIntent(intent);NoticeRouter.accept(intent)
+        if(intent.getBooleanExtra("wake_retry",false)&&MonitorService.phoneVisible.value){
+            intent.removeExtra("wake_retry");AutoWake.request(this,WakeSource.PHONE,true)
+        }
+    }
     override fun onStart(){super.onStart();MonitorService.phoneVisible.value=true;AutoWake.request(this,WakeSource.PHONE,intent.getBooleanExtra("wake_retry",false));intent.removeExtra("wake_retry")}
     override fun onStop(){MonitorService.phoneVisible.value=false;AutoWake.phoneClosed();super.onStop()}
 }

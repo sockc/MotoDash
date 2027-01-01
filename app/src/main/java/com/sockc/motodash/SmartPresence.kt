@@ -76,17 +76,48 @@ internal object SmartPresence {
         recovery?.let{recoveryHandler.removeCallbacks(it)}
         val app=c.applicationContext
         val gen=generation(c)
-        recovery=Runnable{if(gen==generation(app))recoverScan(app)}
+        recovery=Runnable{recovery=null;if(gen==generation(app))recoverScan(app)}
         recoveryHandler.postDelayed(recovery!!,delay)
+    }
+    /** Recover a missing registration with the existing consent and durable
+     * visit. Never call arm(): that would create a new wake opportunity. */
+    @Synchronized fun resumeRegistration(c:Context,reason:String){
+        if(!enabled(c))return
+        val p=prefs(c)
+        val epoch=bootEpoch(c);val prior=p.getInt("boot_epoch",-1)
+        if(epoch>=0&&prior>=0&&epoch!=prior){restored(c,true);return}
+        if(p.getBoolean("boot_suspended",false))return
+        if(AssetRuntimeCutover.status!=AssetRuntimeCutover.Phase.STARTING)vehicleBindingChanged(c)
+        if(!enabled(c))return
+        if(p.getBoolean(REGISTERED,false)){
+            if(!p.getBoolean(OBSERVING,false)&&associated(c)&&sameTarget(c,storedAddress(c)))observe(c)
+            return
+        }
+        val due=p.getLong("scan_retry_at",-1)
+        if(due>=0){
+            val remaining=due-SystemClock.elapsedRealtime()
+            if(remaining<=0)recoverScan(c)
+            else if(recovery==null){
+                // A replacement process may have the persisted deadline but no timer.
+                val app=c.applicationContext;val gen=generation(c)
+                recovery=Runnable{recovery=null;if(gen==generation(app))recoverScan(app)}
+                recoveryHandler.postDelayed(recovery!!,remaining)
+            }
+            return
+        }
+        if(p.getInt("scan_retry_count",0)>0&&PresenceWindowPolicy.scanRetryDelay(p.getInt("scan_retry_count",0))<0){
+            report(c,"扫描恢复次数已用完 · 请手动重新布防");return
+        }
+        register(c,reason)
     }
     @Synchronized fun recoverScan(c:Context){
         val p=prefs(c);val due=p.getLong("scan_retry_at",-1)
         if(due<0||SystemClock.elapsedRealtime()<due||p.getBoolean(REGISTERED,false)||
             p.getBoolean("boot_suspended",false)||!radioEnabled(c))return
         if(!p.edit().remove("scan_retry_at").commit())return
-        vehicleBindingChanged(c)
+        if(AssetRuntimeCutover.status!=AssetRuntimeCutover.Phase.STARTING)vehicleBindingChanged(c)
         if(!enabled(c))return
-        if(busy(c)||!sameTarget(c,storedAddress(c))){scheduleScanRecovery(c);return}
+        if(busy(c)||!sameTarget(c,storedAddress(c))){report(c,"扫描恢复等待 · "+registrationBlock(c));scheduleScanRecovery(c);return}
         register(c,"扫描异常有界恢复")
     }
     @Synchronized fun startWindow(c:Context,gen:String,mac:String,t:Long,reusedService:Boolean,vehicle:Boolean,rx:Boolean,speed:Boolean,bms:Boolean,aa:Boolean,recording:Boolean){
@@ -187,7 +218,26 @@ internal object SmartPresence {
         val entry="$stamp pid=${android.os.Process.myPid()} interactive=$power locked=$locked $message"
         p.edit().putString("events",(entry+"\n"+old).take(12000)).apply()
     }
-    fun registrationSummary(c:Context)="扫描："+(if(prefs(c).getBoolean(REGISTERED,false))"已注册" else "未注册")+" · 伴侣观察："+(if(prefs(c).getBoolean(OBSERVING,false))"已申请" else "未申请")
+    /** Diagnostic only: no address, token, grant or database mutation. */
+    private fun registrationBlock(c:Context):String{
+        val p=prefs(c)
+        if(!supported())return "系统版本不支持"
+        if(!enabled(c))return "智能唤醒已关闭"
+        if(p.getBoolean("boot_suspended",false))return "重启恢复已关闭"
+        if(AssetRuntimeCutover.status==AssetRuntimeCutover.Phase.STARTING)return "资产启动核验中"
+        if(!AutoWake.bluetoothPermission(c))return "缺少蓝牙权限"
+        if(!radioEnabled(c))return "蓝牙未开启"
+        val mac=saved(c)?:return "未保存当前原车"
+        if(AutoWake.saved(c)==null)return "未保存当前 BMS"
+        if(!storedAddress(c).equals(mac,true)||!sameBms(c))return "车辆或 BMS 授权目标不匹配"
+        val binding=scope(c,mac)?:return "当前原车资产作用域未就绪"
+        if(p.getString(SCOPE,"")!=binding)return "车辆授权范围已变化 · 需重新布防"
+        if(generation(c).isEmpty())return "缺少监听凭证 · 需重新布防"
+        if(!runCatching{adapter(c)?.getRemoteDevice(mac)?.bondState==BluetoothDevice.BOND_BONDED}.getOrDefault(false))return "原车蓝牙未配对"
+        if(busy(c))return "资产操作或备份恢复中"
+        return "无前置阻断"
+    }
+    fun registrationSummary(c:Context)="扫描："+(if(prefs(c).getBoolean(REGISTERED,false))"已注册" else "未注册")+" · 伴侣观察："+(if(prefs(c).getBoolean(OBSERVING,false))"已申请" else "未申请")+" · "+registrationBlock(c)
     fun latestStatus(c:Context)=prefs(c).getString("last_status",null)?:status.value
     /** Read-only Smart Home projection of the current valid visit. No registration,
      * dispatch, consent changes, or recovery operations can be triggered here. */
@@ -217,8 +267,8 @@ internal object SmartPresence {
     }
     fun report(c:Context):String{
         val p=prefs(c);val s=settings(c);val g=gate(c);val now=SystemClock.elapsedRealtime()
-        return "Smart Presence RC8.33 · bluetoothOn=${radioEnabled(c)} registered=${p.getBoolean(REGISTERED,false)} observing=${p.getBoolean(OBSERVING,false)} bmsMatch=${sameBms(c)} · enabled=${s.enabled} threshold=${s.threshold}dBm confirm=${s.seconds}s departure=30s reboot=${s.reboot} aa=${s.aa} companion=${associationState(c)} observationRequested=${p.getBoolean(OBSERVING,false)} visit=${g.state} requests=${g.requests} recoverySource=${g.recoverySource.ifEmpty{"—"}} recoveryOpen=${g.recoveryOpen(now)} recoveryRequests=${g.recoveryRequests} recoveryRemainingMs=${if(g.recoveryOpen(now))PresenceVisitGate.RECOVERY_MS-(now-g.recoveryAt) else -1}\n"+
-            (p.getString("last_status",null)?:status.value)+"\n"+p.getString("events","").orEmpty()
+        return "Smart Presence V${BuildConfig.VERSION_NAME} · bluetoothOn=${radioEnabled(c)} registered=${p.getBoolean(REGISTERED,false)} observing=${p.getBoolean(OBSERVING,false)} bmsMatch=${sameBms(c)} · enabled=${s.enabled} threshold=${s.threshold}dBm confirm=${s.seconds}s departure=30s reboot=${s.reboot} aa=${s.aa} companion=${associationState(c)} observationRequested=${p.getBoolean(OBSERVING,false)} visit=${g.state} requests=${g.requests} recoverySource=${g.recoverySource.ifEmpty{"—"}} recoveryOpen=${g.recoveryOpen(now)} recoveryRequests=${g.recoveryRequests} recoveryRemainingMs=${if(g.recoveryOpen(now))PresenceVisitGate.RECOVERY_MS-(now-g.recoveryAt) else -1}\n"+
+            "registrationCheck="+registrationBlock(c)+"\n"+(p.getString("last_status",null)?:status.value)+"\n"+p.getString("events","").orEmpty()
     }
     private fun gate(c:Context):PresenceVisitGate{
         val p=prefs(c)
@@ -326,13 +376,21 @@ internal object SmartPresence {
         }.getOrElse{prefs(c).edit().putBoolean(OBSERVING,false).apply();event(c,"CDM_OBSERVE_FAILED "+it.javaClass.simpleName);false}
     }
     @Synchronized fun register(c:Context,reason:String){
-        if(!enabled(c))return
-        vehicleBindingChanged(c)
+        if(!enabled(c)||prefs(c).getBoolean("boot_suspended",false))return
+        // STARTING may not yet expose the verified vehicle scope; do not revoke
+        // durable consent or mistake that barrier for a different vehicle.
+        val starting=AssetRuntimeCutover.status==AssetRuntimeCutover.Phase.STARTING
+        if(!starting)vehicleBindingChanged(c)
         if(!enabled(c))return
         val mac=storedAddress(c);val g=generation(c)
-        if(g.isEmpty()||!sameTarget(c,mac)){prefs(c).edit().putBoolean(REGISTERED,false).putBoolean(OBSERVING,false).commit();stopScan(c,g);stopObserve(c,mac);report(c,"等待当前车辆配对 / 蓝牙权限 · "+reason)
-            if(g.isNotEmpty()&&radioEnabled(c)&&gate(c).recoveryOpen(SystemClock.elapsedRealtime()))scheduleScanRecovery(c)
-            return}
+        if(starting||g.isEmpty()||!sameTarget(c,mac)||busy(c)){
+            prefs(c).edit().putBoolean(REGISTERED,false).putBoolean(OBSERVING,false).commit()
+            stopScan(c,g);stopObserve(c,mac)
+            report(c,"等待靠近监听 · "+registrationBlock(c)+" · "+reason)
+            if(g.isNotEmpty()&&radioEnabled(c)&&(starting||gate(c).recoveryOpen(SystemClock.elapsedRealtime())))
+                scheduleScanRecovery(c)
+            return
+        }
         val a=adapter(c)
         val scanner=runCatching{a?.bluetoothLeScanner}.getOrNull()
         if(scanner==null){prefs(c).edit().putBoolean(REGISTERED,false).putBoolean(OBSERVING,false).commit();report(c,"等待开启蓝牙 · "+reason);scheduleScanRecovery(c);return}
@@ -358,7 +416,7 @@ internal object SmartPresence {
         }.getOrElse{report(c,"扫描注册失败 · "+it.javaClass.simpleName);false}
         if(!succeeded){stopScan(c,nextGen);scheduleScanRecovery(c)}
         else {
-            prefs(c).edit().remove("scan_retry_at").apply()
+            clearRecovery(c)
             val visit=gate(c);val wasWaiting=visit.recoveryAt==PresenceVisitGate.WAIT_RADIO
             visit.openRecovery(SystemClock.elapsedRealtime())
             if(wasWaiting&&save(c,visit))event(c,"RECOVERY_WINDOW source=${visit.recoverySource} durationMs="+PresenceVisitGate.RECOVERY_MS)
@@ -605,8 +663,12 @@ class SmartPresenceRestoreReceiver:BroadcastReceiver(){
                 val d=if(Build.VERSION.SDK_INT>=33)i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE,BluetoothDevice::class.java)
                     else i.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
                 val selected=c.getSharedPreferences("motodash",Context.MODE_PRIVATE).getString(VehicleProbeService.SAVED_ADDRESS,null)
-                if(SmartPresence.settings(c).enabled&&d?.address==selected&&i.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE,-1)==BluetoothDevice.BOND_NONE&&
-                    runCatching{d?.bondState==BluetoothDevice.BOND_NONE}.getOrDefault(false))SmartPresence.disable(c,"车辆解除配对 · 请重新授权")
+                if(SmartPresence.settings(c).enabled&&selected!=null&&runCatching{d?.address==selected}.getOrDefault(false)){
+                    when(i.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE,-1)){
+                        BluetoothDevice.BOND_NONE->if(runCatching{d?.bondState==BluetoothDevice.BOND_NONE}.getOrDefault(false))SmartPresence.disable(c,"车辆解除配对 · 请重新授权")
+                        BluetoothDevice.BOND_BONDED->SmartPresence.resumeRegistration(c,"原车配对完成")
+                    }
+                }
             }
         }
     }

@@ -49,6 +49,7 @@ internal object AssetRuntimeCutover {
                 phase=result.getOrDefault(Phase.RECOVERY)
                 AssetCatalogService.revision.value++
                 AssetControlledMigration.refresh(c)
+                if(phase==Phase.ACTIVE)AutoWake.assetStartupReady(c.applicationContext)
             }
         }
     }
@@ -66,7 +67,7 @@ internal object AssetRuntimeCutover {
             val p=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
             check(AssetVehicleProfiles.cacheId(c)==plan.vehicle&&AssetAutomationProfiles.cacheId(c)==plan.vehicle){"车辆配置缓存不匹配"}
             check(p.getString("address",null)==plan.intent.targets.bmsAddress&&p.getString(VehicleProbeService.SAVED_ADDRESS,null)==plan.intent.targets.vehicleAddress){"连接目标缓存不匹配"}
-            AssetProjectionCache.install(db)
+            AssetProjectionCache.install(db,verifiedStarting=phase==Phase.STARTING)
         }
     }
     fun begin(c:Context,i:AssetControlledIntent,guard:()->Unit,verifyAfter:()->Unit){
@@ -140,5 +141,6 @@ class MotoDashApplication:Application(){
     override fun onCreate(){
         super.onCreate()
         AssetRuntimeCutover.initialize(this)
+        AutoWake.initializeProjection(this)
     }
 }

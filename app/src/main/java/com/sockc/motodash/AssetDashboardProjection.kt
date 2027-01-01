@@ -52,10 +52,10 @@ internal data class AssetDashboardProjection(val catalog:AssetCatalog,val index:
 internal object AssetProjectionCache{
     @Volatile private var cached:AssetDashboardProjection?=null
     fun current()=if(AssetCaptureRuntime.ENABLED)cached else null
-    fun install(db:SQLiteDatabase){
+    fun install(db:SQLiteDatabase,verifiedStarting:Boolean=false){
         if(!AssetCaptureRuntime.ENABLED)return
         cached=AssetDashboardProjection(AssetCatalog.read(AssetRepository(db)),AssetHistoryIndex.read(db))
-        NiuVehicleScope.install(db,CaptureTopology.resolve(AssetRepository(db),System.currentTimeMillis()))
+        NiuVehicleScope.install(db,CaptureTopology.resolve(AssetRepository(db),System.currentTimeMillis()),verifiedStarting)
     }
     fun remember(owner:RecordOwnership){
         if(AssetCaptureRuntime.ENABLED)cached=cached?.withOwner(owner)
