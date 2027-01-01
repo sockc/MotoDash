@@ -3,10 +3,10 @@ package com.sockc.motodash
 /**
  * Read-only wire codec boundary. The connection owner still owns GATT, polling,
  * generation fencing, asset admission and all persistence.
- * ANT remains unchanged; JBD is registered as an experimental read-only family.
+ * ANT remains unchanged; JBD and JK02 are experimental read-only families.
  * Advertisement and GATT route are hints; complete validated responses establish identity.
  */
-enum class BmsFamily(val title:String) { ANT("蚂蚁 ANT"), JBD("嘉佰达 JBD · 实验性"), JK("极空 JK · 未支持") }
+enum class BmsFamily(val title:String) { ANT("蚂蚁 ANT"), JBD("嘉佰达 JBD · 实验性"), JK("极空 JK · 实验性") }
 
 internal sealed interface BmsReadOperation {
     data class Live(val extended:Boolean):BmsReadOperation
@@ -22,6 +22,7 @@ internal sealed interface BmsReadFrame {
     data class Live(val battery:Battery?,val raw:ByteArray):BmsReadFrame
     data class AntHistory(val log:AntLog?):BmsReadFrame
     data class JbdInfo(val hardwareVersion:String):BmsReadFrame
+    data class JkInfo(val info:JkDeviceInfo):BmsReadFrame
 }
 
 internal interface BmsReadDriver {
@@ -34,10 +35,10 @@ internal interface BmsReadDriver {
 }
 
 internal object BmsReadDrivers {
-    fun open(family:BmsFamily):BmsReadDriver?=when(family){
+    fun open(family:BmsFamily,jkVariant:JkVariant?=null):BmsReadDriver?=when(family){
         BmsFamily.ANT -> AntReadDriver()
         BmsFamily.JBD -> JbdReadDriver()
-        BmsFamily.JK -> null
+        BmsFamily.JK -> JkReadDriver(jkVariant)
     }
 }
 
@@ -132,5 +133,82 @@ internal class JbdReadDriver:BmsReadDriver {
     }
     override fun clear(){
         assembler.clear();expected=null;basic=null;rawBasic=null;infoQueried=false;paired=false
+    }
+}
+
+/** A JK02 link first requests verified device info, then issues exactly one
+ * 0x96 read request to start its push telemetry. Unsolicited or old notifications
+ * cannot establish an epoch. A manual variant is a compatibility constraint,
+ * not permission to guess a layout for an unrecognized firmware/model. */
+internal class JkReadDriver(private val requestedVariant:JkVariant?=null):BmsReadDriver {
+    private val assembler=JkAssembler()
+    override val family=BmsFamily.JK
+    private var infoRequested=false
+    var info:JkDeviceInfo?=null;private set
+    var streaming=false;private set
+    var rejection:String?=null;private set
+    override fun matchesAdvertisement(name:String):Boolean=
+        name.startsWith("JK-",true)||name.startsWith("JK_",true)||name.startsWith("JK BMS",true)||name.startsWith("JIKONG",true)||name.contains("极空")
+    val awaitingInfo get()=infoRequested&&info==null&&rejection==null
+    fun nextOperation():BmsReadOperation?=when{
+        rejection!=null->null
+        !infoRequested->BmsReadOperation.DeviceInfo
+        info!=null&&!streaming->BmsReadOperation.Live(false)
+        else->null
+    }
+    override fun request(operation:BmsReadOperation):ByteArray?{
+        if(operation!=nextOperation())return null
+        return when(operation){
+            BmsReadOperation.DeviceInfo->{infoRequested=true;JkProtocol.deviceInfoRequest()}
+            is BmsReadOperation.Live->{streaming=true;assembler.clear();JkProtocol.liveRequest()}
+            else->null
+        }
+    }
+    override fun receive(chunk:ByteArray):List<BmsReadFrame>{
+        if(!infoRequested||rejection!=null)return emptyList()
+        val out=mutableListOf<BmsReadFrame>()
+        for(response in assembler.feed(chunk)){
+            if(rejection!=null)break
+            if(awaitingInfo&&response.type==JkProtocol.DEVICE_INFO_TYPE){
+                val reported=JkProtocol.decodeDeviceInfo(response)
+                if(reported==null){rejection="JK 型号或固件未核实，拒绝遥测解码";break}
+                if(requestedVariant!=null&&requestedVariant!=reported.variant){
+                    rejection="JK 手动协议版本与已核验固件不符";break
+                }
+                info=reported;assembler.clear();out+=BmsReadFrame.JkInfo(reported)
+                // Information responses include private fields; never expose raw info frames.
+            }else if(streaming&&response.type==JkProtocol.LIVE_TYPE){
+                val variant=info?.variant?:continue
+                val decoded=JkProtocol.decodeLive(response,variant)
+                out+=BmsReadFrame.Live(decoded?.let(JkBatteryFactory::from),response.raw)
+            }
+        }
+        return out
+    }
+    override fun clear(){assembler.clear();infoRequested=false;info=null;streaming=false;rejection=null}
+}
+
+/** Property and instance based selection for JK FFE1. The same UUID appears
+ * twice on newer adapters. No first-characteristic/UUID-only fallback. */
+internal data class JkGattFeature(val instance:Int,val write:Boolean,val notify:Boolean,val ccc:Boolean)
+internal data class JkGattRoute(val tx:Int,val rx:Int)
+internal object JkGattRoutePlan{
+    fun select(features:List<JkGattFeature>):JkGattRoute?{
+        if(features.map{it.instance}.distinct().size!=features.size)return null
+        val tx=features.filter{it.write}
+        val rx=features.filter{it.notify&&it.ccc}
+        if(tx.size!=1||rx.size!=1)return null
+        return JkGattRoute(tx.single().instance,rx.single().instance)
+    }
+}
+
+internal data class JkGattIdentity(val service:java.util.UUID,val serviceInstance:Int,val characteristic:java.util.UUID,val characteristicInstance:Int)
+internal enum class JkLinkTimeout { NO_LIVE, WRITE_CALLBACK, DEVICE_INFO }
+internal object JkLinkPolicy{
+    fun timeout(now:Long,subscribedAt:Long,lastBatteryAt:Long,pending:Boolean,pendingAt:Long,awaitingInfo:Boolean,requestAt:Long):JkLinkTimeout?=when{
+        lastBatteryAt==0L&&now-subscribedAt>12000L||lastBatteryAt>0L&&now-lastBatteryAt>6000L->JkLinkTimeout.NO_LIVE
+        pending&&now-pendingAt>=2500L->JkLinkTimeout.WRITE_CALLBACK
+        awaitingInfo&&now-requestAt>=4000L->JkLinkTimeout.DEVICE_INFO
+        else->null
     }
 }

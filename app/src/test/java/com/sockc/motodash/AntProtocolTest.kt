@@ -51,7 +51,7 @@ class AntProtocolTest {
         assertFalse(d.matchesAdvertisement("JBD-BLE"))
         assertFalse(d.matchesAdvertisement("JK-BMS"))
         assertTrue(BmsReadDrivers.open(BmsFamily.JBD) is JbdReadDriver)
-        assertNull(BmsReadDrivers.open(BmsFamily.JK))
+        assertTrue(BmsReadDrivers.open(BmsFamily.JK) is JkReadDriver)
     }
     @Test fun readDriverPreservesFrameAndBatteryAcrossFragments(){
         val bytes=frame(true)

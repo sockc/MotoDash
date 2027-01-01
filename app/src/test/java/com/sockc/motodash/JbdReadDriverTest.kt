@@ -52,10 +52,10 @@ class JbdReadDriverTest {
         assertEquals(BmsFamily.ANT,BmsDiscovery.hint("ANT@BLE123"))
         assertEquals(BmsFamily.JBD,BmsDiscovery.hint("JBD-BMS"))
         assertNull(BmsDiscovery.hint("Unknown shared UUID"))
-        assertNull(BmsDiscovery.hint("JK-BMS"))
+        assertEquals(BmsFamily.JK,BmsDiscovery.hint("JK-BMS"))
         assertEquals(BmsFamily.JBD,BmsDeviceProfile.family("JBD"))
         assertEquals(BmsFamily.ANT,BmsDeviceProfile.family("ANT_LEGACY"))
-        assertNull(BmsReadDrivers.open(BmsFamily.JK))
+        assertTrue(BmsReadDrivers.open(BmsFamily.JK) is JkReadDriver)
     }
     @Test fun sourceFamilyLockNeverReinterpretsVerifiedHistory(){
         assertEquals(BmsFamily.ANT,BmsDeviceProfile.locked(null,null,null,true))
@@ -70,7 +70,7 @@ class JbdReadDriverTest {
         assertFalse(BmsDeviceProfile.admits(BmsFamily.JBD,null,null,null,false,true))
         assertFalse(BmsDeviceProfile.admits(BmsFamily.ANT,null,null,null,false,true))
         assertTrue(BmsDeviceProfile.admits(BmsFamily.JBD,BmsFamily.JBD,null,null,false,true))
-        assertFalse(BmsDeviceProfile.admits(BmsFamily.JK,null,null,null,false,false))
+        assertTrue(BmsDeviceProfile.admits(BmsFamily.JK,null,null,null,false,false))
         assertFalse(BmsDeviceProfile.admits(BmsFamily.JBD,BmsFamily.JBD,BmsFamily.ANT,null,false,true))
     }
 }
