@@ -205,9 +205,7 @@ jobs:
             test -s theme-render/RC820-device-status.png
             for f in RC826-device-overview.png RC826-wake-permissions.png RC826-presence.png; do adb pull "/sdcard/Download/MotoDashV182/$f" "theme-render/$f"; test -s "theme-render/$f"; done
             adb pull "/sdcard/Download/MotoDashV182/RC71-cloud-charge-controls.png" "theme-render/RC71-cloud-charge-controls.png"; test -s "theme-render/RC71-cloud-charge-controls.png"
-            for item in RC73-cloud-detail-night.png RC73-cloud-detail-day.png; do
-              adb pull "/sdcard/Download/MotoDashV182/$item" "theme-render/$item"; test -s "theme-render/$item"
-            done
+            for item in RC73-cloud-detail-night.png RC73-cloud-detail-day.png; do adb pull "/sdcard/Download/MotoDashV182/$item" "theme-render/$item"; test -s "theme-render/$item"; done
             for scene in OFFLINE APPROACHING PREPARING RIDING TEMPORARY_STOP PARKED CHARGING CHARGE_PAUSED UNKNOWN light-riding narrow-largefont short-viewport RIDING-detail PARKED-detail CHARGING-detail; do f="RC830-$scene.png"; adb pull "/sdcard/Download/MotoDashV182/$f" "theme-render/$f"; test -s "theme-render/$f"; done
       - uses: actions/upload-artifact@v4
         with:
