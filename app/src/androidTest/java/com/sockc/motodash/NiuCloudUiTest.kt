@@ -28,7 +28,7 @@ class NiuCloudUiTest{
             compose.onNodeWithTag("cloud-bind").assertIsNotEnabled()
             compose.onNodeWithText("BMS 优先 · 已暂停云端查询").assertExists()
             compose.runOnIdle{toggle!!(false)}
-            compose.onNodeWithTag("cloud-bind").assertIsEnabled().performClick()
+            compose.onNodeWithTag("cloud-bind").assertIsEnabled().performScrollTo().performClick()
             compose.onNodeWithTag("cloud-test").assertIsNotEnabled()
             compose.onNodeWithTag("cloud-server").performTextInput("https://example.com")
             compose.onNodeWithTag("cloud-token").performTextInput("x".repeat(32))

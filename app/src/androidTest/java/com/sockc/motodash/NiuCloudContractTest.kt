@@ -40,4 +40,12 @@ class NiuCloudContractTest{
             assertNull(NiuCloudStore.read(c,scope))
         }finally{NiuCloudStore.remove(c,scope)}
     }
+    @Test fun optionalMileageRemainsRawAndCacheRoundTrips(){
+        val raw="""{"schema":1,"vehicle":"${"a".repeat(64)}","queriedAt":3000,"vehicleReportedAt":1000,"mileageTotalRaw":4687908,"mileageReportedAt":1000,"mileageProvenance":"vehicle_snapshot"}"""
+        val r=NiuCloudRead.parse(raw,3000)
+        assertEquals("4687908（单位待核对）",cloudRawMetric(r.mileageTotalRaw,r.mileageTotalKm))
+        assertEquals("—",cloudRawMetric(r.mileageTodayRaw,r.mileageTodayKm))
+        assertEquals(r,NiuCloudRead.parse(r.encode().toString(),3000))
+        assertNull(NiuCloudRead.parse(raw.replace("\"mileageReportedAt\":1000","\"mileageReportedAt\":4000"),3000).mileageReportedAt)
+    }
 }

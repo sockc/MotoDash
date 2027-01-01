@@ -141,6 +141,7 @@ private suspend fun saveControlDiagnostic(c:android.content.Context,b:NiuCloudBi
     val power=badge.actual
     val work=rememberCoroutineScope()
     var chooser by remember{mutableStateOf(false)}
+    var diagnosticExpanded by remember{mutableStateOf(false)}
     var challenge by remember{mutableStateOf<NiuControlChallenge?>(null)}
     var confirmNearby by remember{mutableStateOf(false)}
     var busy by remember{mutableStateOf(false)}
@@ -155,10 +156,18 @@ private suspend fun saveControlDiagnostic(c:android.content.Context,b:NiuCloudBi
         if(!safe){chooser=false;challenge=null;confirmNearby=false;task?.cancel()}
     }
     fun admitted(rev:Long)=latestSafe&&latestEnabled&&latestBindingVerified&&NiuCloudRuntime.states.value[b.generation]?.authPaused!=true&&controlLocallySafe(c,b,rev)
+    fun refreshAfterOutcome(result:NiuControlOutcome,rev:Long){
+        if(result.state !in setOf(NiuControlState.ACCEPTED,NiuControlState.SUCCESS))return
+        // Read-only refresh, independent of control; obey the existing BMS/foreground/scope/cooldown gate.
+        work.launch{
+            fun admittedRead()=cloudAdmitted(c,b.scope,rev)&&controlScopeCurrent(c,b,rev)
+            if(admittedRead()&&NiuCloudRuntime.due(b,true)==0L)NiuCloudRuntime.request(c,b,::admittedRead,manual=true)
+        }
+    }
     fun prepare(action:NiuControlAction){
         if(!safe||busy||receipts?.unresolved==true||action !in g.actions)return
         val rev=revision
-        chooser=false;busy=true;phase="准备核验 · 尚未发送";challenge=null;confirmNearby=false;note=null
+        chooser=false;busy=true;phase="准备核验 · 尚未发送";challenge=null;confirmNearby=false;note=null;diagnosticExpanded=false
         task=work.launch{
             try{
                 if(!admitted(rev))return@launch
@@ -172,7 +181,7 @@ private suspend fun saveControlDiagnostic(c:android.content.Context,b:NiuCloudBi
     fun execute(p:NiuControlChallenge){
         if(!safe||busy||!confirmNearby||receipts?.unresolved==true||!NiuControlPolicy.validChallenge(p,SystemClock.elapsedRealtime()))return
         val rev=revision
-        challenge=null;confirmNearby=false;busy=true;phase="现场确认完成 · 服务端最终核验";note=null
+        challenge=null;confirmNearby=false;busy=true;phase="现场确认完成 · 服务端最终核验";note=null;diagnosticExpanded=false
         task=work.launch{
             val attempt=NiuControlReceipt(p.requestId,p.action,NiuControlState.UNKNOWN)
             var saved=false
@@ -188,6 +197,7 @@ private suspend fun saveControlDiagnostic(c:android.content.Context,b:NiuCloudBi
                 withContext(Dispatchers.IO){NiuControlStore.record(c,b,attempt.copy(state=if(p.action==NiuControlAction.SEAT&&result.state==NiuControlState.SUCCESS)NiuControlState.UNKNOWN else result.state,resolved=result.resolved))}
                 result.diagnostic?.let{saveControlDiagnostic(c,b,it)}
                 note=if(result.state==NiuControlState.FAILED&&result.diagnostic?.sent==false)"最终复核拒绝 · 已确认未发送" else if(p.action==NiuControlAction.SEAT&&result.state!=NiuControlState.FAILED)"座筒结果需现场确认" else result.state.label
+                refreshAfterOutcome(result,rev)
             }catch(e:CancellationException){throw e}
             catch(e:Exception){
                 val f=e as? NiuControlFailure
@@ -211,6 +221,7 @@ private suspend fun saveControlDiagnostic(c:android.content.Context,b:NiuCloudBi
                 result.diagnostic?.let{saveControlDiagnostic(c,b,it)}
                 withContext(Dispatchers.IO){if(NiuControlStore.receipt(c,b)?.requestId==r.requestId)NiuControlStore.record(c,b,r.copy(state=if(r.action==NiuControlAction.SEAT&&result.state==NiuControlState.SUCCESS)NiuControlState.UNKNOWN else result.state,resolved=result.resolved))}
                 note=if(result.resolved)"结果未知 · 服务器已完成现场核对" else "已查询 · "+result.state.label
+                refreshAfterOutcome(result,rev)
             } catch(e:CancellationException){throw e}
             catch(e:Exception){note="结果仍待核对 · 不自动重发";saveControlDiagnostic(c,b,(e as? NiuControlFailure)?.diagnostic?:NiuControlDiagnostic(NiuControlStage.RESULT))}
             finally{busy=false}
@@ -223,7 +234,10 @@ private suspend fun saveControlDiagnostic(c:android.content.Context,b:NiuCloudBi
             allow&&NiuControlAction.SEAT in g.actions,
             {when(power){true->prepare(NiuControlAction.OFF);false->prepare(NiuControlAction.ON);null->chooser=true}},
             {prepare(NiuControlAction.SEAT)},onDetails)
-        if(busy)Text(phase+" · 请勿重复操作",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        if(busy){
+            LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+            Text(phase+" · 请勿重复操作",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         if(!safe)Text(if(!bindingVerified)"云端绑定已暂停 · 重新核验后才能控车" else "骑行、充电、车机连接或车辆身份变化时禁止控车",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
         receipts?.let{r->
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
@@ -232,7 +246,10 @@ private suspend fun saveControlDiagnostic(c:android.content.Context,b:NiuCloudBi
             }
         }
         note?.let{Text(it,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)}
-        local.diagnostic?.takeIf{it.reasons.isNotEmpty()||it.ageSeconds!=null||it.httpCode!=null}?.let{Text(it.brief(),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.testTag("home-control-diagnostic").clickable(onClick=onDetails))}
+        local.diagnostic?.takeIf{it.reasons.isNotEmpty()||it.ageSeconds!=null||it.httpCode!=null}?.let{
+            Text(if(diagnosticExpanded)"收起执行详情 −" else "执行详情 +",fontSize=11.sp,color=MaterialTheme.colorScheme.primary,modifier=Modifier.testTag("home-control-diagnostic").clickable{diagnosticExpanded=!diagnosticExpanded}.padding(vertical=4.dp))
+            if(diagnosticExpanded)Text(it.detail(),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
     if(chooser)AlertDialog(onDismissRequest={chooser=false},title={Text("电源状态未知")},text={Text("选择操作；服务器将重新核对车辆、静止状态及电源状态。")},
         confirmButton={Row{

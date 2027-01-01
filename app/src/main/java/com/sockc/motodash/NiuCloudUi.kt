@@ -86,6 +86,64 @@ internal fun cloudRefreshError(code:String?)=when(code){"upstream_unavailable"->
 internal fun cloudFlag(v:Boolean?,yes:String,no:String)=when(v){true->yes;false->no;null->"—"}
 internal fun cloudValue(v:Number?,suffix:String="")=v?.let{"$it$suffix"}?:"—"
 
+internal fun cloudRawMetric(raw:Double?,km:Double?=null):String{
+    fun clean(n:Double)=java.math.BigDecimal.valueOf(n).stripTrailingZeros().toPlainString()
+    return when{km!=null->clean(km)+" km";raw!=null->clean(raw)+"（单位待核对）";else->"—"}
+}
+@Composable internal fun NiuCloudVehicleSummary(read:NiuCloudRead?,cached:Boolean,slot:String?,soc:Int?,source:String,bound:Boolean){
+    val stale=cached||read?.reportAt?.let{System.currentTimeMillis()-it !in 0L..7_200_000L}!=false
+    val color=if(stale)MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
+    Text(read?.model?.takeIf{it.isNotBlank()}?:"云端车辆",fontSize=18.sp,modifier=Modifier.testTag("cloud-overview-title"))
+    Text((if(bound)"已绑定" else "未绑定")+" · "+cloudFlag(read?.online,"在线","离线")+(if(stale&&read!=null)" · 历史/时间未知" else ""),fontSize=12.sp,color=color)
+    val items=listOf(
+        "当前电量 · $source" to (soc?.let{"$it%"}?:"—"),
+        "云端预计续航" to cloudRawMetric(read?.rangeRaw),
+        "累计里程" to cloudRawMetric(read?.mileageTotalRaw,read?.mileageTotalKm),
+        "今日里程" to cloudRawMetric(read?.mileageTodayRaw,read?.mileageTodayKm)
+    )
+    items.chunked(2).forEach{row->
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            row.forEach{(label,value)->
+                Surface(Modifier.weight(1f),shape=MaterialTheme.shapes.small,color=MaterialTheme.colorScheme.surfaceVariant.copy(alpha=.55f)){
+                    Column(Modifier.padding(horizontal=9.dp,vertical=7.dp)){
+                        Text(label,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=2)
+                        Text(value,fontSize=16.sp,color=if(label.startsWith("当前电量")&&source=="BMS 实时")androidx.compose.ui.graphics.Color(0xff28b98a) else if(label.startsWith("当前电量")&&source=="云端")androidx.compose.ui.graphics.Color(0xff479bdd) else color,maxLines=2)
+                    }
+                }
+            }
+        }
+    }
+    val flags=buildList{
+        add("电源" to cloudFlag(read?.acc,"通电","未通电"))
+        add("车锁" to cloudFlag(read?.locked,"已锁定","未锁定"))
+        add("充电" to cloudFlag(read?.charging,"充电中","未充电"))
+        add("中控电量" to cloudValue(read?.controllerSoc,"%"))
+        add("前胎压原值" to cloudRawMetric(read?.frontRaw))
+        add("后胎压原值" to cloudRawMetric(read?.rearRaw))
+        if(read?.a?.connected==true||slot=="A")add("A 仓" to cloudValue(read?.a?.soc,"%"))
+        if(read?.b?.connected==true||slot=="B"||read?.b?.soc!=null)add("B 仓" to cloudValue(read?.b?.soc,"%"))
+    }
+    if(read!=null)flags.chunked(2).forEach{row->
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            row.forEach{(label,value)->
+                Column(Modifier.weight(1f).padding(vertical=2.dp)){
+                    Text(label,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(value,fontSize=13.sp,color=color,maxLines=2)
+                }
+            }
+            if(row.size==1)Spacer(Modifier.weight(1f))
+        }
+    }
+    if(read!=null){
+        Text("来源：NIU-Monitor · "+if(cached)"本机历史缓存" else if(read.serverCacheHit==true)"服务器缓存" else "云端快照",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("车辆上报：${cloudClock(read.reportAt)} · ${cloudAge(read.reportAt)}",fontSize=11.sp)
+        Text("电池上报：${cloudClock(read.compartment(slot?:"A")?.reportedAt)}"+if(read.compartment(slot?:"A")?.reportedAt==null)" · 同车况快照参考" else "",fontSize=11.sp)
+        if(read.mileageTotalRaw!=null||read.mileageTodayRaw!=null||read.mileageTotalKm!=null||read.mileageTodayKm!=null)
+            Text("里程来源：${read.mileageProvenance?:"未知"} · 上报 ${cloudClock(read.mileageReportedAt)} · 查询 ${cloudClock(read.mileageQueriedAt)}",fontSize=11.sp)
+        Text("查询：${cloudClock(read.queryAt)} · ${cloudDuration(read.clientResponseMs)}",fontSize=11.sp)
+        if(read.serverRefreshing==true)Text("服务器正在更新 · 保留快照",fontSize=11.sp)
+    }
+}
 @Composable internal fun NiuCloudDetails(scope:NiuCloudScope?,bmsBlocked:Boolean,live:Boolean){
     val c=LocalContext.current
     val target by MonitorService.hasConnectionTarget.collectAsState()
@@ -137,15 +195,30 @@ internal fun cloudValue(v:Number?,suffix:String="")=v?.let{"$it$suffix"}?:"—"
             }
         }finally{manualRunning=false}
     }
-    Column(Modifier.fillMaxWidth().testTag("niu-cloud-details"),verticalArrangement=Arrangement.spacedBy(7.dp)){
-        Text("仅通过 NIU-Monitor 只读服务器获取车况。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(if(scope.vehicle==null)"旧版当前连接 · 更换车辆/保护板需重新绑定" else "当前车辆及安装电池 · 已核对资产关系",fontSize=12.sp)
+    var expanded by remember(scope){mutableStateOf(false)}
+    var configExpanded by remember(scope){mutableStateOf(false)}
+    var controlsExpanded by remember(scope){mutableStateOf(false)}
+    Column(Modifier.fillMaxWidth().testTag("niu-cloud-details"),verticalArrangement=Arrangement.spacedBy(6.dp)){
+        val soc=NiuCloudRuntime.soc(binding,state)
+        val older=stored?.takeIf{!live}
+        val shown=HomeHudSocPolicy.select(raw?.soc,blocked,scope.vehicle,scope.battery,soc,older?.battery?.soc,older?.capturedAt,System.currentTimeMillis(),scope.witness.takeIf{scope.vehicle==null})
+        val source=when(shown.source){HomeHudSocSource.BMS->"BMS 实时";HomeHudSocSource.CLOUD->if(shown.stale(System.currentTimeMillis()))"云端历史/未知时间" else "云端";HomeHudSocSource.HISTORY->"BMS 历史";HomeHudSocSource.NONE->"无有效电量"}
+        NiuCloudVehicleSummary(read,state?.cached==true,binding?.slot,shown.percent,source,binding!=null)
+        if(shown.source==HomeHudSocSource.BMS)Text("BMS 更新：${cloudClock(System.currentTimeMillis()-(SystemClock.elapsedRealtime()-d.batteryAt).coerceAtLeast(0))}",fontSize=11.sp)
+        if(shown.source==HomeHudSocSource.HISTORY)Text("BMS 历史采样：${cloudClock(older?.capturedAt)}",fontSize=11.sp)
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
             Button({showEditor=true},enabled=allowed,modifier=Modifier.weight(1f).testTag("cloud-bind")){Text(if(binding==null)"绑定服务器" else "重新核验")}
             OutlinedButton({refresh++},enabled=allowed&&binding!=null&&!manualRunning&&state?.busy!=true&&state?.authPaused!=true,modifier=Modifier.weight(1f).testTag("cloud-refresh")){Text(if(manualRunning||state?.busy==true)"查询中" else "刷新")}
         }
         if(blocked)Text("BMS 优先 · 已暂停云端查询",fontSize=12.sp,color=MaterialTheme.colorScheme.primary)
+
+        if(state?.refreshPending==true)Text("服务器正在异步更新 · ${if(read!=null)"暂保留原快照" else "等待首个快照"}",fontSize=12.sp,color=MaterialTheme.colorScheme.tertiary,modifier=Modifier.testTag("cloud-refresh-pending"))
+        Text("上次响应：${cloudDuration(state?.responseMs)}",fontSize=11.sp,modifier=Modifier.testTag("cloud-response-duration"))
         if(binding!=null){
+            HorizontalDivider()
+            TextButton({configExpanded=!configExpanded},modifier=Modifier.fillMaxWidth().testTag("cloud-config-toggle")){Text("查询与车辆绑定  "+if(configExpanded)"−" else "+")}
+            if(configExpanded){
+
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 Text("自动刷新（仅首页离线）",Modifier.weight(1f),fontSize=13.sp)
                 Switch(automatic,{v->automatic=v;work.launch{val ok=withContext(Dispatchers.IO){NiuCloudStore.update(c,NiuCloudBinding(binding.generation,binding.scope,binding.endpoint,binding.token,binding.cloudVehicle,binding.slot,v,binding.interval))};if(!ok){automatic=!v;note="保存失败"}}})
@@ -155,45 +228,28 @@ internal fun cloudValue(v:Number?,suffix:String="")=v?.let{"$it$suffix"}?:"—"
                 TextButton({val n=interval.toIntOrNull()?.takeIf{it in 60..1800}?:return@TextButton
                     work.launch{val ok=withContext(Dispatchers.IO){NiuCloudStore.update(c,NiuCloudBinding(binding.generation,binding.scope,binding.endpoint,binding.token,binding.cloudVehicle,binding.slot,automatic,n))};note=if(ok)"已保存" else "保存失败"}},enabled=interval.toIntOrNull()?.let{it in 60..1800}==true){Text("保存")}
             }
-            Text("已确认 ${binding.slot} 仓映射",fontSize=12.sp)
+            Text("当前映射：${binding.slot} 仓 · 更换电池需重新核验",fontSize=12.sp)
             TextButton({unlink=true}){Text("解除云端绑定")}
+                Text("只读服务 · "+if(scope.vehicle==null)"当前连接" else "当前资产",fontSize=11.sp)
+            }
+            HorizontalDivider()
+            TextButton({controlsExpanded=!controlsExpanded},modifier=Modifier.fillMaxWidth().testTag("cloud-controls-toggle")){Text("控车授权  "+if(controlsExpanded)"−" else "+")}
+            if(controlsExpanded)NiuControlSettings(binding,catalogRevision)
         }
-        if(read!=null){
-            Text("云端车况 · ${read.model}",fontSize=16.sp)
-            val data=listOf("在线状态" to cloudFlag(read.online,"在线","离线"),"ACC" to cloudFlag(read.acc,"通电","未通电"),"车锁" to cloudFlag(read.locked,"已锁定","未锁定"),
-                "充电" to cloudFlag(read.charging,"是","否"),"A 仓电量" to cloudValue(read.a?.soc,"%"),"B 仓电量" to cloudValue(read.b?.soc,"%"),
-                "中控电量" to cloudValue(read.controllerSoc,"%"),"云端续航原值" to cloudValue(read.rangeRaw),
-                "前轮胎压原值" to cloudValue(read.frontRaw),"后轮胎压原值" to cloudValue(read.rearRaw))
-            data.forEach{(k,v)->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text(k,fontSize=13.sp);Text(v,fontSize=13.sp)}}
-            Text("车辆上报：${cloudClock(read.reportAt)} · ${cloudAge(read.reportAt)}",fontSize=12.sp)
-            Text("电池独立上报：${cloudClock(read.compartment(binding?.slot?:"A")?.reportedAt)}"+(if(read.compartment(binding?.slot?:"A")?.reportedAt==null)" · 未提供；同车况快照参考" else ""),fontSize=12.sp)
-            if(state?.cached==true)Text("本机历史缓存",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("原始云端查询：${cloudClock(read.queryAt)}",fontSize=12.sp)
-            Text("服务器缓存：${when(read.serverCacheHit){true->"命中";false->"新读取";null->"旧接口未提供"}} · ${cloudClock(read.serverCachedAt)}（${cloudAge(read.serverCachedAt)}）",fontSize=12.sp)
-            if(read.serverRefreshing==true&&state?.refreshPending!=true)Text("该快照返回时服务器正在更新",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-            if(read.serverRefreshError!=null)Text("服务器更新状态：${cloudRefreshError(read.serverRefreshError)} · 保留原快照",fontSize=12.sp,color=MaterialTheme.colorScheme.tertiary)
-        }else Text("暂无已核实车况",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        if(state?.refreshPending==true)Text("服务器正在异步更新 · ${if(read!=null)"暂保留原快照" else "等待首个快照"}",fontSize=12.sp,color=MaterialTheme.colorScheme.tertiary,modifier=Modifier.testTag("cloud-refresh-pending"))
-        Text("上次客户端响应：${cloudDuration(state?.responseMs)}",fontSize=12.sp,modifier=Modifier.testTag("cloud-response-duration"))
-        val soc=NiuCloudRuntime.soc(binding,state)
-        val older=stored?.takeIf{!live}
-        val shown=HomeHudSocPolicy.select(raw?.soc,blocked,scope.vehicle,scope.battery,soc,older?.battery?.soc,older?.capturedAt,System.currentTimeMillis(),scope.witness.takeIf{scope.vehicle==null})
-        val source=when(shown.source){HomeHudSocSource.BMS->"BMS 实时";HomeHudSocSource.CLOUD->if(shown.stale(System.currentTimeMillis()))"云端历史/未知时间" else "云端";HomeHudSocSource.HISTORY->"BMS 历史";HomeHudSocSource.NONE->"无有效电量"}
-        Text("当前电量来源：$source · "+(shown.percent?.let{"$it%"}?:"—"),fontSize=13.sp)
-        if(shown.source==HomeHudSocSource.BMS)Text("BMS 更新：${cloudClock(System.currentTimeMillis()-(SystemClock.elapsedRealtime()-d.batteryAt).coerceAtLeast(0))}",fontSize=12.sp)
-        if(shown.source==HomeHudSocSource.HISTORY)Text("BMS 历史采样：${cloudClock(older?.capturedAt)}",fontSize=12.sp)
         val next=if(state?.authPaused==true)"需重新授权/核验" else if(state==null||state.nextElapsed==0L)"—" else ((binding?.let{NiuCloudRuntime.due(it)}?:0L)/1000).toString()+" 秒"
-        val report=listOf("MotoDash 云端 RC7.2","电量来源：$source","查询次数：${state?.requests?:0}","绑定/测试：${state?.bindingRequests?:0}","手动：${state?.manualRequests?:0}","自动：${state?.automaticRequests?:0}","失败：${state?.failures?:0}","迟到/取消：${state?.rejected?:0}","重复请求合并：${state?.coalesced?:0}", "客户端上次响应：${cloudDuration(state?.responseMs)}","服务器更新中：${state?.refreshPending==true}",
+        val report=listOf("MotoDash 云端 RC7.3","电量来源：$source","查询次数：${state?.requests?:0}","绑定/测试：${state?.bindingRequests?:0}","手动：${state?.manualRequests?:0}","自动：${state?.automaticRequests?:0}","失败：${state?.failures?:0}","迟到/取消：${state?.rejected?:0}","重复请求合并：${state?.coalesced?:0}", "客户端上次响应：${cloudDuration(state?.responseMs)}","服务器更新中：${state?.refreshPending==true}",
             "服务器缓存命中：${cloudFlag(read?.serverCacheHit,"是","否")}","服务器缓存时间：${cloudClock(read?.serverCachedAt)}","服务器缓存年龄：${cloudAge(read?.serverCachedAt)}","服务器更新状态：${cloudRefreshError(read?.serverRefreshError)}",
             "车辆上报时间：${cloudClock(read?.reportAt)}","电池独立上报时间：${cloudClock(read?.compartment(binding?.slot?:"A")?.reportedAt)}","查询时间：${cloudClock(read?.queryAt)}","数据年龄（电池上报或同车况快照）：${cloudAge(read?.snapshotSocAt(binding?.slot?:"A"))}",
             "最近错误：${state?.lastError?:"—"}","下一允许查询：$next","暂停原因：${if(blocked)"BMS 优先" else "详情页不自动刷新"}").joinToString("\n")
-        Text("查询 ${state?.requests?:0} · 绑定 ${state?.bindingRequests?:0} · 手动 ${state?.manualRequests?:0} · 自动 ${state?.automaticRequests?:0}",fontSize=12.sp)
-        Text("失败 ${state?.failures?:0} · 拒绝 ${state?.rejected?:0} · 合并 ${state?.coalesced?:0}",fontSize=12.sp)
-        if(binding!=null)NiuControlSettings(binding,catalogRevision)
-        if(state!=null)Text("下次允许查询：$next",fontSize=12.sp)
+
+        HorizontalDivider()
+        TextButton({expanded=!expanded},modifier=Modifier.fillMaxWidth().testTag("cloud-diagnostic-toggle")){Text("诊断信息  "+if(expanded)"−" else "+")}
+        if(expanded){
+            Text(report,fontSize=11.sp)
+            OutlinedButton({copyDeviceReport(c,"MotoDash 云端诊断",report)},modifier=Modifier.fillMaxWidth()){Text("复制脱敏诊断")}
+        }
         state?.lastError?.let{Text(it,fontSize=12.sp,color=MaterialTheme.colorScheme.error)}
         note?.let{Text(it,fontSize=12.sp)}
-        OutlinedButton({copyDeviceReport(c,"MotoDash 云端诊断",report)},modifier=Modifier.fillMaxWidth()){Text("复制脱敏诊断")}
     }
     if(showEditor)NiuCloudBindingEditor(scope,binding,allowed,catalogRevision,{showEditor=false})
     if(unlink)AlertDialog(onDismissRequest={unlink=false},title={Text("解除云端绑定？")},text={Text("只删除当前车辆的服务器配置和本机读取凭据，不影响车辆及历史记录。")},

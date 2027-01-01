@@ -105,13 +105,14 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
             val rowHeight=if(compact) (52.dp*fontScale.coerceAtLeast(1f)) else 52.dp
             val topHeight=if(compact) (68.dp*fontScale.coerceAtLeast(1f)) else 68.dp
             val anchors=if(showMetrics)sceneFields else emptyList()
-            // The remaining-Ah row sits below the art, not over the wheel. Keep the exact vehicle size.
-            val remainingIndex=anchors.indexOfFirst{it.label=="剩余容量"}
-            val sideAnchors=anchors.withIndex().filter{it.index!=remainingIndex}
-            val rowCount=(sideAnchors.size+1)/2
+            // Explicit visual order: right-aligned current, capacity, temperature.
+            // Keep the original art size; reserve only the rows actually displayed.
+            val rightLabels=listOf("电流","充电电流","剩余容量","电池温度")
+            val rightAnchors=anchors.withIndex().filter{it.value.label in rightLabels}.sortedBy{rightLabels.indexOf(it.value.label)}
+            val leftAnchors=anchors.withIndex().filter{it.value.label !in rightLabels}
+            val rowCount=maxOf(leftAnchors.size,rightAnchors.size)
             val artStageHeight=if(showMetrics)maxOf(artHeight+36.dp,topHeight+rowHeight*rowCount+12.dp)else artHeight
-            val footerHeight=if(remainingIndex>=0)(if(compact)40.dp*fontScale.coerceAtLeast(1f) else 36.dp)else 0.dp
-            val stageHeight=artStageHeight+footerHeight
+            val stageHeight=artStageHeight
             val artTop=(artStageHeight-artHeight).coerceAtLeast(0.dp)
             val backdrop=MaterialTheme.colorScheme.background
             Box(Modifier.width(width).height(stageHeight).then(if(showMetrics)Modifier.testTag("home-battery")else Modifier)){
@@ -126,20 +127,12 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
                         if(primary!=null)HudPrimary(primary,Modifier.weight(1f))else Spacer(Modifier.weight(1f))
                         HudSoc(soc,onSoc)
                     }
-                    sideAnchors.forEachIndexed{slot,indexed->
-                        val right=slot%2==1
-                        val y=topHeight+if(rowCount<=1) 0.dp else (artStageHeight-topHeight-rowHeight-8.dp).coerceAtLeast(0.dp)*(slot/2).toFloat()/(rowCount-1).toFloat()
-                        HudMetric(indexed.value,Modifier.align(if(right)Alignment.TopEnd else Alignment.TopStart).offset(y=y)
-                            .width(width*(if(compact).34f else .30f)).padding(horizontal=4.dp)
-                            .testTag("home-hud-field-"+indexed.index),right,compact)
-                    }
-                    if(remainingIndex>=0){
-                        val field=anchors[remainingIndex]
-                        Row(Modifier.fillMaxWidth().align(Alignment.BottomCenter).height(footerHeight).padding(horizontal=6.dp)
-                            .clickable(onClick=field.action).testTag("home-hud-field-"+remainingIndex),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.End){
-                            Text(field.label,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.testTag("home-hud-remaining-footer"))
-                            Spacer(Modifier.width(6.dp));Text(field.value,fontSize=if(compact)15.sp else 17.sp,fontWeight=FontWeight.SemiBold,
-                                color=if(field.muted||field.value=="—")MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    listOf(false to leftAnchors,true to rightAnchors).forEach{(right,column)->
+                        column.forEachIndexed{slot,indexed->
+                            val y=topHeight+rowHeight*slot
+                            HudMetric(indexed.value,Modifier.align(if(right)Alignment.TopEnd else Alignment.TopStart).offset(y=y)
+                                .width(width*(if(compact).34f else .30f)).padding(horizontal=4.dp)
+                                .testTag("home-hud-field-"+indexed.index).then(if(indexed.value.label=="剩余容量")Modifier.testTag("home-hud-remaining") else if(indexed.value.label=="电池温度")Modifier.testTag("home-hud-temperature") else if(indexed.value.label=="电流"||indexed.value.label=="充电电流")Modifier.testTag("home-hud-current") else Modifier),right,compact)
                         }
                     }
                 }

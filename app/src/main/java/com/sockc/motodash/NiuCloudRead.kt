@@ -85,7 +85,9 @@ internal data class NiuCloudRead(val cloudVehicle:String,val model:String,val re
     val online:Boolean?,val acc:Boolean?,val locked:Boolean?,val charging:Boolean?,
     val a:NiuCloudCompartment?,val b:NiuCloudCompartment?,val controllerSoc:Int?,val rangeRaw:Double?,val frontRaw:Double?,val rearRaw:Double?,
     val serverCachedAt:Long?=null,val serverCacheHit:Boolean?=null,val serverRefreshing:Boolean?=null,val serverRefreshError:String?=null,
-    val clientResponseMs:Long?=null,val responseRetryAfter:Int?=null){
+    val clientResponseMs:Long?=null,val responseRetryAfter:Int?=null,
+    val mileageTotalRaw:Double?=null,val mileageTodayRaw:Double?=null,val mileageTotalKm:Double?=null,val mileageTodayKm:Double?=null,
+    val mileageReportedAt:Long?=null,val mileageProvenance:String?=null,val mileageQueriedAt:Long?=null){
     fun compartment(slot:String)=if(slot=="A")a else if(slot=="B")b else null
     fun snapshotSocAt(slot:String)=compartment(slot)?.reportedAt?:reportAt
     fun encode():JSONObject{
@@ -94,6 +96,9 @@ internal data class NiuCloudRead(val cloudVehicle:String,val model:String,val re
             .put("queriedAt",queryAt).put("online",online?:JSONObject.NULL).put("acc",acc?:JSONObject.NULL).put("locked",locked?:JSONObject.NULL).put("charging",charging?:JSONObject.NULL)
             .put("batteries",JSONObject().put("A",slot(a)).put("B",slot(b))).put("controllerSoc",controllerSoc?:JSONObject.NULL)
             .put("rangeRaw",rangeRaw?:JSONObject.NULL).put("frontPressureRaw",frontRaw?:JSONObject.NULL).put("rearPressureRaw",rearRaw?:JSONObject.NULL)
+            .put("mileageTotalRaw",mileageTotalRaw?:JSONObject.NULL).put("mileageTodayRaw",mileageTodayRaw?:JSONObject.NULL)
+            .put("mileageTotalKm",mileageTotalKm?:JSONObject.NULL).put("mileageTodayKm",mileageTodayKm?:JSONObject.NULL)
+            .put("mileageQueriedAt",mileageQueriedAt?:JSONObject.NULL).put("mileageReportedAt",mileageReportedAt?:JSONObject.NULL).put("mileageProvenance",mileageProvenance?:JSONObject.NULL)
             .put("cachedAt",serverCachedAt?:JSONObject.NULL).put("cacheHit",serverCacheHit?:JSONObject.NULL).put("refreshing",serverRefreshing?:JSONObject.NULL).put("refreshError",serverRefreshError?:JSONObject.NULL)
     }
     companion object{
@@ -112,7 +117,11 @@ internal data class NiuCloudRead(val cloudVehicle:String,val model:String,val re
             return NiuCloudRead(id,j.optString("model","").take(120),report,q,flag(j,"online"),flag(j,"acc"),flag(j,"locked"),flag(j,"charging"),
                 slot("A"),slot("B"),pct(j,"controllerSoc"),num(j,"rangeRaw"),num(j,"frontPressureRaw",.000001),num(j,"rearPressureRaw",.000001),
                 stamp("cachedAt")?.takeIf{it in q..now},flag(j,"cacheHit"),flag(j,"refreshing"),
-                (j.opt("refreshError") as? String)?.takeIf{it in setOf("upstream_unavailable","upstream_retry","refresh_pending","upstream_auth","vehicle_changed")})
+                (j.opt("refreshError") as? String)?.takeIf{it in setOf("upstream_unavailable","upstream_retry","refresh_pending","upstream_auth","vehicle_changed")},
+                mileageTotalRaw=num(j,"mileageTotalRaw"),mileageTodayRaw=num(j,"mileageTodayRaw"),
+                mileageTotalKm=num(j,"mileageTotalKm"),mileageTodayKm=num(j,"mileageTodayKm"),
+                mileageReportedAt=stamp("mileageReportedAt")?.takeIf{it<=q},
+                mileageProvenance=(j.opt("mileageProvenance") as? String)?.takeIf{it in setOf("ride_stats_raw","vehicle_snapshot")},mileageQueriedAt=stamp("mileageQueriedAt")?.takeIf{it<=now})
         }
     }
 }

@@ -155,9 +155,12 @@ class SmartHomeRenderTest{
             compose.onNodeWithTag("niu-icon-seat",useUnmergedTree=true).assertExists()
             compose.onNodeWithTag("niu-icon-cloud",useUnmergedTree=true).assertExists()
             compose.waitUntil(5000){runCatching{compose.onNodeWithTag("home-vehicle-image").assertExists()}.isSuccess}
-            val car=compose.onNodeWithTag("home-vehicle-image").fetchSemanticsNode().boundsInRoot
-            val rem=compose.onNodeWithTag("home-hud-remaining-footer",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
-            assertTrue("remaining Ah overlaps vehicle image",rem.top>=car.bottom-1f)
+            val rem=compose.onNodeWithTag("home-hud-remaining",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
+            val temp=compose.onNodeWithTag("home-hud-temperature",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
+            val current=compose.onNodeWithTag("home-hud-current",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
+            assertTrue("capacity belongs above temperature",rem.bottom<=temp.top+1f)
+            assertTrue("right metrics aligned",kotlin.math.abs(rem.right-temp.right)<1f&&kotlin.math.abs(rem.right-current.right)<1f)
+            assertTrue("capacity below current",current.bottom<=rem.top+1f)
             save("RC71-cloud-charge-controls.png")
             compose.runOnIdle{MonitorService.hasConnectionTarget.value=true}
             compose.onNodeWithTag("home-cloud-charging").assertDoesNotExist()
@@ -169,4 +172,25 @@ class SmartHomeRenderTest{
         }finally{MonitorService.hasConnectionTarget.value=oldTarget}
     }
 
+    @Test fun renderRc73CloudSummaryNarrowDayNight(){
+        val read=NiuCloudRead("a".repeat(64),"FX 风速",wall-60000,wall,true,false,true,false,
+            NiuCloudCompartment(true,72,null),NiuCloudCompartment(false,null,null),100,90.0,null,null,
+            mileageTotalRaw=4687908.0,mileageProvenance="vehicle_snapshot")
+        var day by mutableStateOf(false)
+        compose.setContent{
+            DashTheme(RidePreferences(day=day)){
+                androidx.compose.material3.Surface(Modifier.fillMaxSize().safeDrawingPadding().testTag("smart-home-render-root"),color=MaterialTheme.colorScheme.background){
+                    Column(Modifier.width(300.dp).verticalScroll(rememberScrollState()).padding(8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                        NiuCloudVehicleSummary(read,false,"A",72,"云端",true)
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("B 仓").assertDoesNotExist()
+        compose.onNodeWithText("4687908（单位待核对）").assertExists()
+        compose.onNodeWithText("今日里程").assertExists()
+        save("RC73-cloud-detail-night.png")
+        compose.runOnIdle{day=true}
+        save("RC73-cloud-detail-day.png")
+    }
 }
