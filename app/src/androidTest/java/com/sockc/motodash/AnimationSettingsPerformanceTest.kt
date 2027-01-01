@@ -356,10 +356,19 @@ class AnimationSettingsPerformanceTest {
             }
             assertTrue("Split requires actual preview aspect change: "+chargeWide.ratio+" -> "+chargeSplit.ratio,chargeSplit.ratio<chargeWide.ratio*.8)
             phase("return_to_instrument_control"){seek("仪表配置",false)}
-            phase("leave_animation"){clickStable("仪表配置");seek("车机连接与显示")}
+            phase("leave_animation"){
+                clickStable("仪表配置")
+                // The parent scroll position is deliberately preserved on real tab changes.
+                // Accept a unique instrument-only control at the current viewport.
+                await<String>("instrument configuration rendered"){
+                    val labels=nodes().second.flatMap{it.labels}
+                    listOf("车机连接与显示","恢复当前布局默认字段","仪表量程与动态配色","全屏导航切换","车机仪表").firstOrNull{label->labels.any{it==label||it.startsWith(label+" ")}}
+                }
+                Unit
+            }
             phase("warm_animation_entry"){
                 clickStable("动画配置")
-                await<Node>("animation content restored"){listOf("车机动画主题","实时预览 · 演示数据","动画效果等级","深色预览","充满").firstNotNullOfOrNull{node(it)}}
+                await<Node>("animation content restored"){listOf("车机动画主题","实时预览 · 演示数据","动画效果等级","深色预览","充满","FX 待出发","环形充能","开机与待骑行","能量液面").firstNotNullOfOrNull{node(it)}}
                 Unit
             }
             SystemClock.sleep(500L)
