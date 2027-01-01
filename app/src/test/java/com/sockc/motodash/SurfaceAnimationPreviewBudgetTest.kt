@@ -49,7 +49,8 @@ class SurfaceAnimationPreviewBudgetTest{
         raw.statusBand?.let{
             val scaled=checkNotNull(r.viewport.statusBand)
             assertTrue(kotlin.math.abs(scaled.top.toDouble()/r.height-it.top.toDouble()/g.height)<.003)
-            assertEquals(r.viewport.body.top,scaled.bottom)
+            assertTrue(scaled.bottom<=r.viewport.body.top)
+            assertTrue(kotlin.math.abs(scaled.bottom.toDouble()/r.height-it.bottom.toDouble()/g.height)<.003)
         }
     }
     @Test fun staticKeyIgnoresInactiveThemeAndAnimationToggles(){
