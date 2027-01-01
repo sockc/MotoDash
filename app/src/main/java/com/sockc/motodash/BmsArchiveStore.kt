@@ -71,7 +71,9 @@ object BmsArchiveStore{
                 CounterEnergyLedger.revision.value++
                 // Notifications are post-commit and idempotent by immutable
                 // event ID, never a second accounting write.
-                rows.filterNot{it.compensated&&it.coveredChargeAh>0&&(it.inputAh?:0.0)+(it.outputAh?:0.0)<.001}.forEach{r->runCatching{NoticeCenter.recordCounterCompensation(app,r.pack,r.start,r.end,r.id,r.kind.name,r.inputAh,r.outputAh,r.sessionId)}}
+                rows.forEach{r->r.notice()?.let{n->runCatching{
+                    NoticeCenter.recordCounterCompensation(app,r.pack,r.start,r.end,r.id,n.category,n.inputAh,n.outputAh,n.sessionId)
+                }}}
             }.onFailure{failedCounterScopes+=key;state.value=state.value.copy(error="计数能量核对未保存；后续保持证据待核对")}
         }
     }

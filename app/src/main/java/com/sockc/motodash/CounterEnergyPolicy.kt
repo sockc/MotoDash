@@ -45,7 +45,16 @@ internal data class CounterEnergyRecord(
 ){
     val id get()=SessionStore.pack(listOf(pack,start,end,kind.name,period).joinToString("|"))
     val compensated get()=kind in setOf(CounterEnergyKind.UNCLASSIFIED,CounterEnergyKind.CHARGE,CounterEnergyKind.PARKING)
+    fun notice():CounterEnergyNotice?{
+        if(kind==CounterEnergyKind.ONLINE)return null
+        if(compensated&&(inputAh?:0.0)+(outputAh?:0.0)<=.001000001)
+            return if(coveredChargeAh>0&&sessionId!=null)CounterEnergyNotice("CHARGE",coveredChargeAh,null,sessionId)else null
+        // Mixed unclassified residual has its own range evidence. An overlap
+        // receipt is NOT a reason to route that residual to a charge record.
+        return CounterEnergyNotice(kind.name,inputAh,outputAh,sessionId.takeUnless{kind==CounterEnergyKind.UNCLASSIFIED})
+    }
 }
+internal data class CounterEnergyNotice(val category:String,val inputAh:Double?,val outputAh:Double?,val sessionId:String?)
 internal data class CounterEnergySummary(
     val measuredInAh:Double=0.0,val measuredOutAh:Double=0.0,val measuredInWh:Double=0.0,val measuredOutWh:Double=0.0,
     val compensatedInAh:Double=0.0,val compensatedOutAh:Double=0.0,val referenceInAh:Double=0.0,val referenceOutAh:Double=0.0,

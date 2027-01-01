@@ -122,6 +122,13 @@ class CounterEnergyRc6Test{
         assertEquals(0.0,after.evidence!!.chargeProof!!.recoveredAh,0.0)
         assertTrue(after.evidence!!.chargeProof!!.inferred);assertEquals(1,after.evidence!!.chargeProof!!.unknownGaps)
     }
+    @Test fun receiptNoticeLinksOnlyAlreadyCoveredPureChargeAndMixedResidualUsesOwnEvidence(){
+        val row=CounterEnergyRecord(key,t,t+10_000,CounterEnergyKind.UNCLASSIFIED,0.0,0.0,sessionId="session",coveredChargeAh=2.0)
+        assertEquals(CounterEnergyNotice("CHARGE",2.0,null,"session"),row.notice())
+        assertEquals(CounterEnergyNotice("UNCLASSIFIED",1.0,.2,null),row.copy(inputAh=1.0,outputAh=.2).notice())
+        assertNull(row.copy(coveredChargeAh=0.0,sessionId=null).notice())
+        assertNull(row.copy(kind=CounterEnergyKind.ONLINE).notice())
+    }
     @Test fun delayedChargeCounterOnlineDebtDoesNotBecomeRecovery(){
         val p=PersistentChargeTracker{"charge"};val o=ChargeCounterObservation(key,1L,true)
         for(s in 1L..32L)p.step(sample(s,lag=true),false,true,observation=o)
