@@ -163,4 +163,34 @@ class BatteryPagesTest{
             assertEquals(HistoryDateSelection.year(2025),charge.selection);assertEquals(1,charge.sort);assertEquals("charge",charge.query)
         }
     }
+    @Test fun monitorLabelAndUpdateShareOneRowAndRawSourcesStayInMenu(){
+        val old="a".repeat(64);val recent="b".repeat(64)
+        var selected=recent
+        compose.setContent{
+            var open by remember{mutableStateOf(false)}
+            val density=androidx.compose.ui.platform.LocalDensity.current
+            CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density,1.35f)){
+                MaterialTheme{
+                    Column(Modifier.width(300.dp)){
+                        BatteryHeaderMetadata("当前监控电池","更新 01-01 02:26:41")
+                        PanelTools(listOf(PanelMenuItem("原始历史来源"){open=true}))
+                    }
+                    if(open)AssetBatterySourceDialog(listOf(recent,old),selected,{selected=it},{open=false})
+                }
+            }
+        }
+        val row=compose.onNodeWithTag("battery-header-metadata").fetchSemanticsNode().boundsInRoot
+        val label=compose.onNodeWithTag("battery-monitor-label").fetchSemanticsNode().boundsInRoot
+        val stamp=compose.onNodeWithTag("battery-updated-at").fetchSemanticsNode().boundsInRoot
+        assertTrue(label.right<=stamp.left)
+        assertTrue(kotlin.math.abs(label.center.y-stamp.center.y)<2)
+        assertTrue(kotlin.math.abs(stamp.right-row.right)<2)
+        compose.onNodeWithText("原始历史来源").assertDoesNotExist()
+        compose.onNodeWithTag("page-menu").performClick()
+        compose.onNodeWithText("原始历史来源").performClick()
+        compose.onNodeWithTag("asset-raw-source-1").performClick()
+        compose.runOnIdle{assertEquals(old,selected)}
+        compose.onNodeWithText("原始历史来源").assertDoesNotExist()
+    }
+
 }

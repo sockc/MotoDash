@@ -2,6 +2,11 @@ package com.sockc.motodash
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -49,13 +54,18 @@ import kotlinx.coroutines.withContext
         AssetChoice("电池",listOf(null to "全部")+catalog.batteries.map{it.id to (it.name+if(it.archivedAt!=null)"（归档）"else "")},filter.battery,"asset-stat-battery"){onFilter(filter.copy(battery=it))}
     }
 }
-@Composable internal fun AssetBatteryPicker(catalog:AssetCatalog,compact:Boolean=false){
+internal fun assetBatteryViewLabel(catalog:AssetCatalog):String{
+    val viewed=catalog.selection.viewedBattery?:catalog.selection.monitoredBattery
+    return if(viewed==catalog.selection.monitoredBattery)"当前监控电池" else "历史查看 · 不改变连接"
+}
+
+@Composable internal fun AssetBatteryPicker(catalog:AssetCatalog,compact:Boolean=false,showLabel:Boolean=true){
     val c=LocalContext.current;val scope=rememberCoroutineScope()
     var error by remember{mutableStateOf<String?>(null)}
     val viewed=catalog.selection.viewedBattery?:catalog.selection.monitoredBattery
     val choices=catalog.batteries.map{it.id to (it.name+if(it.archivedAt!=null)"（归档）"else "")}
     val change:(AssetId?)->Unit={id->scope.launch{AssetCatalogService.apply(c,catalog.revision,AssetCommand.ViewBattery(id)).onFailure{error=it.message}}}
-    val label=if(viewed==catalog.selection.monitoredBattery)"当前监控电池" else "历史查看 · 不改变连接"
+    val label=assetBatteryViewLabel(catalog)
     if(compact){
         var open by remember{mutableStateOf(false)}
         Box{
@@ -65,19 +75,38 @@ import kotlinx.coroutines.withContext
             }
             DropdownMenu(open,{open=false}){choices.forEach{(id,name)->DropdownMenuItem(text={Text(name)},onClick={open=false;change(id)})}}
         }
-        Text(label,fontSize=11.sp)
+        if(showLabel)Text(label,fontSize=11.sp)
     }else Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
         AssetChoice("查看",choices,viewed,"asset-battery-picker",change)
-        Text(label,fontSize=11.sp,modifier=Modifier.padding(start=8.dp))
+        if(showLabel)Text(label,fontSize=11.sp,modifier=Modifier.padding(start=8.dp))
     }
     error?.let{Text(it,fontSize=11.sp,color=MaterialTheme.colorScheme.error)}
 }
-@Composable internal fun AssetBatterySourcePicker(keys:List<String>,selected:String?,onSelect:(String)->Unit){
-    var open by remember{mutableStateOf(false)}
-    if(keys.size>1)Box{
-        OutlinedButton({open=true},modifier=Modifier.testTag("asset-raw-source")){Text("原始历史来源 · "+(selected?.takeLast(8)?:"—"),fontSize=12.sp)}
-        DropdownMenu(open,{open=false}){keys.forEachIndexed{i,k->DropdownMenuItem(text={Text("来源 "+k.takeLast(8)+if(i==0)"（最近）"else "")},onClick={open=false;onSelect(k)})}}
+/** Keep the state and actual sample timestamp together; not the cloud query time. */
+@Composable internal fun BatteryHeaderMetadata(label:String?,updated:String,timestampColor:Color=MaterialTheme.colorScheme.onSurfaceVariant){
+    Row(Modifier.fillMaxWidth().testTag("battery-header-metadata"),verticalAlignment=Alignment.CenterVertically,
+        horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        if(label!=null)Text(label,Modifier.weight(1f).testTag("battery-monitor-label"),fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+        else Spacer(Modifier.weight(1f))
+        Text(updated,Modifier.widthIn(max=200.dp).testTag("battery-updated-at"),fontSize=11.sp,color=timestampColor,
+            maxLines=1,overflow=TextOverflow.Ellipsis,textAlign=TextAlign.End)
     }
+}
+
+/** Advanced original-source viewing stays available without a permanent top-row button.
+ * Choosing a historical partition never changes monitoring, ownership or recovery. */
+@Composable internal fun AssetBatterySourceDialog(keys:List<String>,selected:String?,onSelect:(String)->Unit,onDismiss:()->Unit){
+    if(keys.size<=1)return
+    AlertDialog(onDismissRequest=onDismiss,title={Text("原始历史来源")},text={
+        Column(Modifier.heightIn(max=320.dp).verticalScroll(rememberScrollState())){
+            Text("仅切换历史查看来源，不改变监控电池。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            keys.forEachIndexed{i,k->
+                TextButton({onSelect(k);onDismiss()},modifier=Modifier.fillMaxWidth().testTag("asset-raw-source-"+i)){
+                    Text("来源 "+k.takeLast(8)+(if(i==0)"（最近）" else "")+(if(k==selected)" · 已选" else ""))
+                }
+            }
+        }
+    },confirmButton={TextButton(onDismiss){Text("关闭")}})
 }
 @Composable internal fun AssetBatteryAggregate(snapshot:AssetHistorySnapshot,battery:AssetId){
     val c=LocalContext.current

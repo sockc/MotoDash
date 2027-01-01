@@ -1124,13 +1124,15 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                 var batterySettings by remember(pack,batteryTab){mutableStateOf<String?>(null)}
                 val batteryControls=remember(pageControls,viewPack){PanelControls()}
                 val batteryChargeFilter=rememberSaveable(viewPack,saver=HistoryFilterState.Saver){HistoryFilterState(HistoryDateSelection.all())}
+                var batteryRawSourceOpen by remember(viewing){mutableStateOf(false)}
                 val batteryMenu=when(batteryTab){
                     0->listOf(PanelMenuItem("电池参数"){batterySettings="battery"},PanelMenuItem("电池提醒"){batterySettings="alerts"})
                     1->listOf(PanelMenuItem("电价设置"){batterySettings="price"})+historyMenu(batteryControls,true)
                     2->listOf(PanelMenuItem("续航与电池参数"){batterySettings="battery"},PanelMenuItem("独立计算设置"){batterySettings="engine"},PanelMenuItem("刷新采样分析",viewPack!=null){batteryControls.command="energy-refresh"})
                     3->listOf(PanelMenuItem("电池提醒阈值"){batterySettings="alerts"}) + when(healthTab){0->listOf(PanelMenuItem("生成电池检测报告",batteryControls.reportAvailable){batteryControls.command="battery-report"});2->listOf(PanelMenuItem("导出容量检测报告 CSV",batteryControls.capacityAvailable){batteryControls.command="capacity-report-csv"});else->emptyList()}
                     else->emptyList()
-                }
+                }+if(assetCatalog!=null&&sources.size>1)listOf(PanelMenuItem("原始历史来源"){batteryRawSourceOpen=true})else emptyList()
+                if(batteryRawSourceOpen&&assetCatalog!=null&&sources.size>1)AssetBatterySourceDialog(sources,pack,{pickedSource=it},{batteryRawSourceOpen=false})
                 batterySettings?.let{section->AlertDialog(onDismissRequest={batterySettings=null},title={Text(when(section){"battery"->"电池参数";"alerts"->"电池提醒";"engine"->"独立电池计算";else->"电价设置"})},text={
                     Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(5.dp)){
                         when(section){
@@ -1143,17 +1145,17 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                 Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal=10.dp,vertical=6.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                         Column(Modifier.weight(1f)){
-                            if(assetCatalog!=null)AssetBatteryPicker(assetCatalog,compact=true)
+                            if(assetCatalog!=null)AssetBatteryPicker(assetCatalog,compact=true,showLabel=false)
                             else Text("电池 "+(pack?.takeLast(8)?:"未选择"),fontSize=19.sp,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
-                            val stamp=if(b!=null)System.currentTimeMillis()-(displayNow-d.batteryAt).coerceAtLeast(0L) else cachedBattery?.capturedAt
-                            Text(stamp?.let{"更新 "+formatBatteryTime(it)}?:"尚无读取记录",fontSize=11.sp,color=muted)
                         }
                         Box(Modifier.widthIn(max=100.dp)){StatusLabel(if(b!=null)"BMS 在线" else if(cachedBattery!=null)"历史快照" else "BMS 离线",b!=null)}
                         PanelTools(batteryMenu)
                     }
+                    val stamp=if(b!=null)System.currentTimeMillis()-(displayNow-d.batteryAt).coerceAtLeast(0L) else cachedBattery?.capturedAt
+                    BatteryHeaderMetadata(assetCatalog?.let(::assetBatteryViewLabel),stamp?.let{"更新 "+formatBatteryTime(it)}?:"尚无读取记录",muted)
                     if(assetCatalog!=null){
+                        // The recovery card already disappears after a verified confirmation; unresolved users retain it.
                         AssetLegacyRecoveryCard(assetCatalog,!currentDashboard.active&&!vehicle.active&&!currentDashboard.aaConnected)
-                        AssetBatterySourcePicker(sources,pack){pickedSource=it}
                     }
                     BatteryPages(Modifier.weight(1f),pack,batteryTab,localScrolls,bg,{batteryTab=it},subHeader={p->
                         if(p==3)StatsSectionTabs(listOf("概览","电芯","容量","修正"),healthTab,"battery-health"){healthTab=it}
