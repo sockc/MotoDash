@@ -49,7 +49,7 @@ jobs:
           from pathlib import Path
           base="b447ebebac80a1e49674516d778e63e5bbd5cbc1"
           changed=set(subprocess.check_output(["git","diff","--name-only",base,"HEAD"],text=True).splitlines())
-          allowed=set(["app/src/main/java/com/sockc/motodash/NiuControlUi.kt","app/build.gradle.kts","app/src/androidTest/java/com/sockc/motodash/NiuCloudUiTest.kt","app/src/androidTest/java/com/sockc/motodash/NiuCloudContractTest.kt","app/src/main/java/com/sockc/motodash/NiuCloudRead.kt","app/src/main/java/com/sockc/motodash/SmartHomeVehicleHud.kt","app/src/main/java/com/sockc/motodash/NiuCloudUi.kt","app/src/androidTest/java/com/sockc/motodash/SmartHomeRenderTest.kt","docs/v0.36-rc7.3.md",".github/workflows/v0.36-rc7.3.yml"])
+          allowed=set(["app/src/main/java/com/sockc/motodash/NiuControlUi.kt","app/build.gradle.kts","app/src/androidTest/java/com/sockc/motodash/NiuCloudUiTest.kt","app/src/androidTest/java/com/sockc/motodash/NiuCloudContractTest.kt","app/src/main/java/com/sockc/motodash/NiuCloudRead.kt","app/src/main/java/com/sockc/motodash/SmartHomeVehicleHud.kt","app/src/main/java/com/sockc/motodash/NiuCloudUi.kt","app/src/androidTest/java/com/sockc/motodash/SmartHomeRenderTest.kt","docs/v0.36-rc7.3.md",".github/workflows/v0.36-rc7.3.yml","app/src/main/java/com/sockc/motodash/VehicleRunPresentation.kt","app/src/test/java/com/sockc/motodash/VehicleRunPolicyTest.kt"])
           assert changed==allowed,(changed-allowed,allowed-changed)
           path=Path("app/src/main/java/com/sockc/motodash")
           assert "val ENABLED get()=AssetRuntimeCutover.usesAssetPaths" in (path/"AssetCaptureRuntime.kt").read_text()

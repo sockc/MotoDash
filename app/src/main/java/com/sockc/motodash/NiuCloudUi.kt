@@ -90,7 +90,7 @@ internal fun cloudRawMetric(raw:Double?,km:Double?=null):String{
     fun clean(n:Double)=java.math.BigDecimal.valueOf(n).stripTrailingZeros().toPlainString()
     return when{km!=null->clean(km)+" km";raw!=null->clean(raw)+"（单位待核对）";else->"—"}
 }
-@Composable internal fun NiuCloudVehicleSummary(read:NiuCloudRead?,cached:Boolean,slot:String?,soc:Int?,source:String,bound:Boolean){
+@Composable internal fun NiuCloudVehicleSummary(read:NiuCloudRead?,cached:Boolean,slot:String?,soc:Int?,source:String,bound:Boolean,run:VehicleRunDisplay?=null){
     val stale=cached||read?.reportAt?.let{System.currentTimeMillis()-it !in 0L..7_200_000L}!=false
     val color=if(stale)MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
     Text(read?.model?.takeIf{it.isNotBlank()}?:"云端车辆",fontSize=18.sp,modifier=Modifier.testTag("cloud-overview-title"))
@@ -114,7 +114,7 @@ internal fun cloudRawMetric(raw:Double?,km:Double?=null):String{
         }
     }
     val flags=buildList{
-        add("电源" to cloudFlag(read?.acc,"通电","未通电"))
+        add("车辆状态" to (run?.state?.title?:cloudFlag(read?.acc,"通电","未通电")))
         add("车锁" to cloudFlag(read?.locked,"已锁定","未锁定"))
         add("充电" to cloudFlag(read?.charging,"充电中","未充电"))
         add("中控电量" to cloudValue(read?.controllerSoc,"%"))
@@ -134,6 +134,7 @@ internal fun cloudRawMetric(raw:Double?,km:Double?=null):String{
             if(row.size==1)Spacer(Modifier.weight(1f))
         }
     }
+    run?.let{Text(it.detail(),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.testTag("cloud-run-state"))}
     if(read!=null){
         Text("来源：NIU-Monitor · "+if(cached)"本机历史缓存" else if(read.serverCacheHit==true)"服务器缓存" else "云端快照",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
         Text("车辆上报：${cloudClock(read.reportAt)} · ${cloudAge(read.reportAt)}",fontSize=11.sp)
@@ -203,7 +204,9 @@ internal fun cloudRawMetric(raw:Double?,km:Double?=null):String{
         val older=stored?.takeIf{!live}
         val shown=HomeHudSocPolicy.select(raw?.soc,blocked,scope.vehicle,scope.battery,soc,older?.battery?.soc,older?.capturedAt,System.currentTimeMillis(),scope.witness.takeIf{scope.vehicle==null})
         val source=when(shown.source){HomeHudSocSource.BMS->"BMS 实时";HomeHudSocSource.CLOUD->if(shown.stale(System.currentTimeMillis()))"云端历史/未知时间" else "云端";HomeHudSocSource.HISTORY->"BMS 历史";HomeHudSocSource.NONE->"无有效电量"}
-        NiuCloudVehicleSummary(read,state?.cached==true,binding?.slot,shown.percent,source,binding!=null)
+        val control=binding?.let{rememberControlLocal(it)}
+        val run=rememberVehicleRunDisplay(binding,read,state?.cached!=false,control?.receipt,d)
+        NiuCloudVehicleSummary(read,state?.cached==true,binding?.slot,shown.percent,source,binding!=null,run)
         if(shown.source==HomeHudSocSource.BMS)Text("BMS 更新：${cloudClock(System.currentTimeMillis()-(SystemClock.elapsedRealtime()-d.batteryAt).coerceAtLeast(0))}",fontSize=11.sp)
         if(shown.source==HomeHudSocSource.HISTORY)Text("BMS 历史采样：${cloudClock(older?.capturedAt)}",fontSize=11.sp)
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){

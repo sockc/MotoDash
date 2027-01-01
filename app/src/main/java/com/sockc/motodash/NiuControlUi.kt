@@ -25,11 +25,11 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.*
 import java.util.UUID
 
-private data class ControlLocal(val grant:NiuControlGrant?,val receipt:NiuControlReceipt?,val diagnostic:NiuControlDiagnostic?)
+internal data class ControlLocal(val grant:NiuControlGrant?,val receipt:NiuControlReceipt?,val diagnostic:NiuControlDiagnostic?)
 private suspend fun saveControlDiagnostic(c:android.content.Context,b:NiuCloudBinding,d:NiuControlDiagnostic){
     withContext(Dispatchers.IO){NiuCloudStore.ifCurrent(c,b){NiuControlStore.recordDiagnostic(c,b,d)}}
 }
-@Composable private fun rememberControlLocal(b:NiuCloudBinding):ControlLocal?{
+@Composable internal fun rememberControlLocal(b:NiuCloudBinding):ControlLocal?{
     val c=LocalContext.current
     val rev by NiuControlStore.revision.collectAsState()
     val value by produceState<Pair<String,ControlLocal>?>(null,b.generation,rev){
@@ -137,7 +137,8 @@ private suspend fun saveControlDiagnostic(c:android.content.Context,b:NiuCloudBi
     val read=stateMap[b.generation]
     val bindingVerified=read?.authPaused!=true
     val currentRead=read?.read?.takeIf{r->receipts==null||(r.reportAt?:0L)>=receipts.at}
-    val badge=niuPowerBadge(currentRead,receipts,System.currentTimeMillis(),read?.cached!=false)
+    val run=rememberVehicleRunDisplay(b,currentRead,read?.cached!=false,receipts,data.d)
+    val badge=NiuPowerBadge(run.actualPower,run.state.title,run.historical,run.state)
     val power=badge.actual
     val work=rememberCoroutineScope()
     var chooser by remember{mutableStateOf(false)}
@@ -148,7 +149,7 @@ private suspend fun saveControlDiagnostic(c:android.content.Context,b:NiuCloudBi
     var phase by remember{mutableStateOf("")}
     var note by remember{mutableStateOf<String?>(null)}
     var task by remember{mutableStateOf<Job?>(null)}
-    val latestSafe by rememberUpdatedState(!NiuControlPolicy.localConflict(data.d,SystemClock.elapsedRealtime(),VehicleMotion.assess(SystemClock.elapsedRealtime()).possibleMotion()))
+    val latestSafe by rememberUpdatedState(!run.blocksControl&&!NiuControlPolicy.localConflict(data.d,SystemClock.elapsedRealtime(),VehicleMotion.assess(SystemClock.elapsedRealtime()).possibleMotion()))
     val latestEnabled by rememberUpdatedState(g.enabled)
     val latestBindingVerified by rememberUpdatedState(bindingVerified)
     val safe=visible&&latestSafe&&bindingVerified&&controlLocallySafe(c,b,revision)
@@ -174,7 +175,7 @@ private suspend fun saveControlDiagnostic(c:android.content.Context,b:NiuCloudBi
                 val p=NiuControlClient.prepare(b,g,action,UUID.randomUUID().toString()){admitted(rev)&&controlExactScope(c,b,rev)}
                 if(admitted(rev)){challenge=p;note="准备通过 · 等待本人现场确认（未发送）";p.diagnostic?.let{saveControlDiagnostic(c,b,it)}}
             }catch(e:CancellationException){throw e}
-            catch(e:Exception){val f=e as? NiuControlFailure;note="准备失败 · 未发送"+(f?.userLabel?.let{" · "+it}?:"");saveControlDiagnostic(c,b,f?.diagnostic?:NiuControlDiagnostic(NiuControlStage.PREPARE))}
+            catch(e:Exception){val f=e as? NiuControlFailure;note="准备失败 · 未发送";saveControlDiagnostic(c,b,f?.diagnostic?:NiuControlDiagnostic(NiuControlStage.PREPARE))}
             finally{busy=false}
         }
     }
@@ -248,7 +249,7 @@ private suspend fun saveControlDiagnostic(c:android.content.Context,b:NiuCloudBi
         note?.let{Text(it,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)}
         local.diagnostic?.takeIf{it.reasons.isNotEmpty()||it.ageSeconds!=null||it.httpCode!=null}?.let{
             Text(if(diagnosticExpanded)"收起执行详情 −" else "执行详情 +",fontSize=11.sp,color=MaterialTheme.colorScheme.primary,modifier=Modifier.testTag("home-control-diagnostic").clickable{diagnosticExpanded=!diagnosticExpanded}.padding(vertical=4.dp))
-            if(diagnosticExpanded)Text(it.detail(),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            if(diagnosticExpanded){Text(run.detail(),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant);Text(it.detail(),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)}
         }
     }
     if(chooser)AlertDialog(onDismissRequest={chooser=false},title={Text("电源状态未知")},text={Text("选择操作；服务器将重新核对车辆、静止状态及电源状态。")},
@@ -271,14 +272,11 @@ private suspend fun saveControlDiagnostic(c:android.content.Context,b:NiuCloudBi
     }
 }
 
-internal data class NiuPowerBadge(val actual:Boolean?,val label:String,val historical:Boolean=false)
+internal data class NiuPowerBadge(val actual:Boolean?,val label:String,val historical:Boolean=false,val state:VehicleRunState?=null)
 internal fun niuPowerBadge(read:NiuCloudRead?,receipt:NiuControlReceipt?,now:Long,cached:Boolean):NiuPowerBadge{
-    if(receipt?.unresolved==true)return NiuPowerBadge(null,"电源待核对")
     val recent=read?.takeIf{receipt==null||(it.reportAt?:0L)>=receipt.at}
-    val live=NiuControlPolicy.powerState(recent,now,cached)
-    if(live!=null)return NiuPowerBadge(live,if(live)"已开机" else "已关机")
-    val old=NiuControlPolicy.historicalPower(recent,now)
-    return NiuPowerBadge(null,when(old){true->"历史开机";false->"历史关机";null->"电源"},old!=null)
+    val run=VehicleRunPolicy.decide(VehicleRunEvidence(now,now,cloud=recent,cached=cached,scoped=true,pending=receipt?.unresolved==true))
+    return NiuPowerBadge(run.actualPower,run.state.title,run.historical,run.state)
 }
 private enum class NiuControlGlyph{POWER,SEAT,CLOUD}
 @Composable private fun NiuControlGlyphIcon(kind:NiuControlGlyph,tint:Color){
@@ -307,7 +305,7 @@ private enum class NiuControlGlyph{POWER,SEAT,CLOUD}
     val normal=MaterialTheme.colorScheme.onSurfaceVariant
     Row(Modifier.fillMaxWidth().testTag("niu-control-buttons"),horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically){
         OutlinedButton(onPower,enabled=powerEnabled,modifier=Modifier.weight(1f).heightIn(min=40.dp).testTag("home-cloud-power"),contentPadding=PaddingValues(horizontal=3.dp,vertical=0.dp)){
-            val tint=if(badge.actual==true)Color(0xff28b98a)else normal
+            val tint=when(badge.state){VehicleRunState.RIDING,VehicleRunState.ON->Color(0xff28b98a);VehicleRunState.CHARGING->Color(0xff479bdd);VehicleRunState.CONTROL_PENDING->MaterialTheme.colorScheme.tertiary;else->if(badge.actual==true)Color(0xff28b98a)else normal}
             NiuControlGlyphIcon(NiuControlGlyph.POWER,tint);Spacer(Modifier.width(3.dp))
             Text(badge.label,fontSize=11.sp,color=tint,maxLines=1,overflow=TextOverflow.Ellipsis)
         }
