@@ -136,4 +136,16 @@ class CounterEnergyRc6Test{
         val proof=p.captureRecord!!.evidence!!.chargeProof!!
         assertEquals(0.0,proof.recoveredAh,0.0);assertTrue(proof.referenceAh>0)
     }
+    @Test fun longGapWithoutChargeTimeWitnessIsReviewNotForcedMerge(){
+        val p=PersistentChargeTracker{"charge"};val o=ChargeCounterObservation(key,1L,true)
+        for(s in 1L..32L)p.step(sample(s),false,true,observation=o)
+        val old=p.detach()!!.record
+        val r=PersistentChargeTracker{"next"}.apply{restore(old)}
+        val resumed=sample(32+8*3600L).copy(cumIn=old.endIn!!+1.0,cumOut=old.endOut,chargeCounterSeconds=null,elapsed=1000)
+        val result=r.step(resumed,false,true).single().record
+        assertEquals(old.id,result.id)
+        assertEquals(ChargePhase.REVIEW,result.evidence!!.chargeProof!!.phase)
+        assertEquals(old.chargeAh,result.chargeAh,1e-8)
+    }
+
 }

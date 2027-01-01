@@ -100,12 +100,15 @@ internal class PersistentChargeTracker(private val ids:()->String={UUID.randomUU
             val counterTime=if(a!=null&&b!=null&&(b-a) in 0..(wall.coerceAtLeast(0)/1000+5))b-a else null
             // A short missing interval with a counter-less read-only board
             // can retain the qualified logical charge as INFERRED, not as
-            // recovered energy. Contradictory/partial counters or a very
-            // long unobserved period require review, never a forced merge.
+            // recovered energy. A long gap with a valid positive charge-time
+            // witness may retain the old qualified session as inferred only;
+            // without that witness require review, never a forced merge.
             val noCounters=listOf(r.endIn,r.endOut,s.cumIn,s.cumOut).all{it==null}
             val shortUnsupported=noCounters&&wall in 1..120000L&&proof.open&&
                 (charging(s)||idle(s))&&!sourceChanged&&!changedBoot
-            if(sourceChanged||wall<=0||wall>ChargeContinuity.GAP_MS||
+            val longWithoutChargeWitness=wall>ChargeContinuity.GAP_MS&&
+                (delta==null||delta.input<=.001000001||counterTime==null||counterTime<=0L)
+            if(sourceChanged||wall<=0||longWithoutChargeWitness||
                 delta==null&&!shortUnsupported||delta?.output?.let{it>.02}==true||a!=null&&b!=null&&counterTime==null){
                 close(ChargePhase.REVIEW)?.let(out::add)
                 if(strong(s))start(s,observation)
