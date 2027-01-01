@@ -178,7 +178,7 @@ class SmartHomeRenderTest{
     @Test fun renderRc73CloudSummaryNarrowDayNight(){
         val read=NiuCloudRead("a".repeat(64),"FX 风速",wall-60000,wall,true,false,true,false,
             NiuCloudCompartment(true,72,null),NiuCloudCompartment(false,null,null),100,90.0,null,null,
-            mileageTotalRaw=4687908.0,mileageProvenance="vehicle_snapshot")
+            mileageTotalRaw=4687908.0,mileageProvenance="ride_stats_raw",mileageQueriedAt=wall-60000,lastRideDistanceM=1516.0,lastRideDurationSeconds=264L)
         var day by mutableStateOf(false)
         compose.setContent{
             DashTheme(RidePreferences(day=day)){
@@ -190,8 +190,11 @@ class SmartHomeRenderTest{
             }
         }
         compose.onNodeWithText("B 仓").assertDoesNotExist()
-        compose.onNodeWithText("4687908（单位待核对）").assertExists()
-        compose.onNodeWithText("今日里程").assertExists()
+        compose.onNodeWithText("4687.91 km").assertExists()
+        compose.onNodeWithText("1.52 km").assertExists()
+        compose.onNodeWithText("4分24秒").assertExists()
+        compose.onNodeWithText("90 km").assertExists()
+        compose.onNodeWithText("今日里程").assertDoesNotExist()
         compose.onNodeWithTag("cloud-hero-soc").assertTextEquals("72%")
         save("RC73-cloud-detail-night.png",requireVehicle=false)
         compose.runOnIdle{day=true}
