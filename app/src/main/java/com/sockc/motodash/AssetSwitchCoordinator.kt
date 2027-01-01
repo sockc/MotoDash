@@ -229,7 +229,7 @@ internal object AssetSwitchCoordinator{
                 // Every attempted replay invalidates queued service requests and the old
                 // capture epoch. Even A -> B -> A cannot revive old tokens.
                 check(AssetOperationFence.quiescent())
-                AutoWake.invalidatePending()
+                AutoWake.invalidatePending(manualStop=false)
                 AssetCaptureRuntime.retireForSwitch()
                 NiuVehicleScope.invalidate()
                 // Do not copy or automatically re-arm local presence consent.

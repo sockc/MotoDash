@@ -14,6 +14,8 @@ internal data class AaWakeState(val projected:Boolean?=null,val screen:Boolean=f
         // Only the verified local startup barrier is retryable here. This is
         // not a BMS reconnect loop or an override of paused/failed migration.
         fun startupDelay(attempt:Int):Long?=listOf(500L,1000L,2000L,4000L,4000L).getOrNull(attempt)
+        fun screenRetryEligible(screen:Boolean,used:Boolean,epochMatches:Boolean,targetMatches:Boolean,decision:String)=
+            screen&&!used&&epochMatches&&targetMatches&&(decision.startsWith("SERVICE_START_REJECTED:")||decision=="SERVICE_FOREGROUND_FAILED")
     }
 }
 

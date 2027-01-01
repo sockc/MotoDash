@@ -36,6 +36,49 @@ class SmartPresenceSettingsTest {
             AutoWake.phoneClosed()
         }
     }
+    @Test fun actualMissingCompanionAssociationClearsSavedObservationWithoutRearmingVisit(){
+        if(Build.VERSION.SDK_INT<31)return
+        val dash=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
+        val key=VehicleProbeService.SAVED_ADDRESS
+        val old=dash.getString(key,null)
+        try{
+            // No actual CDM association is created. Exercise the real system
+            // query against a fixture address and stale saved observe flags.
+            dash.edit().putString(key,"02:00:00:00:7F:4D").commit()
+            p.edit().putBoolean("enabled",true).putBoolean("cdm_observing",true)
+                .putString("visit_state","COMPLETED").putInt("requests",1)
+                .putString("request_token","fixture-receipt").putLong("absent",1000L).putLong("returned",32000L).commit()
+            val actual=SmartPresence.diagnostic(c).associationActual
+            assertNotEquals("No real association created for fixture",true,actual)
+            assertFalse(SmartPresence.observe(c))
+            if(actual==false){
+                assertFalse(p.getBoolean("cdm_observing",true))
+                assertEquals(-1L,p.getLong("absent",0))
+                assertEquals(-1L,p.getLong("returned",0))
+            }else assertFalse(CompanionObservationPolicy.absenceUsable(actual,p.getBoolean("cdm_observing",false)))
+            assertEquals("COMPLETED",p.getString("visit_state",null))
+            assertEquals(1,p.getInt("requests",0))
+            assertEquals("fixture-receipt",p.getString("request_token",null))
+            if(actual==false)assertFalse(SmartPresence.diagnostic(c).observationRequested)
+        }finally{
+            dash.edit().apply{if(old==null)remove(key)else putString(key,old)}.commit()
+        }
+    }
+    @Test fun assetFenceDoesNotFabricateManualStopCooldown(){
+        val i=InstrumentationRegistry.getInstrumentation()
+        i.runOnMainSync{
+            AutoWake.invalidatePending()
+            assertTrue(AutoWake.manualCooldown(android.os.SystemClock.elapsedRealtime()))
+            AutoWake.invalidatePending(manualStop=false)
+            assertFalse(AutoWake.manualCooldown(android.os.SystemClock.elapsedRealtime()))
+            val before=AutoWake.diagnostics.value
+            val stale=Intent().putExtra("wake_source",WakeSource.PHONE.name).putExtra("wake_epoch",-1L)
+            AutoWake.serviceReceipt(stale,"STALE_TEST_RECEIPT")
+            assertEquals(before.receipts[WakeSource.PHONE],AutoWake.diagnostics.value.receipts[WakeSource.PHONE])
+            assertEquals(before.staleReceipts+1,AutoWake.diagnostics.value.staleReceipts)
+            AutoWake.phoneClosed()
+        }
+    }
     @Test fun defaultsAreOptInAndSettingsStayBounded(){
         assertEquals(SmartPresence.Settings(false,-70,3,true,true),SmartPresence.settings(c))
         SmartPresence.update(c,-111,88,false,false)
