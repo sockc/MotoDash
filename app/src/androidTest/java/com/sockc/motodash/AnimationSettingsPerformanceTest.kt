@@ -35,6 +35,7 @@ class AnimationSettingsPerformanceTest {
     private val frames=mutableListOf<Frame>()
     private val phases=mutableListOf<Phase>()
     private val previewEvidence=JSONArray()
+    private val splitSelectionAttempts=JSONArray()
     private var swipes=0
 
     private fun nodes():Pair<Rect,List<Node>> {
@@ -100,6 +101,75 @@ class AnimationSettingsPerformanceTest {
         return await(label,3000){node(label)}
     }
     private fun click(label:String,forward:Boolean=true){tap(seek(label,forward).rect)}
+    private fun stableControl(label:String,forward:Boolean=false,central:Boolean=false,peer:String?=null):Rect{
+        seek(label,forward)
+        val density=context.resources.displayMetrics.density
+        repeat(10){
+            val (screen,list)=nodes()
+            val target=node(label,list)
+            val mate=peer?.let{node(it,list)}
+            if(target==null||peer!=null&&mate==null){
+                swipe(forward,.23f)
+            }else{
+                val r=target.rect
+                val margin=if(central)maxOf((32*density).toInt(),screen.height()/9) else (12*density).toInt()
+                val top=screen.top+margin
+                val bottom=screen.bottom-margin
+                when{
+                    r.top<top->swipe(false,.20f)
+                    r.bottom>bottom->swipe(true,.20f)
+                    r.height()<(11*density).toInt()->swipe(r.centerY()>=screen.centerY(),.14f)
+                    else->{
+                        // Do not tap a stale node rectangle while the old scroll is
+                        // still settling. Requery actual visible bounds twice.
+                        val initial=Rect(r)
+                        SystemClock.sleep(180L)
+                        val fresh=node(label)
+                        if(fresh!=null&&fresh.rect==initial){
+                            SystemClock.sleep(120L)
+                            if(node(label)?.rect==initial)return initial
+                        }
+                    }
+                }
+            }
+        }
+        throw AssertionError("Could not stabilize control "+label)
+    }
+    private fun accessibilityClick(label:String,expected:Rect):Boolean{
+        val root=automation.rootInActiveWindow?:return false
+        val maxHeight=(88*context.resources.displayMetrics.density).toInt()
+        fun clickAncestor(n:AccessibilityNodeInfo,depth:Int):Boolean{
+            val r=Rect().also{n.getBoundsInScreen(it)}
+            if(!n.isVisibleToUser||!n.isEnabled||!r.contains(expected.centerX(),expected.centerY())||r.height()>maxHeight)return false
+            if(n.isClickable||n.actionList.any{it.id==AccessibilityNodeInfo.ACTION_CLICK}){
+                if(n.performAction(AccessibilityNodeInfo.ACTION_CLICK))return true
+            }
+            if(depth>=3)return false
+            val parent=n.parent?:return false
+            return try{clickAncestor(parent,depth+1)}finally{parent.recycle()}
+        }
+        fun visit(n:AccessibilityNodeInfo):Boolean{
+            val labels=listOfNotNull(n.text?.toString(),n.contentDescription?.toString())
+                .flatMap{it.split("\n")}.map{it.trim()}
+            val r=Rect().also{n.getBoundsInScreen(it)}
+            if(n.isVisibleToUser&&label in labels&&Rect.intersects(r,expected)&&clickAncestor(n,0))return true
+            for(i in 0 until n.childCount){
+                val child=n.getChild(i)?:continue
+                val accepted=try{visit(child)}finally{child.recycle()}
+                if(accepted)return true
+            }
+            return false
+        }
+        return try{visit(root)}finally{root.recycle()}
+    }
+    private fun clickStable(label:String,preferAccessibility:Boolean=true,central:Boolean=false,peer:String?=null):String{
+        val r=stableControl(label,central=central,peer=peer)
+        // ACTION_CLICK is the actual UI accessibility action; if the node lacks
+        // it, the settled label center is guaranteed clear of the scroll edges.
+        if(preferAccessibility&&runCatching{accessibilityClick(label,r)}.getOrDefault(false))return "accessibility_click"
+        tap(r)
+        return "settled_touch"
+    }
     private fun visible(label:String)=await(label){node(label)}
     private fun chargeGroupVisible(){
         // UI exposes the group chip and its separate charge switch as two distinct
@@ -112,7 +182,7 @@ class AnimationSettingsPerformanceTest {
             if(chargeRows.size>=2&&!bootRows)"charge_switch_present_boot_controls_absent" else null
         }
     }
-    private fun preview(scene:String,wide:Boolean):PreviewProof{
+    private fun preview(scene:String,wide:Boolean,previousWide:PreviewProof?=null):PreviewProof{
         // Both exact RC4 and RC4.1 expose the real Canvas/preview container as
         // stateDescription. Do not infer selected layout from chip state, nor
         // count an estimated rectangle between controls as a geometry proof.
@@ -121,6 +191,7 @@ class AnimationSettingsPerformanceTest {
         val tolerance=maxOf(.07,expected*.06)
         val minHeight=(context.resources.displayMetrics.density*70).toInt()
         val attempts=mutableListOf<String>()
+        var unchangedWide=0
         repeat(16){
             val (screen,list)=nodes()
             val canvas=list.filter{it.state==scene&&it.rect.height()>=minHeight&&it.rect.width()>=screen.width()/4}
@@ -129,6 +200,10 @@ class AnimationSettingsPerformanceTest {
                 val p=PreviewProof("canvas_state_description",canvas.rect)
                 attempts+=p.bounds.flattenToString()+" ratio="+p.ratio
                 if(kotlin.math.abs(p.ratio-expected)<=tolerance)return p
+                if(!wide&&previousWide!=null&&kotlin.math.abs(p.ratio-previousWide.ratio)<.04&&kotlin.math.abs(p.bounds.width()-previousWide.bounds.width())<=3){
+                    unchangedWide++
+                    if(unchangedWide>=2)throw AssertionError("Actual preview still matches prior full-screen bounds: "+attempts)
+                }else unchangedWide=0
                 // Vertical scroll may clip a tall split preview. Reposition it
                 // with short physical gestures until the whole canvas ratio is
                 // visible; a true unchanged wide canvas never passes split.
@@ -153,9 +228,9 @@ class AnimationSettingsPerformanceTest {
         if(shot.config==android.graphics.Bitmap.Config.ARGB_8888)return shot
         return try{checkNotNull(shot.copy(android.graphics.Bitmap.Config.ARGB_8888,false))}finally{shot.recycle()}
     }
-    private fun visiblePhase(label:String,scene:String,wide:Boolean):PreviewProof{
+    private fun visiblePhase(label:String,scene:String,wide:Boolean,proofProvider:()->PreviewProof={preview(scene,wide)}):PreviewProof{
         val start=System.nanoTime();val before=swipes
-        val proof=preview(scene,wide)
+        val proof=proofProvider()
         phases+=Phase(label+"_scroll",start,System.nanoTime(),swipes-before,proof.scan+":"+proof.bounds.flattenToString()+" aspect="+proof.ratio)
         // No test-clock stepping, polling or screenshots during the measured window.
         phase(label+"_steady",proof.scan){SystemClock.sleep(2400L)}
@@ -210,7 +285,7 @@ class AnimationSettingsPerformanceTest {
             .put("sdk",android.os.Build.VERSION.SDK_INT).put("device",android.os.Build.MODEL)
             .put("screenWidth",metrics.widthPixels).put("screenHeight",metrics.heightPixels).put("densityDpi",metrics.densityDpi)
             .put("refreshHz",refresh?:JSONObject.NULL).put("fixture","actual phone settings UI; selected FX standby + RING charge; STANDARD; no wallpaper; no AA host")
-            .put("allWindowFrameMetrics",raw.size).put("phaseMeasurements",measurements).put("realScreenshotMotionEvidence",previewEvidence)
+            .put("allWindowFrameMetrics",raw.size).put("phaseMeasurements",measurements).put("realScreenshotMotionEvidence",previewEvidence).put("splitSelectionAttempts",splitSelectionAttempts)
     }
     @Test fun actualSettingsInteractivePreviewBenchmark(){
         assertTrue("FrameMetrics and stateDescription need API30+",android.os.Build.VERSION.SDK_INT>=30)
@@ -245,13 +320,45 @@ class AnimationSettingsPerformanceTest {
             phase("switch_charge","charge_switch_present_boot_controls_absent"){click("充电动画",false);chargeGroupVisible()}
             val chargeWide=visiblePhase("charge_wide","充电",true)
             phase("return_to_layout_control"){seek("分屏",false)}
-            phase("switch_split","tap; actual layout verified in charge_split_scroll"){click("分屏",false)}
-            val chargeSplit=visiblePhase("charge_split","充电",false)
+            var splitAction="—"
+            var splitActionAt=0L
+            phase("switch_split","stable activation; proof/retries measured in charge_split_scroll"){
+                splitActionAt=System.nanoTime()
+                splitAction=clickStable("分屏",central=true,peer="全屏")
+            }
+            val chargeSplit=visiblePhase("charge_split","充电",false){
+                var verified:PreviewProof?=null
+                var lastFailure:Throwable?=null
+                // A missed hit is not a proof of app failure. Retry at most twice
+                // through the same user control, with real elapsed time included.
+                for(attempt in 1..3){
+                    try{
+                        val proof=preview("充电",false,chargeWide)
+                        verified=proof
+                        splitSelectionAttempts.put(JSONObject().put("attempt",attempt).put("action",splitAction)
+                            .put("elapsedMs",(System.nanoTime()-splitActionAt)/1_000_000.0).put("verified",true)
+                            .put("actualAspect",proof.ratio))
+                        break
+                    }catch(e:AssertionError){
+                        lastFailure=e
+                        splitSelectionAttempts.put(JSONObject().put("attempt",attempt).put("action",splitAction)
+                            .put("elapsedMs",(System.nanoTime()-splitActionAt)/1_000_000.0).put("verified",false)
+                            .put("reason",e.message))
+                        if(attempt<3){
+                            splitActionAt=System.nanoTime()
+                            // If an accepted accessibility action did not change the
+                            // renderer, use the stabilized physical tap on retry.
+                            splitAction=clickStable("分屏",preferAccessibility=attempt==2,central=true,peer="全屏")
+                        }
+                    }
+                }
+                verified?:throw AssertionError("Split not verified after three actual selections",lastFailure)
+            }
             assertTrue("Split requires actual preview aspect change: "+chargeWide.ratio+" -> "+chargeSplit.ratio,chargeSplit.ratio<chargeWide.ratio*.8)
             phase("return_to_instrument_control"){seek("仪表配置",false)}
-            phase("leave_animation"){click("仪表配置",false);visible("车机连接与显示")}
+            phase("leave_animation"){clickStable("仪表配置");seek("车机连接与显示")}
             phase("warm_animation_entry"){
-                click("动画配置",false)
+                clickStable("动画配置")
                 await<Node>("animation content restored"){listOf("车机动画主题","实时预览 · 演示数据","动画效果等级","深色预览","充满").firstNotNullOfOrNull{node(it)}}
                 Unit
             }
