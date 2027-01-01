@@ -13,7 +13,10 @@ import java.util.UUID
  * backup BEFORE additive schema changes. Failure aborts the source transaction. */
 internal object CounterEnergyMigration{
     private fun ident(n:String)=n.also{require(it.matches(Regex("[A-Za-z0-9_]+")))}
-    private fun tableNames(db:SQLiteDatabase)=db.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",null).use{q->
+    // Android may create locale metadata implicitly when opening either DB.
+    // It is platform metadata, not an archive/history table, and a duplicate
+    // CREATE TABLE would abort otherwise valid upgrades.
+    private fun tableNames(db:SQLiteDatabase)=db.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'android_metadata' ORDER BY name",null).use{q->
         buildList{while(q.moveToNext())add(q.getString(0))}
     }
     private data class Extra(val type:String,val name:String,val sql:String)

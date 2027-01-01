@@ -283,6 +283,16 @@ class AssetDowngradeBarrierTest {
         }
     }
 
+    @Test fun androidLocaleMetadataIsNotUserArchiveEvidence()=withFiles{_,a->
+        SQLiteDatabase.openOrCreateDatabase(a,null).use{db->
+            archiveSchema(4,db);archiveRows(db)
+            db.execSQL("CREATE TABLE IF NOT EXISTS android_metadata(locale TEXT)")
+            val before=CounterEnergyMigration.digest(db)
+            db.execSQL("DELETE FROM android_metadata")
+            db.execSQL("INSERT INTO android_metadata(locale) VALUES('test_locale')")
+            assertEquals(before,CounterEnergyMigration.digest(db))
+        }
+    }
     @Test fun freshRc9FilesAreBornWithBarrierAndOldHelpersStillRefuse()=withFiles{s,a->
         withHelper(SessionStore.Db(context,s.absolutePath)){db->
             assertEquals(6,db.version);sessionRows(db)
