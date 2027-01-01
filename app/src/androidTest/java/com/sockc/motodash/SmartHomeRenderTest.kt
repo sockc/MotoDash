@@ -159,7 +159,10 @@ class SmartHomeRenderTest{
             val rem=compose.onNodeWithTag("home-hud-remaining-footer",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
             assertTrue("remaining Ah overlaps vehicle image",rem.top>=car.bottom-1f)
             save("RC71-cloud-charge-controls.png")
-            compose.runOnIdle{blocked=true}
+            compose.runOnIdle{MonitorService.hasConnectionTarget.value=true}
+            compose.onNodeWithTag("home-cloud-charging").assertDoesNotExist()
+            compose.onNodeWithTag("home-hud-cloud",useUnmergedTree=true).assertDoesNotExist()
+            compose.runOnIdle{MonitorService.hasConnectionTarget.value=false;blocked=true}
             compose.onNodeWithTag("home-cloud-charging").assertDoesNotExist()
             compose.runOnIdle{blocked=false;historical=true}
             compose.onNodeWithTag("home-cloud-charging").assertDoesNotExist()

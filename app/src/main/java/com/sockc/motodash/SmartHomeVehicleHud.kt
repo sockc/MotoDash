@@ -44,14 +44,14 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
     val live=data.battery
     val saved=data.snapshot
     val shown=live?:saved?.battery
-    val soc=HomeHudSocPolicy.select(live?.soc,NiuCloudPolicy.blocks(data.d,live!=null),data.vehicleId,data.batteryId,data.cloudSoc,
+    val target by MonitorService.hasConnectionTarget.collectAsState()
+    val soc=HomeHudSocPolicy.select(live?.soc,target||NiuCloudPolicy.blocks(data.d,live!=null),data.vehicleId,data.batteryId,data.cloudSoc,
         saved?.battery?.soc,saved?.capturedAt,System.currentTimeMillis(),data.cloudLegacyWitness)
     val isRiding=(scene==SmartHomeScene.RIDING||scene==SmartHomeScene.TEMPORARY_STOP)&&completed==null&&(evidence==null||evidence.rideActive)
     val isCharging=(scene==SmartHomeScene.CHARGING||scene==SmartHomeScene.CHARGE_PAUSED)&&completed==null&&(evidence==null||evidence.chargeActive||evidence.chargeAwaitingObservation)
     val flowing=scene==SmartHomeScene.CHARGING&&live?.current?.let{it<0}==true
     val appearance=rememberHomeAppearance(data.vehicleId)
     val config=appearance.config
-    val target by MonitorService.hasConnectionTarget.collectAsState()
     val chargeEvidence=data.cloudCharge
     var cloudExpired by remember(chargeEvidence){mutableStateOf(false)}
     LaunchedEffect(chargeEvidence){
