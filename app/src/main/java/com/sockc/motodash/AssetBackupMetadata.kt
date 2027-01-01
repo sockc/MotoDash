@@ -27,6 +27,7 @@ internal object AssetBackupMetadata{
         s("asset_migration_refs","source original_key source_sha legacy_pack vehicle_id battery_id device_id confidence source_ms","original_key","SSSSSSSSI"),
         s("asset_migration_packs","legacy_pack device_id confidence","legacy_pack","SSS"),
         s("asset_vehicle_profiles","vehicle_id payload updated_ms","vehicle_id","SSI"),
+        s("asset_cloud_identities","vehicle_id identity_hash","vehicle_id","SS"),
         s("asset_selection","id vehicle_id monitored_battery_id viewed_battery_id","id","ISSS"),
         s("asset_counter_samples","pack at input output reset_flag conflict_flag","pack at","SIRRII",true)
     )
@@ -45,7 +46,7 @@ internal object AssetBackupMetadata{
             when(t.types[i]){
                 'S'->{require(raw is String&&raw.length<=(if(t.name=="asset_vehicle_profiles"&&key=="payload")AssetVehicleProfiles.MAX_PAYLOAD else 8192))
                     if(key.endsWith("_id")||key=="id")AssetId.parse(raw)
-                    if(key in setOf("pack","legacy_pack","storage_key","source_sha"))require(AssetRules.validPack(raw))
+                    if(key in setOf("pack","legacy_pack","storage_key","source_sha","identity_hash"))require(AssetRules.validPack(raw))
                     v.put(key,raw)}
                 'I'->{require(raw is Number&&raw.toDouble().isFinite()&&raw.toDouble()==raw.toLong().toDouble());v.put(key,raw.toLong())}
                 'R'->{require(raw is Number&&raw.toDouble().isFinite()&&raw.toDouble()>=0);v.put(key,raw.toDouble())}
@@ -102,7 +103,7 @@ internal object AssetBackupMetadata{
         return fingerprint{export(db,archive,it)}==fingerprint{out->each{r->if(spec(r.table).archive==archive)out(r)}}
     }
     fun prepareSession(db:SQLiteDatabase){
-        AssetSchema.prepare(db);AssetCaptureRegistry.prepare(db);AssetMigration.prepareMetadata(db);AssetVehicleProfiles.prepare(db)
+        AssetSchema.prepare(db);AssetCaptureRegistry.prepare(db);AssetMigration.prepareMetadata(db);AssetVehicleProfiles.prepare(db);AssetCloudIdentity.prepare(db)
     }
     fun prepareArchive(db:SQLiteDatabase)=AssetCounterIndex.prepare(db)
     /** Apply exactly a complete metadata snapshot, not an ambiguous merge.

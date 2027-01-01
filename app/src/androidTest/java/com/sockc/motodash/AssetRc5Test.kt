@@ -72,7 +72,7 @@ class AssetRc5Test{
             val topology=CaptureTopology.resolve(f.repo,4001);assertNull(topology.vehicle);assertNull(topology.gps)
             val selected=change(AssetCommand.SelectVehicle(f.v2),5000)
             assertNull(selected.selection.monitoredBattery)
-            assertEquals(f.b,selected.selection.viewedBattery)
+            assertNull(selected.selection.viewedBattery)
         }
     }
     @Test fun editArchiveRestoreNeverRewritesIdentity(){

@@ -146,7 +146,7 @@ internal object AssetSwitchCoordinator{
         if(!AssetCaptureRuntime.ENABLED)return true
         return runCatching{SessionStore.backupAccess(c){db->AssetSwitchJournal.read(db)?.pending!=true&&CaptureTopology.resolve(AssetRepository(db),System.currentTimeMillis()).bms?.address==address.uppercase(java.util.Locale.ROOT)}}.getOrDefault(false)
     }
-    private fun stationary()=!MonitorService.data.value.active&&!VehicleProbeService.state.value.active&&
+    private fun stationary()=!MonitorService.data.value.active&&!VehicleProbeService.state.value.active&&!MonitorService.data.value.aaConnected&&!AutoWake.carVisible.value&&
         !MonitorService.manualRide.value&&!MonitorService.data.value.recording&&
         !NiuAutoSession.rootBusy.get()&&!NiuAutoSession.hold(SystemClock.elapsedRealtime())&&
         !LocalBackup.state.value.busy&&!ConfigBackup.state.value.busy&&!AssetPreflightRunner.state.value.running&&!AssetCaptureRuntime.hasOpenSessions()
@@ -175,9 +175,11 @@ internal object AssetSwitchCoordinator{
         try{
             require(stationary()){"请停车、结束充电并停止监控后操作"}
             val oldScope=NiuVehicleScope.selected(c)
-            val next=withContext(Dispatchers.IO){
+            val next=withContext(Dispatchers.IO){AssetControlledMigration.disconnected(c){guard->
+                guard();AssetControlledMigration.rejectUnfinished(c)
                 require(!AssetSwitchCacheReplay.pending(c)){"上次切换待恢复"}
                 require(!pendingOpenCharge(c)){"存在未完成充电会话，请先核验结束"}
+                if(command is AssetCommand.ImportCloudVehicle)require(!NiuCloudStore.boundIdentity(c,command.identity)){"该云端车辆已绑定其他档案，请先核对"}
                 AssetSwitchCacheReplay.hold(c)
                 val result=try{
                     val cache=AssetVehicleProfiles.cacheId(c)
@@ -190,6 +192,7 @@ internal object AssetSwitchCoordinator{
                             if(old!=null&&instrument!=null)AssetVehicleProfiles.save(db,old,instrument,System.currentTimeMillis())
                             catalog.selection.vehicle?.let{id->if(AssetVehicleProfiles.read(db,id)==null)AssetVehicleProfiles.save(db,id,AssetVehicleProfiles.empty(),System.currentTimeMillis())}
                             AssetSwitchJournal.write(db,catalog,targets)
+                            guard()
                         }
                     }
                 }catch(e:Throwable){
@@ -198,9 +201,9 @@ internal object AssetSwitchCoordinator{
                     if(!pending)AssetSwitchCacheReplay.release(c)
                     throw e
                 }
-                replay(c)
+                guard();AssetControlledMigration.rejectUnfinished(c);replay(c)
                 result
-            }
+            }}
             if(oldScope!=NiuVehicleScope.selected(c))NiuAutoSession.revokeRuntime("车辆绑定切换 · 原运行授权已结束")
             val p=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
             MonitorService.verifiedVehicleSpeed.value=null
@@ -255,7 +258,7 @@ internal object AssetSwitchCoordinator{
             return@withContext Result.failure(IllegalStateException("请停止监控后恢复"))
         if(!busy.compareAndSet(false,true)){AssetOperationFence.leave(AssetOperationFence.Owner.SWITCH);return@withContext Result.failure(IllegalStateException("已有资产操作"))}
         try{
-            withContext(Dispatchers.IO){replay(c)}
+            withContext(Dispatchers.IO){AssetControlledMigration.disconnected(c){guard->guard();AssetControlledMigration.rejectUnfinished(c);replay(c)}}
             NiuAutoSession.revokeRuntime("已恢复资产连接目标 · 等待重新核验")
             Result.success(Unit)
         }catch(e:Throwable){Result.failure(e)}finally{busy.set(false);AssetOperationFence.leave(AssetOperationFence.Owner.SWITCH)}

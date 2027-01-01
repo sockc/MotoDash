@@ -318,7 +318,7 @@ internal object AssetControlledMigration{
             }
         }
     }
-    private suspend fun <T> disconnected(c:Context,block:(()->Unit)->T):T{
+    internal suspend fun <T> disconnected(c:Context,block:(()->Unit)->T):T{
         val status=AtomicReference<Int?>(null)
         val observer=Observer<Int>{status.set(it)}
         val live=withContext(Dispatchers.Main.immediate){
@@ -333,7 +333,7 @@ internal object AssetControlledMigration{
             guard();return block(::guard)
         }finally{withContext(Dispatchers.Main.immediate){live.removeObserver(observer)}}
     }
-    private fun rejectUnfinished(c:Context){
+    internal fun rejectUnfinished(c:Context){
         ChargeBills.load(c)
         val open=SessionStore.all(c).groupBy{it.pack}.values.any{rows->
             val latest=rows.maxOf{it.start}

@@ -50,6 +50,9 @@ class HomeOverviewTest{
         compose.onNodeWithTag("home-notice-center").performScrollTo().performClick()
         compose.runOnIdle{assertEquals(1,bell)}
         compose.onNodeWithTag("home-device-status").performScrollTo().performClick()
+        compose.onNodeWithTag("home-vehicle-add").assertExists()
+        compose.runOnIdle{assertEquals(0,device)}
+        compose.onNodeWithTag("home-vehicle-management").performClick()
         compose.runOnIdle{assertEquals(1,device)}
         compose.onNodeWithTag("home-connection-aa").performClick()
         compose.runOnIdle{assertEquals(2,device)}

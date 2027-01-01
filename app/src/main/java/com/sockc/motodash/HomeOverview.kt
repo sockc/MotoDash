@@ -97,7 +97,7 @@ internal data class HomeData(
     val trip:SessionRecord?=null,val liveCharge:SessionRecord?=null,val history:SessionHistory=SessionHistory(),
     val rows:List<SessionRecord> = emptyList(),val bills:Map<String,ChargeBill> = emptyMap(),val links:Map<String,ChargeLink> = emptyMap(),val unread:Int=0,val notices:List<NoticeEntry> = emptyList(), val multiVehicle:Boolean=false,
     val batteryTitle:String?=null,val assetScoped:Boolean=false,val assetKey:String?=pack,val observationAt:Long=0L,
-    val vehicleId:AssetId?=null,val batteryId:AssetId?=null,val cloudSoc:HomeCloudSoc?=null,val cloudControls:HomeCloudControlSlot?=null,val cloudLegacyWitness:String?=null,val cloudScope:NiuCloudScope?=null,val cloudCharge:HomeCloudCharge?=null
+    val vehicleId:AssetId?=null,val batteryId:AssetId?=null,val cloudSoc:HomeCloudSoc?=null,val cloudControls:HomeCloudControlSlot?=null,val cloudLegacyWitness:String?=null,val cloudScope:NiuCloudScope?=null,val cloudCharge:HomeCloudCharge?=null,val catalog:AssetCatalog?=null
 )
 @Composable internal fun HomeOverview(data:HomeData,onDevices:()->Unit,onBattery:()->Unit,onEnergy:()->Unit,onCharge:()->Unit,onRide:()->Unit,
     onAlarms:()->Unit,onInstrument:()->Unit,onOverlay:()->Unit,onNotices:()->Unit=onAlarms,onDeviceFocus:(String)->Unit={onDevices()},onCurves:()->Unit={},onCapacity:()->Unit=onBattery){
@@ -215,47 +215,49 @@ internal enum class HomeMonitorPage(val title:String){OVERVIEW("首页"),INSTRUM
 
 @Composable internal fun SmartHomeHeader(data:HomeData,onDevices:()->Unit,onDeviceFocus:(String)->Unit,onNotices:()->Unit,onLayout:()->Unit){
     val color=MaterialTheme.colorScheme.onSurface
+    var vehicles by rememberSaveable{mutableStateOf(false)}
+    if(vehicles)HomeVehicleChooser(data,{vehicles=false},onDeviceFocus)
     @Composable fun Name(modifier:Modifier){
-        Row(modifier.testTag("home-device-status").clickable(onClick=onDevices),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center){
+        Row(modifier.testTag("home-device-status").clickable{vehicles=true},verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)){
             Text(data.vehicleTitle,fontSize=13.sp,fontWeight=FontWeight.Medium,color=MaterialTheme.colorScheme.onBackground,maxLines=1,
-                overflow=TextOverflow.Ellipsis,textAlign=TextAlign.Center,modifier=Modifier.weight(1f))
-            if(data.multiVehicle)Text("⌄",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                overflow=TextOverflow.Ellipsis,textAlign=TextAlign.Start,modifier=Modifier.weight(1f,fill=false))
+            Text("⌄",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.testTag("home-vehicle-dropdown"))
         }
     }
-    @Composable fun Actions(modifier:Modifier){
-        Row(modifier,verticalAlignment=Alignment.CenterVertically){
-            DeviceStatusIcons(data.d,data.vehicle,data.battery!=null,onDeviceFocus,"home-connection")
-            HomeBell(onNotices,data.unread)
-            IconButton(onClick=onLayout,modifier=Modifier.width(40.dp).testTag("home-layout").semantics{contentDescription="首页布局"}){
-                Canvas(Modifier.size(22.dp)){
-                    val u=size.width/24f
-                    for((y,x) in listOf(5f to 8f,12f to 16f,19f to 11f)){
-                        drawLine(color,Offset(3*u,y*u),Offset(21*u,y*u),1.7f*u,StrokeCap.Round)
-                        drawCircle(color,2.5f*u,Offset(x*u,y*u))
-                    }
+    @Composable fun Layout(){
+        IconButton(onClick=onLayout,modifier=Modifier.width(40.dp).testTag("home-layout").semantics{contentDescription="首页布局"}){
+            Canvas(Modifier.size(22.dp)){
+                val u=size.width/24f
+                for((y,x) in listOf(5f to 8f,12f to 16f,19f to 11f)){
+                    drawLine(color,Offset(3*u,y*u),Offset(21*u,y*u),1.7f*u,StrokeCap.Round)
+                    drawCircle(color,2.5f*u,Offset(x*u,y*u))
                 }
             }
+        }
+    }
+    @Composable fun Actions(){
+        Row(Modifier.testTag("home-status-region"),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.End){
+            DeviceStatusIcons(data.d,data.vehicle,data.battery!=null,onDeviceFocus,"home-connection")
+            HomeBell(onNotices,data.unread)
         }
     }
     BoxWithConstraints(Modifier.fillMaxWidth().testTag("smart-home-fixed-header")){
-        val left=48.dp*LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val titleWidth=48.dp*LocalDensity.current.fontScale.coerceAtLeast(1f)
         val right=DeviceStatusGroupWidth+80.dp
-        val room=maxWidth-left-right
+        val room=maxWidth-titleWidth-right
         if(room<80.dp){
             Column(Modifier.fillMaxWidth()){
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                    Text("首页",fontSize=20.sp,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.onBackground,modifier=Modifier.weight(1f))
-                    Actions(Modifier)
+                    Text("首页",fontSize=20.sp,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.onBackground,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
+                    Layout();Actions()
                 }
-                Name(Modifier.fillMaxWidth().heightIn(min=32.dp))
+                Name(Modifier.fillMaxWidth().heightIn(min=36.dp))
             }
         }else{
-            val nameWidth=minOf(160.dp,room)
-            val x=((maxWidth-nameWidth)/2).coerceIn(left,(maxWidth-right-nameWidth).coerceAtLeast(left))
-            Box(Modifier.fillMaxWidth().heightIn(min=48.dp)){
-                Text("首页",fontSize=20.sp,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.onBackground,modifier=Modifier.align(Alignment.CenterStart))
-                Name(Modifier.align(Alignment.CenterStart).offset(x=x).width(nameWidth).heightIn(min=40.dp))
-                Actions(Modifier.align(Alignment.CenterEnd))
+            Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
+                Text("首页",fontSize=20.sp,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.onBackground,modifier=Modifier.width(titleWidth),maxLines=1,overflow=TextOverflow.Ellipsis)
+                Name(Modifier.weight(1f).heightIn(min=48.dp))
+                Layout();Actions()
             }
         }
     }

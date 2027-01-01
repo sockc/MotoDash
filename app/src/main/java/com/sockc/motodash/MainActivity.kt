@@ -847,11 +847,13 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     val context=LocalContext.current
     val assets=rememberAssetCatalog()
     var page by rememberSaveable{mutableStateOf("")}
+    var initialVehicle by remember{mutableStateOf<AssetId?>(null)}
     var overviewOffset by rememberSaveable{mutableIntStateOf(0)}
     fun open(kind:String){
         if(page.isEmpty())overviewOffset=parentScroll?.value?:0
         if(kind=="aa"){page="";openAa()}
-        else if(kind in setOf("vehicle","bms","wake","presence","diagnostics","assets","cloud"))page=kind
+        else if(kind.startsWith("asset-detail:")){initialVehicle=runCatching{AssetId.parse(kind.substringAfter(':'))}.getOrNull();page="assets"}
+        else if(kind in setOf("vehicle","bms","wake","presence","diagnostics","assets","cloud")){initialVehicle=null;page=kind}
     }
     LaunchedEffect(focus){if(focus!=null){onFocused();open(focus)}}
     LaunchedEffect(page){parentScroll?.scrollTo(if(page.isEmpty())overviewOffset else 0)}
@@ -879,11 +881,11 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
             "cloud"->{val pack=if(AssetCaptureRuntime.ENABLED)UnifiedEnergy.pack(d)else d.pack?:d.chosen?.let(SessionStore::pack)
                 NiuCloudDetails(NiuCloudScope.resolve(context,assets,pack),NiuCloudPolicy.blocks(d,live),live)}
             "assets"->if(assets!=null){
-                AssetManagementLive(assets,!d.active&&!vehicle.active,onViewBattery,
-                    d.devices.map{AssetDiscoveredDevice(HardwareKind.BMS,it.name,it.address)}+vehicle.devices.map{AssetDiscoveredDevice(HardwareKind.VEHICLE_BLE,it.name,it.address)})
-            }else if(!AssetRuntimeCutover.usesAssetPaths){
-                AssetControlledMigrationPanel(!d.active&&!vehicle.active&&!d.aaConnected)
-            }else Text("正在核验资产档案，请稍后")
+                AssetManagementLive(assets,vehicleEditorIdle(d,vehicle),onViewBattery,
+                    d.devices.map{AssetDiscoveredDevice(HardwareKind.BMS,it.name,it.address)}+vehicle.devices.map{AssetDiscoveredDevice(HardwareKind.VEHICLE_BLE,it.name,it.address)},initialVehicle)
+            }else{
+                AssetControlledMigrationPanel(!d.active&&!vehicle.active&&!d.aaConnected&&!AutoWake.carVisible.value)
+            }
             else->{
                 VehiclePanel(vehicle,onVehicle,detail=false,onDetails={open("vehicle")})
                 ConnectionPanel(d,live,onScan,onConnect,onStop,detail=false,onDetails={open("bms")})
@@ -1015,6 +1017,11 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     val chargeHistoryFilter=rememberSaveable(saver=HistoryFilterState.Saver){HistoryFilterState(HistoryDateSelection.day(java.time.LocalDate.now()))}
     var statsAssetVehicle by rememberSaveable{mutableStateOf<String?>(null)}
     var statsAssetBattery by rememberSaveable{mutableStateOf<String?>(null)}
+    val currentAssetVehicle=assetCatalog?.selection?.vehicle?.value
+    var lastStatsSelection by rememberSaveable{mutableStateOf<String?>(null)}
+    LaunchedEffect(currentAssetVehicle){
+        if(currentAssetVehicle!=null&&currentAssetVehicle!=lastStatsSelection){lastStatsSelection=currentAssetVehicle;statsAssetVehicle=currentAssetVehicle;statsAssetBattery=null;rideHistoryFilter.resetPage()}
+    }
     var statsTab by rememberSaveable{mutableIntStateOf(0)}
     val statsScrolls=List(4){rememberScrollState()}
     var statsSettings by remember(tab){mutableStateOf(false)}
@@ -1228,7 +1235,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                         val cloudScope=NiuCloudScope.resolve(context,assetCatalog,pack)
                         val cloudPresentation=rememberNiuCloudHome(cloudScope,NiuCloudPolicy.blocks(d,b!=null))
                         HomeOverview(HomeData(d,vehicle,vehicleName,pack,b,cachedBattery,selectedBattery,m.range,speed,speedEstimated,prefs,trip,liveCharge,sessions,all,bills,links,noticeState.unread,noticeState.rows,multiVehicle,
-                            batteryTitle=batteryTitle,assetScoped=assetScoped,assetKey=assetKey,observationAt=displayNow,vehicleId=scopeVehicle,batteryId=scopeBattery,cloudSoc=cloudPresentation?.soc,cloudLegacyWitness=cloudScope?.witness?.takeIf{cloudScope?.vehicle==null},cloudScope=cloudScope,cloudCharge=cloudPresentation?.charge),
+                            batteryTitle=batteryTitle,assetScoped=assetScoped,assetKey=assetKey,observationAt=displayNow,vehicleId=scopeVehicle,batteryId=scopeBattery,cloudSoc=cloudPresentation?.soc,cloudLegacyWitness=cloudScope?.witness?.takeIf{cloudScope?.vehicle==null},cloudScope=cloudScope,cloudCharge=cloudPresentation?.charge,catalog=assetCatalog),
                             onDevices={tab=3},onBattery={batteryTab=0;tab=1},onEnergy={batteryTab=2;tab=1},
                             onCharge={batteryTab=1;tab=1},onRide={statsTab=0;tab=2},
                             onAlarms={batteryTab=4;logTab=1;tab=1},onInstrument={homeMonitor=HomeMonitorPage.INSTRUMENT},onOverlay=onOverlay,onNotices={noticeOpen=true},onDeviceFocus=::openDevice,onCurves={homeMonitor=HomeMonitorPage.CURVES},

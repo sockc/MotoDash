@@ -11,9 +11,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 internal data class AssetCatalog(
     val vehicles:List<VehicleAsset>,val batteries:List<BatteryAsset>,val devices:List<DeviceAsset>,
     val installations:List<BatteryInstallation>,val bindings:List<DeviceBinding>,val selection:AssetSelection,
-    val emptyDeletable:Set<AssetRef> = emptySet()
+    val emptyDeletable:Set<AssetRef> = emptySet(),val cloudIdentities:Map<AssetId,String> = emptyMap()
 ){
-    val revision:String get()=MessageDigest.getInstance("SHA-256").digest(copy(emptyDeletable=emptySet()).toString().toByteArray(Charsets.UTF_8))
+    val revision:String get()=MessageDigest.getInstance("SHA-256").digest(copy(emptyDeletable=emptySet()).toString().let{if(cloudIdentities.isEmpty())it.removeSuffix(", cloudIdentities={})")+")" else it}.toByteArray(Charsets.UTF_8))
         .joinToString(""){"%02x".format(it.toInt() and 255)}
     fun installed(vehicle:AssetId)=installations.singleOrNull{it.vehicle==vehicle&&it.slot=="main"&&it.until==null}
     fun installedOn(battery:AssetId)=installations.singleOrNull{it.battery==battery&&it.until==null}
@@ -27,12 +27,13 @@ internal data class AssetCatalog(
         fun read(repo:AssetRepository):AssetCatalog{
             val vehicles=repo.vehicles();val batteries=repo.batteries();val devices=repo.devices()
             val refs=vehicles.map{AssetRef(AssetKind.VEHICLE,it.id)}+batteries.map{AssetRef(AssetKind.BATTERY,it.id)}+devices.map{AssetRef(AssetKind.DEVICE,it.id)}
-            return AssetCatalog(vehicles,batteries,devices,repo.installations(),repo.bindings(),repo.selection(),refs.filter(repo::canDeleteEmpty).toSet())
+            return AssetCatalog(vehicles,batteries,devices,repo.installations(),repo.bindings(),repo.selection(),refs.filter(repo::canDeleteEmpty).toSet(),repo.cloudIdentities())
         }
     }
 }
 internal sealed interface AssetCommand{
     data class AddVehicle(val value:VehicleAsset):AssetCommand
+    data class ImportCloudVehicle(val value:VehicleAsset,val identity:String):AssetCommand
     data class AddBattery(val value:BatteryAsset):AssetCommand
     data class AddDevice(val value:DeviceAsset):AssetCommand
     data class Rename(val ref:AssetRef,val name:String):AssetCommand
@@ -71,6 +72,10 @@ internal object AssetCatalogTransaction{
             val sel=before.selection
             when(command){
                 is AssetCommand.AddVehicle->repo.createVehicle(command.value.copy(createdAt=at))
+                is AssetCommand.ImportCloudVehicle->{
+                    require(AssetRules.validPack(command.identity)&&command.identity !in before.cloudIdentities.values){"该云端车辆已存在于车辆档案（含归档）"}
+                    repo.createVehicle(command.value.copy(createdAt=at));AssetCloudIdentity.bind(db,command.value.id,command.identity)
+                }
                 is AssetCommand.AddBattery->repo.createBattery(command.value.copy(createdAt=at))
                 is AssetCommand.AddDevice->repo.createDevice(command.value.copy(createdAt=at))
                 is AssetCommand.Rename->repo.rename(command.ref,command.name,at)
@@ -81,7 +86,7 @@ internal object AssetCatalogTransaction{
                 is AssetCommand.SelectVehicle->{
                     require(before.vehicles.any{it.id==command.id&&it.archivedAt==null})
                     val battery=before.installed(command.id)?.battery
-                    repo.select(AssetSelection(command.id,battery,battery?:sel.viewedBattery))
+                    repo.select(AssetSelection(command.id,battery,battery))
                 }
                 is AssetCommand.MonitorBattery->{
                     val installation=command.id?.let(before::installedOn)

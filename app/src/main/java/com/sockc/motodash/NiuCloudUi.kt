@@ -329,6 +329,14 @@ internal fun cloudTotalKm(read:NiuCloudRead?)=read?.mileageTotalKm?:read?.mileag
     LaunchedEffect(allowed){if(!allowed){tested=null;confirmed=false;vehicles=emptyList();picked=null}}
     val currentAllowed by rememberUpdatedState(allowed)
     val work=rememberCoroutineScope()
+    LaunchedEffect(scope,old,allowed){
+        if(old==null&&allowed&&server.isEmpty()&&token.isEmpty()){
+            val prior=withContext(Dispatchers.IO){runCatching{AssetCloudIdentity.originalLegacyScope(c,scope)?.let{NiuCloudStore.read(c,it){false}}}.getOrNull()}
+            if(currentAllowed&&server.isEmpty()&&token.isEmpty()&&prior!=null){
+                server=prior.endpoint.substringBefore("/motodash/v1/status");token=prior.token
+            }
+        }
+    }
     LaunchedEffect(testNonce,allowed,catalogRevision){
         if(testNonce<=handledTest)return@LaunchedEffect
         handledTest=testNonce
@@ -399,9 +407,15 @@ internal fun cloudTotalKm(read:NiuCloudRead?)=read?.mileageTotalKm?:read?.mileag
             if(!currentAllowed||!cloudAdmitted(c,scope,catalogRevision))return@TextButton
             val binding=NiuCloudBinding(UUID.randomUUID().toString(),scope,endpoint,token,r.cloudVehicle,slot,old?.automatic?:draft?.optBoolean("automatic",true)?:true,old?.interval?:draft?.optInt("interval",60)?:60)
             busy=true
-            work.launch{val ok=withContext(Dispatchers.IO){NiuCloudStore.replace(c,binding,old?.generation){cloudAdmitted(c,scope,catalogRevision)}}
+            work.launch{val ok=withContext(Dispatchers.IO){
+                val identity=AssetCloudIdentity.hash(endpoint,r.cloudVehicle)
+                val prior=AssetCloudIdentity.originalLegacyScope(c,scope)?.let{NiuCloudStore.read(c,it){false}}
+                val sameLegacy=prior!=null&&prior.endpoint==endpoint&&prior.cloudVehicle==r.cloudVehicle
+                !NiuCloudStore.alreadyBound(c,endpoint,r.cloudVehicle,scope.key,sameLegacy)&&AssetCloudIdentity.permitsBinding(c,scope.vehicle,identity)&&
+                    NiuCloudStore.replace(c,binding,old?.generation){cloudAdmitted(c,scope,catalogRevision)}
+            }
                 busy=false
-                if(ok){NiuCloudRuntime.clear(old);NiuCloudRuntime.seed(c,binding,r,attempts,failures);token="";close()}else error="保存凭据失败"}
+                if(ok){NiuCloudRuntime.clear(old);NiuCloudRuntime.seed(c,binding,r,attempts,failures);token="";close()}else error="保存失败：车辆可能已在其他档案绑定，请核对后再试"}
         },enabled=!busy&&allowed&&confirmed&&tested?.cloudVehicle==picked&&tested?.compartment(slot)?.soc!=null){Text("确认绑定")}
     },dismissButton={TextButton(close){Text("取消")}})
 }

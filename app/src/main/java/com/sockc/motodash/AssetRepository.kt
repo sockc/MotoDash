@@ -178,6 +178,7 @@ internal class AssetRepository(private val db:SQLiteDatabase,private val insideM
     }
     /** Empty means no recorded lifecycle except creation, no current selection
      * and no reference of any kind. Historical assets are archive-only. */
+    fun cloudIdentities()=AssetCloudIdentity.read(db)
     fun canDeleteEmpty(ref:AssetRef):Boolean{
         if(!exists(ref,true))return false
         val id=ref.id.value
@@ -195,7 +196,7 @@ internal class AssetRepository(private val db:SQLiteDatabase,private val insideM
             "asset_migration_refs" to listOf("vehicle_id","battery_id","device_id"),
             "asset_migration_packs" to listOf("device_id"),
             "asset_migration_run" to listOf("vehicle_id","battery_id","vehicle_device_id","battery_device_id"),
-            "asset_vehicle_profiles" to listOf("vehicle_id"))
+            "asset_vehicle_profiles" to listOf("vehicle_id"),"asset_cloud_identities" to listOf("vehicle_id"))
         return refs.none{(table,cols)->AssetHistoryIndex.exists(db,table)&&db.rawQuery("SELECT 1 FROM "+table+" WHERE "+cols.joinToString(" OR "){"$it=?"}+" LIMIT 1",Array(cols.size){id}).use{it.moveToFirst()}}
     }
     fun deleteEmpty(ref:AssetRef,at:Long)=tx{

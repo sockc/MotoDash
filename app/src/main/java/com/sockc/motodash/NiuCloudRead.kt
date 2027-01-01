@@ -37,6 +37,9 @@ internal data class NiuCloudScope(val key:String,val witness:String,val vehicle:
                 if(a.vehicles.none{it.id==v&&it.archivedAt==null}||a.batteries.none{it.id==b&&it.archivedAt==null})return null
                 return NiuCloudScope(v.value,i.id.value+"|"+b.value,v,b)
             }
+            return legacy(c,pack)
+        }
+        fun legacy(c:Context,pack:String?):NiuCloudScope?{
             val p=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
             val vehicle=p.getString(VehicleProbeService.SAVED_ADDRESS,null)?.takeIf{it.isNotBlank()}?:return null
             val saved=p.getString("address",null)?.takeIf{it.isNotBlank()}?.let(SessionStore::pack)?:return null
@@ -167,6 +170,13 @@ internal object NiuCloudStore{
             init(KeyGenParameterSpec.Builder(KEY,KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
         }.generateKey()
+    }
+    /** Read metadata only; never decrypt or invalidate another vehicle's grant. */
+    @Synchronized fun alreadyBound(c:Context,endpoint:String,cloud:String,exclude:String?=null,permitLegacy:Boolean=false):Boolean=prefs(c).all.any{(key,value)->
+        key!=exclude&&!(permitLegacy&&key=="legacy")&&value is String&&runCatching{val j=JSONObject(value);j.optString("endpoint")==endpoint&&j.optString("cloud")==cloud}.getOrDefault(false)
+    }
+    @Synchronized fun boundIdentity(c:Context,identity:String):Boolean=prefs(c).all.values.any{value->
+        value is String&&runCatching{val j=JSONObject(value);AssetCloudIdentity.hash(j.getString("endpoint"),j.getString("cloud"))==identity}.getOrDefault(false)
     }
     @Synchronized fun matches(c:Context,b:NiuCloudBinding):Boolean=runCatching{
         val j=JSONObject(prefs(c).getString(b.scope.key,null)?:return false)

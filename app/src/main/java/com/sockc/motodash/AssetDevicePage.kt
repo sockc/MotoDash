@@ -27,9 +27,9 @@ internal fun HardwareKind.label()=when(this){
     val c=LocalContext.current
     val revision by AssetCatalogService.revision.collectAsState()
     val result by produceState<AssetCatalog?>(null,c,revision){
-        if(AssetCatalogService.available())value=withContext(Dispatchers.IO){runCatching{AssetCatalogService.read(c)}.getOrNull()}
+        value=if(AssetCatalogService.available())withContext(Dispatchers.IO){runCatching{AssetCatalogService.read(c)}.getOrNull()}else null
     }
-    return result
+    return result.takeIf{AssetCatalogService.available()}
 }
 private fun AssetCatalog.status(ref:AssetRef):String=when(ref.kind){
     AssetKind.VEHICLE->{val v=vehicles.single{it.id==ref.id};if(v.archivedAt!=null)"已归档"else if(selection.vehicle==ref.id)"当前车辆"else "备用车辆"}
@@ -39,12 +39,12 @@ private fun AssetCatalog.status(ref:AssetRef):String=when(ref.kind){
     AssetKind.DEVICE->{val d=devices.single{it.id==ref.id};if(d.archivedAt!=null)"已归档"else bound(d.id)?.let{name(it.owner)}?:"未绑定"}
 }
 internal data class AssetDiscoveredDevice(val kind:HardwareKind,val name:String,val address:String)
-@Composable internal fun AssetManagementLive(catalog:AssetCatalog,stopped:Boolean,onView:()->Unit={},discovered:List<AssetDiscoveredDevice> = emptyList()){
+@Composable internal fun AssetManagementLive(catalog:AssetCatalog,stopped:Boolean,onView:()->Unit={},discovered:List<AssetDiscoveredDevice> = emptyList(),initialVehicle:AssetId?=null){
     val c=LocalContext.current
     val scope=rememberCoroutineScope()
     var busy by remember{mutableStateOf(false)}
     var error by remember{mutableStateOf<String?>(null)}
-    AssetManagementPanel(catalog,stopped&&!busy,discovered){command->
+    AssetManagementPanel(catalog,stopped&&!busy,discovered,initialVehicle){command->
         if(!busy){
             busy=true
             scope.launch{
@@ -58,10 +58,14 @@ internal data class AssetDiscoveredDevice(val kind:HardwareKind,val name:String,
     if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
     error?.let{message->AlertDialog(onDismissRequest={error=null},title={Text("资产操作")},text={Text(message)},confirmButton={TextButton({error=null}){Text("关闭")}})}
 }
-@Composable internal fun AssetManagementPanel(catalog:AssetCatalog,editable:Boolean,discovered:List<AssetDiscoveredDevice> = emptyList(),onCommand:(AssetCommand)->Unit){
+@Composable internal fun AssetManagementPanel(catalog:AssetCatalog,editable:Boolean,discovered:List<AssetDiscoveredDevice> = emptyList(),initialVehicle:AssetId?=null,onCommand:(AssetCommand)->Unit){
     var adding by rememberSaveable{mutableStateOf(false)}
     var form by remember{mutableStateOf<AssetKind?>(null)}
-    var detail by remember{mutableStateOf<AssetRef?>(null)}
+    var detail by remember(initialVehicle){mutableStateOf(initialVehicle?.takeIf{catalog.vehicles.any{v->v.id==it}}?.let{AssetRef(AssetKind.VEHICLE,it)})}
+    var addVehicle by rememberSaveable{mutableStateOf(false)}
+    var cloudImport by rememberSaveable{mutableStateOf(false)}
+    var appearance by remember{mutableStateOf<AssetId?>(null)}
+    var vehicleBle by remember{mutableStateOf<AssetId?>(null)}
     var edit by remember{mutableStateOf<AssetRef?>(null)}
     var chooseInstall by remember{mutableStateOf<AssetId?>(null)}
     var chooseBind by remember{mutableStateOf<AssetId?>(null)}
@@ -90,9 +94,11 @@ internal data class AssetDiscoveredDevice(val kind:HardwareKind,val name:String,
     section("aa","外接设备",devices.filter{it.archivedAt==null}.map{AssetRef(AssetKind.DEVICE,it.id)},devices.filter{it.archivedAt!=null}.map{AssetRef(AssetKind.DEVICE,it.id)})
     if(adding)AlertDialog(onDismissRequest={adding=false},title={Text("添加资产")},text={
         Column{listOf(AssetKind.VEHICLE to "车辆",AssetKind.BATTERY to "电池",AssetKind.DEVICE to "硬件设备").forEach{(kind,title)->
-            DeviceLink(title){adding=false;form=kind}
+            DeviceLink(title){adding=false;if(kind==AssetKind.VEHICLE)addVehicle=true else form=kind}
         }}
     },confirmButton={TextButton({adding=false}){Text("取消")}})
+    if(addVehicle)VehicleAddChoices({addVehicle=false;form=AssetKind.VEHICLE},{addVehicle=false;cloudImport=true},{addVehicle=false})
+    if(cloudImport)CloudVehicleImportDialog(catalog,editable,{cloudImport=false}){cmd->cloudImport=false;onCommand(cmd)}
     (form?:edit?.kind)?.let{kind->AssetEditor(kind,catalog,edit,discovered,onDismiss={form=null;edit=null},onSave={cmd->form=null;edit=null;onCommand(cmd)})}
     detail?.let{ref->
         val archived=when(ref.kind){AssetKind.VEHICLE->v.singleOrNull{it.id==ref.id}?.archivedAt;AssetKind.BATTERY->b.singleOrNull{it.id==ref.id}?.archivedAt;AssetKind.DEVICE->devices.singleOrNull{it.id==ref.id}?.archivedAt}!=null
@@ -105,6 +111,21 @@ internal data class AssetDiscoveredDevice(val kind:HardwareKind,val name:String,
                         Text(listOf(vehicle.brand,vehicle.model,vehicle.nominalMv?.let{"${it/1000.0} V"}).filter{!it.isNullOrBlank()}.joinToString(" · "),fontSize=12.sp)
                         val installed=catalog.installed(ref.id)
                         Text("安装电池："+(installed?.let{catalog.name(AssetRef(AssetKind.BATTERY,it.battery))}?:"无"),fontSize=13.sp)
+                        val owner=AssetRef(AssetKind.VEHICLE,ref.id)
+                        val native=catalog.bindings.singleOrNull{it.owner==owner&&it.until==null&&catalog.devices.any{d->d.id==it.device&&d.kind==HardwareKind.VEHICLE_BLE}}
+                        Text("原车蓝牙："+(native?.let{catalog.name(AssetRef(AssetKind.DEVICE,it.device))}?:"未绑定"),fontSize=12.sp)
+                        installed?.let{relation->
+                            val bms=catalog.bindings.singleOrNull{it.owner==AssetRef(AssetKind.BATTERY,relation.battery)&&it.until==null&&catalog.devices.any{d->d.id==it.device&&d.kind==HardwareKind.BMS}}
+                            if(bms!=null)DeviceLink("BMS："+catalog.name(AssetRef(AssetKind.DEVICE,bms.device)),tag="asset-vehicle-bms"){detail=AssetRef(AssetKind.DEVICE,bms.device)}
+                        }
+                        VehicleHistoryMileage(vehicle)
+                        if(ref.id in catalog.cloudIdentities)Text("已从云端导入 · 需核对实装电池后显式绑定只读服务",fontSize=12.sp)
+                        Text("车辆图片、仪表、智能唤醒及云端设置按当前车辆独立保存。",fontSize=11.sp)
+                        if(!archived){
+                            DeviceLink("车辆图片及光效",tag="asset-appearance"){appearance=ref.id;detail=null}
+                            OutlinedButton({vehicleBle=ref.id;detail=null},enabled=editable,modifier=Modifier.fillMaxWidth()){Text(if(native==null)"绑定已保存原车蓝牙" else "更换原车蓝牙")}
+                            native?.let{OutlinedButton({request("解除原车蓝牙绑定？历史不受影响。",AssetCommand.Unbind(it.id));detail=null},enabled=editable,modifier=Modifier.fillMaxWidth()){Text("解绑原车蓝牙")}}
+                        }
                         if(!archived){
                             OutlinedButton({request("切换当前车辆？",AssetCommand.SelectVehicle(ref.id));detail=null},enabled=editable&&ref.id!=catalog.selection.vehicle,modifier=Modifier.fillMaxWidth()){Text("设为当前车辆")}
                             OutlinedButton({chooseInstall=ref.id;detail=null},enabled=editable,modifier=Modifier.fillMaxWidth()){Text(if(installed==null)"安装电池" else "更换电池")}
@@ -135,6 +156,21 @@ internal data class AssetDiscoveredDevice(val kind:HardwareKind,val name:String,
             }
         },confirmButton={TextButton({detail=null}){Text("关闭")}})
     }
+    appearance?.let{id->
+        val v1=catalog.vehicles.singleOrNull{it.id==id&&it.archivedAt==null}
+        if(v1!=null)AlertDialog(onDismissRequest={appearance=null},title={Text("车辆外观")},text={
+            Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState())){HomeVehicleAppearanceSettings(id,v1.name,MonitorService.data.value.aaConnected)}
+        },confirmButton={TextButton({appearance=null}){Text("完成")}})
+    }
+    vehicleBle?.let{id->
+        val owner=AssetRef(AssetKind.VEHICLE,id)
+        val old=catalog.bindings.singleOrNull{it.owner==owner&&it.until==null&&catalog.devices.any{d->d.id==it.device&&d.kind==HardwareKind.VEHICLE_BLE}}
+        val choices=devices.filter{it.kind==HardwareKind.VEHICLE_BLE&&it.archivedAt==null&&catalog.bound(it.id)==null&&it.bluetoothAddress!=null}
+        AlertDialog(onDismissRequest={vehicleBle=null},title={Text("绑定原车蓝牙")},text={Column(Modifier.heightIn(max=300.dp).verticalScroll(rememberScrollState())){
+            Text("只能选择未绑定且已确认属于此车的硬件。未保存硬件时，先停车扫描，在外接设备添加档案。",fontSize=12.sp)
+            choices.forEach{d->DeviceLink(d.name,d.normalizedAddress?.takeLast(5)?:""){vehicleBle=null;request("确认该设备真实对应此车辆？",AssetCommand.Bind(d.id,owner,old?.id))}}
+        }},confirmButton={TextButton({vehicleBle=null}){Text("关闭")}})
+    }
     chooseInstall?.let{vehicle->
         val old=catalog.installed(vehicle)
         AlertDialog(onDismissRequest={chooseInstall=null},title={Text("选择电池")},text={Column(Modifier.heightIn(max=300.dp).verticalScroll(rememberScrollState())){
@@ -158,7 +194,7 @@ internal data class AssetDiscoveredDevice(val kind:HardwareKind,val name:String,
     confirm?.let{(message,command)->AlertDialog(onDismissRequest={confirm=null},title={Text("确认资产操作")},text={Text(message)},
         confirmButton={TextButton({confirm=null;onCommand(command)},enabled=editable){Text("确认")}},dismissButton={TextButton({confirm=null}){Text("取消")}})}
 }
-@Composable private fun AssetEditor(kind:AssetKind,catalog:AssetCatalog,ref:AssetRef?,discovered:List<AssetDiscoveredDevice>,onDismiss:()->Unit,onSave:(AssetCommand)->Unit){
+@Composable internal fun AssetEditor(kind:AssetKind,catalog:AssetCatalog,ref:AssetRef?,discovered:List<AssetDiscoveredDevice>,onDismiss:()->Unit,onSave:(AssetCommand)->Unit){
     val vehicle=catalog.vehicles.firstOrNull{it.id==ref?.id}
     val battery=catalog.batteries.firstOrNull{it.id==ref?.id}
     val device=catalog.devices.firstOrNull{it.id==ref?.id}
@@ -192,7 +228,7 @@ internal data class AssetDiscoveredDevice(val kind:HardwareKind,val name:String,
     }
     AlertDialog(onDismissRequest=onDismiss,title={Text(if(ref==null)"添加档案" else "编辑档案")},text={
         Column(Modifier.heightIn(max=400.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(3.dp)){
-            OutlinedTextField(name,{name=it},label={Text("名称")},singleLine=true)
+            OutlinedTextField(name,{name=it},label={Text("名称")},singleLine=true,modifier=Modifier.testTag("asset-editor-name"))
             if(kind!=AssetKind.DEVICE){
                 OutlinedTextField(brand,{brand=it},label={Text("品牌（可选）")},singleLine=true)
                 OutlinedTextField(model,{model=it},label={Text("型号（可选）")},singleLine=true)
