@@ -151,12 +151,12 @@ internal object NiuCloudStore{
         val j=JSONObject(prefs(c).getString(b.scope.key,null)?:return false)
         j.getString("witness")==b.scope.witness&&j.getString("generation")==b.generation&&j.getString("cloud")==b.cloudVehicle&&j.getString("slot")==b.slot&&j.getString("endpoint")==b.endpoint
     }.getOrDefault(false)
-    @Synchronized fun ifCurrent(c:Context,b:NiuCloudBinding,write:()->Unit){if(matches(c,b))write()}
-    @Synchronized fun read(c:Context,s:NiuCloudScope?):NiuCloudBinding?{
+    @Synchronized fun <T> ifCurrent(c:Context,b:NiuCloudBinding,write:()->T):T?=if(matches(c,b))write() else null
+    @Synchronized fun read(c:Context,s:NiuCloudScope?,invalidateMismatch:()->Boolean={true}):NiuCloudBinding?{
         if(s==null)return null
         return runCatching{
             val j=JSONObject(prefs(c).getString(s.key,null)?:return null)
-            if(j.getString("witness")!=s.witness){if(prefs(c).edit().remove(s.key).commit()){NiuCloudCache.clear(c,s);revision.value++};return null}
+            if(j.getString("witness")!=s.witness){if(invalidateMismatch()&&prefs(c).edit().remove(s.key).commit()){NiuCloudCache.clear(c,s);revision.value++};return null}
             val cipher=Cipher.getInstance("AES/GCM/NoPadding").apply{
                 init(Cipher.DECRYPT_MODE,key(),GCMParameterSpec(128,Base64.decode(j.getString("iv"),Base64.NO_WRAP)))
                 updateAAD((s.key+"|"+s.witness).toByteArray())
@@ -176,6 +176,20 @@ internal object NiuCloudStore{
             .put("credential",encrypted).put("iv",Base64.encodeToString(cipher.iv,Base64.NO_WRAP))
         prefs(c).edit().putString(b.scope.key,j.toString()).commit().also{if(it){runCatching{NiuCloudDraft.save(c,b)};revision.value++}}
     }.getOrDefault(false)
+    /** UI settings never overwrite a concurrently replaced credential. */
+    @Synchronized fun update(c:Context,b:NiuCloudBinding):Boolean=matches(c,b)&&save(c,b)
+    @Synchronized fun replace(c:Context,b:NiuCloudBinding,expectedGeneration:String?,admitted:()->Boolean):Boolean{
+        if(!admitted())return false
+        val current=prefs(c).getString(b.scope.key,null)?.let{runCatching{JSONObject(it)}.getOrNull()}
+        val observed=current?.takeIf{it.optString("witness")==b.scope.witness}?.optString("generation")
+        if(observed!=expectedGeneration)return false
+        return save(c,b).also{if(it)NiuCloudCache.clear(c,b.scope)}
+    }
+    @Synchronized fun removeBinding(c:Context,b:NiuCloudBinding):Boolean{
+        if(!matches(c,b))return false
+        NiuControlStore.remove(c,b)
+        return remove(c,b.scope)
+    }
     @Synchronized fun remove(c:Context,s:NiuCloudScope):Boolean=prefs(c).edit().remove(s.key).commit().also{if(it){NiuCloudCache.clear(c,s);NiuCloudDraft.remove(c,s);revision.value++}}
 }
 internal class NiuCloudFailure(val kind:String,val retry:Int?=null):Exception(kind)
@@ -218,7 +232,7 @@ internal object NiuCloudClient{
 }
 internal data class NiuCloudRuntimeState(val read:NiuCloudRead?=null,val requests:Int=0,val failures:Int=0,val streak:Int=0,
     val lastError:String?=null,val nextElapsed:Long=0,val busy:Boolean=false,val rejected:Int=0,val authPaused:Boolean=false,val ticket:Long=0,
-    val bindingRequests:Int=0,val manualRequests:Int=0,val automaticRequests:Int=0,val cached:Boolean=false)
+    val bindingRequests:Int=0,val manualRequests:Int=0,val automaticRequests:Int=0,val cached:Boolean=false,val successElapsed:Long?=null)
 /** Private, display-only cache; binding generation, installation witness, cloud identity and compartment
  * must all match. Never restored by ordinary configuration backup or read by collectors. */
 internal object NiuCloudCache {
@@ -232,7 +246,7 @@ internal object NiuCloudCache {
         val wait=(b.interval*1000L-(now-r.queryAt)).coerceIn(0,b.interval*1000L)
         NiuCloudRuntimeState(read=r,requests=j.optInt("requests"),failures=j.optInt("failures"),rejected=j.optInt("rejected"),
             bindingRequests=j.optInt("bindingRequests"),manualRequests=j.optInt("manualRequests"),automaticRequests=j.optInt("automaticRequests"),
-            nextElapsed=SystemClock.elapsedRealtime()+wait,cached=true)
+            nextElapsed=SystemClock.elapsedRealtime()+wait,cached=true,successElapsed=SystemClock.elapsedRealtime()-(now-r.queryAt))
     }.getOrNull()
     fun save(c:Context,b:NiuCloudBinding,s:NiuCloudRuntimeState){
         val r=s.read?:return
@@ -262,7 +276,7 @@ internal object NiuCloudRuntime{
     }
     suspend fun seed(c:Context,b:NiuCloudBinding,r:NiuCloudRead,attempts:Int=1,failures:Int=0){
         if(r.cloudVehicle!=b.cloudVehicle)return
-        update(b){it.copy(read=r,requests=attempts,bindingRequests=attempts,failures=failures,nextElapsed=SystemClock.elapsedRealtime()+b.interval*1000L)}
+        update(b){it.copy(read=r,requests=attempts,bindingRequests=attempts,failures=failures,nextElapsed=SystemClock.elapsedRealtime()+b.interval*1000L,successElapsed=SystemClock.elapsedRealtime())}
         withContext(Dispatchers.IO){NiuCloudCache.save(c,b,get(b))}
     }
     fun clear(b:NiuCloudBinding?){if(b!=null)states.update{it-b.generation}}
@@ -270,7 +284,8 @@ internal object NiuCloudRuntime{
         val s=get(b);if(s.authPaused)return Long.MAX_VALUE
         val now=SystemClock.elapsedRealtime()
         if(manual&&s.streak==0)return 0
-        return (s.nextElapsed-now).coerceAtLeast(0L)
+        val next=if(s.streak==0)s.successElapsed?.let{it+b.interval*1000L}?:s.nextElapsed else s.nextElapsed
+        return (next-now).coerceAtLeast(0L)
     }
     suspend fun request(c:Context,b:NiuCloudBinding,admitted:()->Boolean,manual:Boolean=false){
         if(!admitted()||!NiuCloudStore.matches(c,b)||due(b,manual)>0||get(b).busy)return
@@ -284,7 +299,7 @@ internal object NiuCloudRuntime{
                 finish(b,ticket){it.copy(read=if(changed)null else it.read,rejected=it.rejected+1,lastError=if(changed)"云端车辆已变化 · 需重新确认" else "迟到回调已拒绝",authPaused=changed,busy=false)}
                 return
             }
-            finish(b,ticket){it.copy(read=r,streak=0,lastError=null,nextElapsed=SystemClock.elapsedRealtime()+b.interval*1000L,busy=false,cached=false)}
+            finish(b,ticket){it.copy(read=r,streak=0,lastError=null,nextElapsed=SystemClock.elapsedRealtime()+b.interval*1000L,busy=false,cached=false,successElapsed=SystemClock.elapsedRealtime())}
             withContext(Dispatchers.IO){if(admitted())NiuCloudCache.save(c,b,get(b))}
         }catch(e:CancellationException){finish(b,ticket){it.copy(busy=false,rejected=it.rejected+1)};throw e}
         catch(e:Exception){

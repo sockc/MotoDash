@@ -76,6 +76,7 @@ internal object NiuControlStore{
     private const val KEY="motodash_niu_control_aes_v1"
     private fun prefs(c:Context)=c.getSharedPreferences(PREF,Context.MODE_PRIVATE)
     private fun aad(b:NiuCloudBinding)=b.scope.controlKey+"|"+b.endpoint+"|"+b.cloudVehicle
+    private fun bindingHash(b:NiuCloudBinding)=java.security.MessageDigest.getInstance("SHA-256").digest(aad(b).toByteArray()).joinToString(""){"%02x".format(it.toInt() and 255)}
     private fun key():SecretKey{
         val ks=KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
         (ks.getKey(KEY,null) as? SecretKey)?.let{return it}
@@ -86,6 +87,7 @@ internal object NiuControlStore{
     }
     @Synchronized fun read(c:Context,b:NiuCloudBinding):NiuControlGrant?=runCatching{
         val j=JSONObject(prefs(c).getString(b.scope.controlKey,null)?:return null)
+        require(j.getString("binding")==bindingHash(b))
         val cipher=Cipher.getInstance("AES/GCM/NoPadding").apply{
             init(Cipher.DECRYPT_MODE,key(),GCMParameterSpec(128,Base64.decode(j.getString("iv"),Base64.NO_WRAP)))
             updateAAD(aad(b).toByteArray())
@@ -101,13 +103,17 @@ internal object NiuControlStore{
         require(NiuControlPolicy.validToken(g.token,b.token))
         val data=JSONObject().put("token",g.token).put("enabled",g.enabled).put("actions",org.json.JSONArray(g.actions.map{it.wire}))
         val cipher=Cipher.getInstance("AES/GCM/NoPadding").apply{init(Cipher.ENCRYPT_MODE,key());updateAAD(aad(b).toByteArray())}
-        val j=JSONObject().put("grant",Base64.encodeToString(cipher.doFinal(data.toString().toByteArray()),Base64.NO_WRAP))
+        val j=JSONObject().put("binding",bindingHash(b)).put("grant",Base64.encodeToString(cipher.doFinal(data.toString().toByteArray()),Base64.NO_WRAP))
             .put("iv",Base64.encodeToString(cipher.iv,Base64.NO_WRAP))
         prefs(c).edit().putString(b.scope.controlKey,j.toString()).commit().also{if(it)revision.value++}
     }.getOrDefault(false)
-    @Synchronized fun remove(c:Context,b:NiuCloudBinding):Boolean=prefs(c).edit().remove(b.scope.controlKey).commit().also{if(it)revision.value++}
+    @Synchronized fun remove(c:Context,b:NiuCloudBinding):Boolean{
+        val raw=prefs(c).getString(b.scope.controlKey,null)?:return true
+        if(runCatching{JSONObject(raw).getString("binding")}.getOrNull()!=bindingHash(b))return false
+        return prefs(c).edit().remove(b.scope.controlKey).commit().also{if(it)revision.value++}
+    }
     // Receipt is persisted before sending execute. Clearing credentials does not erase an unresolved receipt.
-    private fun receiptKey(b:NiuCloudBinding)="receipt_"+java.security.MessageDigest.getInstance("SHA-256").digest(aad(b).toByteArray()).joinToString(""){"%02x".format(it.toInt() and 255)}
+    private fun receiptKey(b:NiuCloudBinding)="receipt_"+bindingHash(b)
     @Synchronized fun receipt(c:Context,b:NiuCloudBinding):NiuControlReceipt?=runCatching{
         val j=JSONObject(prefs(c).getString(receiptKey(b),null)?:return null)
         val id=j.getString("id");require(NiuControlPolicy.validId(id))

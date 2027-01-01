@@ -36,6 +36,26 @@ class NiuControlContractTest{
             assertNull(NiuControlStore.read(c,otherVehicle))
         }finally{NiuControlStore.remove(c,b)}
     }
+    @Test fun staleSettingsOrUnlinkCannotRemoveNewBindingOrGrant(){
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        val old=binding()
+        val next=NiuCloudBinding(UUID.randomUUID().toString(),old.scope,old.endpoint,old.token,"b".repeat(64),old.slot,true,60)
+        try{
+            assertTrue(NiuCloudStore.save(c,old))
+            assertTrue(NiuControlStore.save(c,old,NiuControlGrant("c".repeat(40),true,setOf(NiuControlAction.ON))))
+            assertTrue(NiuCloudStore.replace(c,next,old.generation){true})
+            assertTrue(NiuControlStore.save(c,next,NiuControlGrant("d".repeat(40),true,setOf(NiuControlAction.SEAT))))
+            assertFalse(NiuCloudStore.update(c,old))
+            assertFalse(NiuCloudStore.removeBinding(c,old))
+            assertFalse(NiuControlStore.remove(c,old))
+            assertFalse(NiuCloudStore.replace(c,old,old.generation){true})
+            assertEquals(next.generation,NiuCloudStore.read(c,next.scope)?.generation)
+            assertEquals("d".repeat(40),NiuControlStore.read(c,next)?.token)
+            assertTrue(NiuCloudStore.removeBinding(c,next))
+            assertNull(NiuCloudStore.read(c,next.scope))
+            assertNull(NiuControlStore.read(c,next))
+        }finally{NiuCloudStore.remove(c,old.scope);NiuControlStore.remove(c,next)}
+    }
     @Test fun durableUnknownAndDuplicateAdmission(){
         val c=InstrumentationRegistry.getInstrumentation().targetContext
         val b=binding()

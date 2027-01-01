@@ -46,7 +46,7 @@ private data class ControlLocal(val grant:NiuControlGrant?,val receipt:NiuContro
         task=work.launch{
             try{
                 val ok=withContext(Dispatchers.IO){
-                    current()&&controlExactScope(c,binding,revision)&&NiuControlStore.save(c,binding,g)
+                    current()&&controlExactScope(c,binding,revision)&&(NiuCloudStore.ifCurrent(c,binding){NiuControlStore.save(c,binding,g)}==true)
                 }
                 note=if(ok)"已保存 · 服务器独立授权仍须有效" else "保存失败或车辆已变化"
             }finally{busy=false}
@@ -99,7 +99,7 @@ private data class ControlLocal(val grant:NiuControlGrant?,val receipt:NiuContro
     local?.receipt?.let{Text("最近控车：${it.action.title} · ${it.label}",fontSize=12.sp)}
     note?.let{Text(it,fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)}
     if(clear)AlertDialog(onDismissRequest={clear=false},title={Text("清除本车控车授权？")},text={Text("删除本机独立控车凭据及权限，不影响只读接口。服务器授权需在 VPS 独立撤销。未决执行记录保留。")},
-        confirmButton={TextButton({clear=false;task=work.launch{withContext(Dispatchers.IO){NiuControlStore.remove(c,binding)};tested=null;token=""}}){Text("清除")}},
+        confirmButton={TextButton({clear=false;task=work.launch{withContext(Dispatchers.IO){NiuCloudStore.ifCurrent(c,binding){NiuControlStore.remove(c,binding)}};tested=null;token=""}}){Text("清除")}},
         dismissButton={TextButton({clear=false}){Text("取消")}})
 }
 

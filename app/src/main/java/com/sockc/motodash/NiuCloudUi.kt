@@ -36,11 +36,14 @@ internal fun cloudAdmitted(c:Context,scope:NiuCloudScope,revision:Long):Boolean{
     val value by produceState<Pair<Long,NiuCloudBinding?>?>(null,s,revision){
         value=revision to withContext(Dispatchers.IO){
             if(s==null)return@withContext null
-            val d=MonitorService.data.value
-            val pack=if(AssetCaptureRuntime.ENABLED)UnifiedEnergy.pack(d)else d.pack?:d.chosen?.let(SessionStore::pack)
-            val catalog=if(s.vehicle!=null)AssetCatalogService.read(c)else null
-            if(NiuCloudScope.resolve(c,catalog,pack)!=s)return@withContext null
-            NiuCloudStore.read(c,s)?.also{NiuCloudRuntime.restore(c,it)}
+            fun currentScope():Boolean{
+                val d=MonitorService.data.value
+                val pack=if(AssetCaptureRuntime.ENABLED)UnifiedEnergy.pack(d)else d.pack?:d.chosen?.let(SessionStore::pack)
+                val catalog=if(s.vehicle!=null)AssetCatalogService.read(c)else null
+                return NiuCloudScope.resolve(c,catalog,pack)==s
+            }
+            if(!currentScope())return@withContext null
+            NiuCloudStore.read(c,s,::currentScope)?.also{NiuCloudRuntime.restore(c,it)}
         }
     }
     return value?.takeIf{it.first==revision}?.second?.takeIf{it.matches(s)}
@@ -127,12 +130,12 @@ internal fun cloudValue(v:Number?,suffix:String="")=v?.let{"$it$suffix"}?:"—"
         if(binding!=null){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 Text("自动刷新（仅首页离线）",Modifier.weight(1f),fontSize=13.sp)
-                Switch(automatic,{v->automatic=v;work.launch{val ok=withContext(Dispatchers.IO){NiuCloudStore.save(c,NiuCloudBinding(binding.generation,binding.scope,binding.endpoint,binding.token,binding.cloudVehicle,binding.slot,v,binding.interval))};if(!ok){automatic=!v;note="保存失败"}}})
+                Switch(automatic,{v->automatic=v;work.launch{val ok=withContext(Dispatchers.IO){NiuCloudStore.update(c,NiuCloudBinding(binding.generation,binding.scope,binding.endpoint,binding.token,binding.cloudVehicle,binding.slot,v,binding.interval))};if(!ok){automatic=!v;note="保存失败"}}})
             }
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
                 OutlinedTextField(interval,{interval=it.filter(Char::isDigit).take(4)},label={Text("间隔（秒）")},singleLine=true,modifier=Modifier.weight(1f))
                 TextButton({val n=interval.toIntOrNull()?.takeIf{it in 60..1800}?:return@TextButton
-                    work.launch{val ok=withContext(Dispatchers.IO){NiuCloudStore.save(c,NiuCloudBinding(binding.generation,binding.scope,binding.endpoint,binding.token,binding.cloudVehicle,binding.slot,automatic,n))};note=if(ok)"已保存" else "保存失败"}},enabled=interval.toIntOrNull()?.let{it in 60..1800}==true){Text("保存")}
+                    work.launch{val ok=withContext(Dispatchers.IO){NiuCloudStore.update(c,NiuCloudBinding(binding.generation,binding.scope,binding.endpoint,binding.token,binding.cloudVehicle,binding.slot,automatic,n))};note=if(ok)"已保存" else "保存失败"}},enabled=interval.toIntOrNull()?.let{it in 60..1800}==true){Text("保存")}
             }
             Text("已确认 ${binding.slot} 仓映射",fontSize=12.sp)
             TextButton({unlink=true}){Text("解除云端绑定")}
@@ -156,7 +159,7 @@ internal fun cloudValue(v:Number?,suffix:String="")=v?.let{"$it$suffix"}?:"—"
         Text("当前电量来源：$source · "+(shown.percent?.let{"$it%"}?:"—"),fontSize=13.sp)
         if(shown.source==HomeHudSocSource.BMS)Text("BMS 更新：${cloudClock(System.currentTimeMillis()-(SystemClock.elapsedRealtime()-d.batteryAt).coerceAtLeast(0))}",fontSize=12.sp)
         if(shown.source==HomeHudSocSource.HISTORY)Text("BMS 历史采样：${cloudClock(older?.capturedAt)}",fontSize=12.sp)
-        val next=if(state?.authPaused==true)"需重新授权/核验" else if(state==null||state.nextElapsed==0L)"—" else ((state.nextElapsed-SystemClock.elapsedRealtime()).coerceAtLeast(0)/1000).toString()+" 秒"
+        val next=if(state?.authPaused==true)"需重新授权/核验" else if(state==null||state.nextElapsed==0L)"—" else ((binding?.let{NiuCloudRuntime.due(it)}?:0L)/1000).toString()+" 秒"
         val report=listOf("MotoDash 云端 RC7","电量来源：$source","查询次数：${state?.requests?:0}","绑定/测试：${state?.bindingRequests?:0}","手动：${state?.manualRequests?:0}","自动：${state?.automaticRequests?:0}","失败：${state?.failures?:0}","迟到/取消：${state?.rejected?:0}",
             "车辆上报时间：${cloudClock(read?.reportAt)}","电池独立上报时间：${cloudClock(read?.compartment(binding?.slot?:"A")?.reportedAt)}","查询时间：${cloudClock(read?.queryAt)}","数据年龄（电池上报或同车况快照）：${cloudAge(read?.snapshotSocAt(binding?.slot?:"A"))}",
             "最近错误：${state?.lastError?:"—"}","下一允许查询：$next","暂停原因：${if(blocked)"BMS 优先" else "详情页不自动刷新"}").joinToString("\n")
@@ -170,7 +173,7 @@ internal fun cloudValue(v:Number?,suffix:String="")=v?.let{"$it$suffix"}?:"—"
     }
     if(showEditor)NiuCloudBindingEditor(scope,binding,allowed,catalogRevision,{showEditor=false})
     if(unlink)AlertDialog(onDismissRequest={unlink=false},title={Text("解除云端绑定？")},text={Text("只删除当前车辆的服务器配置和本机读取凭据，不影响车辆及历史记录。")},
-        confirmButton={TextButton({unlink=false;work.launch{if(withContext(Dispatchers.IO){binding?.let{NiuControlStore.remove(c,it)};NiuCloudStore.remove(c,scope)})NiuCloudRuntime.clear(binding)}}){Text("解除")}},
+        confirmButton={TextButton({unlink=false;work.launch{if(withContext(Dispatchers.IO){binding!=null&&NiuCloudStore.removeBinding(c,binding)})NiuCloudRuntime.clear(binding)}}){Text("解除")}},
         dismissButton={TextButton({unlink=false}){Text("取消")}})
 }
 @Composable private fun NiuCloudBindingEditor(scope:NiuCloudScope,old:NiuCloudBinding?,allowed:Boolean,catalogRevision:Long,close:()->Unit){
@@ -248,7 +251,7 @@ internal fun cloudValue(v:Number?,suffix:String="")=v?.let{"$it$suffix"}?:"—"
             if(!currentAllowed||!cloudAdmitted(c,scope,catalogRevision))return@TextButton
             val binding=NiuCloudBinding(UUID.randomUUID().toString(),scope,endpoint,token,r.cloudVehicle,slot,old?.automatic?:draft?.optBoolean("automatic",true)?:true,old?.interval?:draft?.optInt("interval",60)?:60)
             busy=true
-            work.launch{val ok=withContext(Dispatchers.IO){cloudAdmitted(c,scope,catalogRevision)&&NiuCloudStore.save(c,binding)}
+            work.launch{val ok=withContext(Dispatchers.IO){NiuCloudStore.replace(c,binding,old?.generation){cloudAdmitted(c,scope,catalogRevision)}}
                 busy=false
                 if(ok){NiuCloudRuntime.clear(old);NiuCloudRuntime.seed(c,binding,r,attempts,failures);token="";close()}else error="保存凭据失败"}
         },enabled=!busy&&allowed&&confirmed&&tested?.cloudVehicle==picked&&tested?.compartment(slot)?.soc!=null){Text("确认绑定")}
