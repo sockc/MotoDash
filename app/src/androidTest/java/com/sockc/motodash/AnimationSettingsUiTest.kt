@@ -169,6 +169,12 @@ class AnimationSettingsUiTest{
             waitRendered()
             compose.onNodeWithTag("aa-preview-motion").assertTextEquals("车机连接中 · 静态预览")
             assertEquals(ChargeAnimationTheme.RING,SurfaceAnimationOptions.read(c).chargeTheme)
+            compose.onNodeWithTag("aa-preview-copy-diagnostics").performScrollTo().performClick()
+            compose.runOnIdle{
+                val report=c.getSystemService(android.content.ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text.toString()
+                assertTrue(report.contains("MotoDash 手机动画预览"))
+                assertTrue(report.contains("当前=")&&report.contains("FPS=")&&report.contains("任务="))
+            }
         }finally{compose.runOnIdle{before.save(c);AutoWake.diagnostics.value=wake}}
     }
 
@@ -192,19 +198,19 @@ class AnimationSettingsUiTest{
             compose.onNodeWithTag("aa-rate-STANDARD").performScrollTo().performClick().assertIsSelected()
             preview.performScrollTo()
             waitRendered()
-            compose.onNodeWithTag("aa-preview-motion").assertTextEquals("动态预览")
+            compose.onNodeWithTag("aa-preview-motion").assertTextContains("动态预览",substring=true)
             compose.onNodeWithTag("aa-animation-settings").performScrollTo()
             compose.waitUntil(4_000L){compose.onAllNodesWithTag("aa-preview-rendered",useUnmergedTree=true).fetchSemanticsNodes().isEmpty()}
             compose.onNodeWithTag("aa-preview-motion").assertTextEquals("预览移出可见区域 · 已暂停")
             preview.performScrollTo()
             waitRendered()
-            compose.onNodeWithTag("aa-preview-motion").assertTextEquals("动态预览")
+            compose.onNodeWithTag("aa-preview-motion").assertTextContains("动态预览",substring=true)
             compose.runOnIdle{MonitorService.phoneVisible.value=false}
             compose.waitUntil(4_000L){compose.onAllNodesWithTag("aa-preview-rendered",useUnmergedTree=true).fetchSemanticsNodes().isEmpty()}
             compose.onNodeWithTag("aa-preview-motion").assertTextEquals("手机预览已暂停")
             compose.runOnIdle{MonitorService.phoneVisible.value=true}
             waitRendered()
-            compose.onNodeWithTag("aa-preview-motion").assertTextEquals("动态预览")
+            compose.onNodeWithTag("aa-preview-motion").assertTextContains("动态预览",substring=true)
             compose.onNodeWithTag("aa-instrument-config").performScrollTo().performClick()
             compose.onNodeWithTag("aa-animation-preview").assertDoesNotExist()
         }finally{compose.runOnIdle{before.save(c);AutoWake.diagnostics.value=wake;MonitorService.phoneVisible.value=phone}}
@@ -235,6 +241,15 @@ class AnimationSettingsUiTest{
             assertTrue(bounded.width<=1280&&bounded.height<=720)
             assertEquals(wide,bounded.viewport.wide)
         }
+        val pacing=AnimationPreviewPacing()
+        assertEquals(0,pacing.observe(51,50));assertEquals(0,pacing.observe(51,50))
+        assertEquals(0,pacing.observe(40,50)) // isolated late frames don't degrade
+        repeat(3){pacing.observe(51,50)}
+        assertEquals(1,pacing.tier);assertEquals(100L,pacing.interval(50))
+        repeat(3){pacing.observe(101,100)}
+        assertEquals(2,pacing.tier);assertEquals(200L,pacing.interval(50))
+        repeat(3){pacing.observe(201,200)}
+        assertTrue(pacing.static)
         val big=SurfaceGeometry.sample(true,2560,1440,320)
         val bounded=SurfaceAnimationPreviewRaster.from(big)
         assertEquals(1280,bounded.width);assertEquals(720,bounded.height)
