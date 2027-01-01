@@ -18,7 +18,7 @@ class HomeHudSocPolicyTest{
     @Test fun anyHistoricalSourceExpiresAtTwoHours(){
         val now=10_000_000L
         for(source in listOf(HomeHudSocSource.CLOUD,HomeHudSocSource.HISTORY)){
-            assertFalse(HomeHudSoc(78,source,now-7_199_999).stale(now))
+            assertEquals(source==HomeHudSocSource.HISTORY,HomeHudSoc(78,source,now-7_199_999).stale(now))
             assertTrue(HomeHudSoc(78,source,now-7_200_000).stale(now))
             assertTrue(HomeHudSoc(78,source,null).stale(now))
         }

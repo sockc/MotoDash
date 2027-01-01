@@ -1,0 +1,81 @@
+package com.sockc.motodash
+
+import android.content.Context
+import androidx.test.platform.app.InstrumentationRegistry
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import java.util.UUID
+
+class NiuControlContractTest{
+    private fun binding():NiuCloudBinding{
+        val v=AssetId.new();val battery=AssetId.new()
+        return NiuCloudBinding(UUID.randomUUID().toString(),NiuCloudScope(v.value,AssetId.new().value+"|"+battery.value,v,battery),
+            "https://example.com/motodash/v1/status","r".repeat(40),"a".repeat(64),"A",true,60)
+    }
+    @Test fun privateIndependentGrantAndCloudIdentity(){
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        val b=binding()
+        val token="c".repeat(40)
+        val g=NiuControlGrant(token,true,setOf(NiuControlAction.SEAT))
+        try{
+            assertFalse(NiuControlStore.save(c,b,NiuControlGrant(b.token,true,g.actions)))
+            assertTrue(NiuControlStore.save(c,b,g))
+            val read=NiuControlStore.read(c,b)!!
+            assertEquals(g.actions,read.actions)
+            assertEquals(token,read.token)
+            assertFalse(g.toString().contains(token))
+            val raw=c.getSharedPreferences("niu_cloud_control_local_v1",Context.MODE_PRIVATE).getString(b.scope.controlKey,"")!!
+            assertFalse(raw.contains(token))
+            val alteredPack=AssetId.new()
+            val sameVehicle=NiuCloudBinding(b.generation,b.scope.copy(witness=AssetId.new().value+"|"+alteredPack.value,battery=alteredPack),b.endpoint,b.token,b.cloudVehicle,"B",true,60)
+            assertEquals(token,NiuControlStore.read(c,sameVehicle)?.token)
+            val wrongRemote=NiuCloudBinding(b.generation,b.scope,b.endpoint,b.token,"b".repeat(64),"A",true,60)
+            assertNull(NiuControlStore.read(c,wrongRemote))
+            val otherVehicle=binding()
+            assertNull(NiuControlStore.read(c,otherVehicle))
+        }finally{NiuControlStore.remove(c,b)}
+    }
+    @Test fun durableUnknownAndDuplicateAdmission(){
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        val b=binding()
+        val first=NiuControlReceipt(UUID.randomUUID().toString(),NiuControlAction.ON,NiuControlState.UNKNOWN)
+        val second=NiuControlReceipt(UUID.randomUUID().toString(),NiuControlAction.SEAT,NiuControlState.UNKNOWN)
+        assertTrue(NiuControlStore.begin(c,b,first))
+        assertEquals(first,NiuControlStore.receipt(c,b))
+        assertFalse(NiuControlStore.begin(c,b,second))
+        NiuControlStore.remove(c,b)
+        assertEquals(first,NiuControlStore.receipt(c,b))
+        assertTrue(NiuControlStore.record(c,b,first.copy(state=NiuControlState.FAILED)))
+        assertTrue(NiuControlStore.begin(c,b,second))
+    }
+    @Test fun resultOnlyExactRequestAndExplicitState(){
+        val id=UUID.randomUUID().toString()
+        fun body(state:String,request:String=id)=JSONObject().put("ok",true).put("request_id",request).put("state",state)
+        assertEquals(NiuControlState.SUCCESS,NiuControlClient.decodeResult(body("success"),id))
+        assertEquals(NiuControlState.UNKNOWN,NiuControlClient.decodeResult(body("unknown"),id))
+        assertEquals(NiuControlState.ACCEPTED,NiuControlClient.decodeResult(body("accepted"),id))
+        assertTrue(runCatching{NiuControlClient.decodeResult(body("success",UUID.randomUUID().toString()),id)}.isFailure)
+        assertTrue(runCatching{NiuControlClient.decodeResult(body("sent"),id)}.isFailure)
+    }
+    @Test fun persistedCacheBoundToInstallationAndRestoredAsHistory(){
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        val b=binding()
+        val r=NiuCloudRead(b.cloudVehicle,"FX",1000,2000,true,false,true,false,NiuCloudCompartment(true,77),null,null,null,null,null)
+        try{
+            assertTrue(NiuCloudStore.save(c,b))
+            NiuCloudCache.save(c,b,NiuCloudRuntimeState(read=r,requests=3,bindingRequests=2,automaticRequests=1))
+            val cached=NiuCloudCache.restore(c,b,3000)!!
+            assertTrue(cached.cached)
+            assertEquals(3,cached.requests)
+            assertEquals(2,cached.bindingRequests)
+            assertEquals(77,cached.read?.a?.soc)
+            assertNull(cached.read?.a?.reportedAt)
+            assertEquals(1000L,cached.read?.snapshotSocAt("A"))
+            assertTrue(NiuCloudRuntime.soc(b,cached)!!.cached)
+            assertNull(NiuCloudCache.restore(c,NiuCloudBinding(UUID.randomUUID().toString(),b.scope,b.endpoint,b.token,b.cloudVehicle,b.slot,true,60),3000))
+            assertNull(NiuCloudCache.restore(c,NiuCloudBinding(b.generation,b.scope.copy(witness="other"),b.endpoint,b.token,b.cloudVehicle,b.slot,true,60),3000))
+            assertNull(NiuCloudCache.restore(c,NiuCloudBinding(b.generation,b.scope,b.endpoint,b.token,b.cloudVehicle,"B",true,60),3000))
+        }finally{NiuCloudStore.remove(c,b)}
+    }
+}

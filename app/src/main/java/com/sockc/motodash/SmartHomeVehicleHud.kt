@@ -40,7 +40,7 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
 
 /** Static vehicle image; low-rate phone-only ring is separately lifecycle-gated. */
 @Composable internal fun SmartHomeVehicleHud(data:HomeData,layout:SmartHomeLayout,scene:SmartHomeScene,showMetrics:Boolean,
-    onBattery:()->Unit,onEnergy:()->Unit,onInstrument:()->Unit,onCharge:()->Unit,evidence:SmartHomeEvidence?=null,completed:SessionRecord?=null){
+    onBattery:()->Unit,onEnergy:()->Unit,onInstrument:()->Unit,onCharge:()->Unit,evidence:SmartHomeEvidence?=null,completed:SessionRecord?=null,onSoc:()->Unit=onBattery){
     val live=data.battery
     val saved=data.snapshot
     val shown=live?:saved?.battery
@@ -108,7 +108,7 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
                     if(anchors.isNotEmpty())Box(Modifier.matchParentSize().background(Brush.horizontalGradient(0f to backdrop.copy(alpha=.72f),.18f to backdrop.copy(alpha=.12f),.29f to Color.Transparent,.71f to Color.Transparent,.82f to backdrop.copy(alpha=.12f),1f to backdrop.copy(alpha=.72f))))
                     Row(Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(horizontal=4.dp),verticalAlignment=Alignment.Top,horizontalArrangement=Arrangement.SpaceBetween){
                         if(primary!=null)HudPrimary(primary,Modifier.weight(1f))else Spacer(Modifier.weight(1f))
-                        HudSoc(soc,onBattery)
+                        HudSoc(soc,onSoc)
                     }
                     anchors.forEachIndexed{i,field->
                         val right=i%2==1

@@ -1223,7 +1223,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                         val cloudScope=NiuCloudScope.resolve(context,assetCatalog,pack)
                         val cloudSoc=rememberNiuCloudHome(cloudScope,NiuCloudPolicy.blocks(d,b!=null))
                         HomeOverview(HomeData(d,vehicle,vehicleName,pack,b,cachedBattery,selectedBattery,m.range,speed,speedEstimated,prefs,trip,liveCharge,sessions,all,bills,links,noticeState.unread,noticeState.rows,multiVehicle,
-                            batteryTitle=batteryTitle,assetScoped=assetScoped,assetKey=assetKey,observationAt=displayNow,vehicleId=scopeVehicle,batteryId=scopeBattery,cloudSoc=cloudSoc,cloudLegacyWitness=cloudScope?.witness?.takeIf{cloudScope?.vehicle==null}),
+                            batteryTitle=batteryTitle,assetScoped=assetScoped,assetKey=assetKey,observationAt=displayNow,vehicleId=scopeVehicle,batteryId=scopeBattery,cloudSoc=cloudSoc,cloudLegacyWitness=cloudScope?.witness?.takeIf{cloudScope?.vehicle==null},cloudScope=cloudScope),
                             onDevices={tab=3},onBattery={batteryTab=0;tab=1},onEnergy={batteryTab=2;tab=1},
                             onCharge={batteryTab=1;tab=1},onRide={statsTab=0;tab=2},
                             onAlarms={batteryTab=4;logTab=1;tab=1},onInstrument={homeMonitor=HomeMonitorPage.INSTRUMENT},onOverlay=onOverlay,onNotices={noticeOpen=true},onDeviceFocus=::openDevice,onCurves={homeMonitor=HomeMonitorPage.CURVES},

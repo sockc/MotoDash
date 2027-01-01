@@ -22,7 +22,7 @@ import java.util.UUID
 
 /** Revalidate the service state at completion as well as on Compose cancellation.
  * A newly started BMS monitor can veto even before the next UI recomposition. */
-private fun cloudAdmitted(c:Context,scope:NiuCloudScope,revision:Long):Boolean{
+internal fun cloudAdmitted(c:Context,scope:NiuCloudScope,revision:Long):Boolean{
     val d=MonitorService.data.value
     if(!MonitorService.phoneVisible.value||MonitorService.hasConnectionTarget.value||NiuCloudPolicy.blocks(d,UnifiedEnergy.live(d,UnifiedEnergy.pack(d),SystemClock.elapsedRealtime())!=null))return false
     if(AssetCatalogService.revision.value!=revision||AssetOperationFence.blocksConnections()||AssetControlledMigration.connectionBlocked(c))return false
@@ -30,11 +30,11 @@ private fun cloudAdmitted(c:Context,scope:NiuCloudScope,revision:Long):Boolean{
     return if(scope.vehicle==null)NiuCloudScope.resolve(c,null,pack)==scope
         else AssetCaptureRuntime.ENABLED&&AssetRuntimeCutover.usesAssetPaths
 }
-@Composable private fun rememberNiuCloudBinding(s:NiuCloudScope?):NiuCloudBinding?{
+@Composable internal fun rememberNiuCloudBinding(s:NiuCloudScope?):NiuCloudBinding?{
     val c=LocalContext.current
     val revision by NiuCloudStore.revision.collectAsState()
     val value by produceState<Pair<Long,NiuCloudBinding?>?>(null,s,revision){
-        value=revision to withContext(Dispatchers.IO){NiuCloudStore.read(c,s)}
+        value=revision to withContext(Dispatchers.IO){NiuCloudStore.read(c,s)?.also{NiuCloudRuntime.restore(c,it)}}
     }
     return value?.takeIf{it.first==revision}?.second?.takeIf{it.matches(s)}
 }
@@ -61,17 +61,17 @@ private fun cloudAdmitted(c:Context,scope:NiuCloudScope,revision:Long):Boolean{
             if(due==Long.MAX_VALUE)break
             if(due>0)delay(due)
             if(!admitted())break
-            NiuCloudRuntime.request(b,::admitted)
+            NiuCloudRuntime.request(c,b,::admitted)
             if(NiuCloudRuntime.due(b)==0L)delay(1000L)
         }
     }
     return if(visible&&!blocked&&binding!=null)NiuCloudRuntime.soc(binding,states[binding.generation])else null
 }
 
-private fun cloudClock(at:Long?)=at?.let{SimpleDateFormat("MM-dd HH:mm:ss",Locale.getDefault()).format(Date(it))}?:"—"
-private fun cloudAge(at:Long?)=at?.let{val age=System.currentTimeMillis()-it;if(age<0)"未知"else "${age/60000} 分 ${(age/1000)%60} 秒"}?:"未知"
-private fun cloudFlag(v:Boolean?,yes:String,no:String)=when(v){true->yes;false->no;null->"—"}
-private fun cloudValue(v:Number?,suffix:String="")=v?.let{"$it$suffix"}?:"—"
+internal fun cloudClock(at:Long?)=at?.let{SimpleDateFormat("MM-dd HH:mm:ss",Locale.getDefault()).format(Date(it))}?:"—"
+internal fun cloudAge(at:Long?)=at?.let{val age=System.currentTimeMillis()-it;if(age<0)"未知"else "${age/60000} 分 ${(age/1000)%60} 秒"}?:"未知"
+internal fun cloudFlag(v:Boolean?,yes:String,no:String)=when(v){true->yes;false->no;null->"—"}
+internal fun cloudValue(v:Number?,suffix:String="")=v?.let{"$it$suffix"}?:"—"
 
 @Composable internal fun NiuCloudDetails(scope:NiuCloudScope?,bmsBlocked:Boolean,live:Boolean){
     val c=LocalContext.current
@@ -103,7 +103,7 @@ private fun cloudValue(v:Number?,suffix:String="")=v?.let{"$it$suffix"}?:"—"
         handledRefresh=refresh
         if(!allowed)return@LaunchedEffect
         val expectedRevision=catalogRevision
-        NiuCloudRuntime.request(b,{currentAllowed&&cloudAdmitted(c,scope,expectedRevision)},manual=true)
+        NiuCloudRuntime.request(c,b,{currentAllowed&&cloudAdmitted(c,scope,expectedRevision)},manual=true)
     }
     Column(Modifier.fillMaxWidth().testTag("niu-cloud-details"),verticalArrangement=Arrangement.spacedBy(7.dp)){
         Text("仅通过 NIU-Monitor 只读服务器获取车况。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -133,16 +133,20 @@ private fun cloudValue(v:Number?,suffix:String="")=v?.let{"$it$suffix"}?:"—"
                 "中控电量" to cloudValue(read.controllerSoc,"%"),"云端续航原值" to cloudValue(read.rangeRaw),
                 "前轮胎压原值" to cloudValue(read.frontRaw),"后轮胎压原值" to cloudValue(read.rearRaw))
             data.forEach{(k,v)->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text(k,fontSize=13.sp);Text(v,fontSize=13.sp)}}
-            Text("上报：${cloudClock(read.reportAt)} · ${cloudAge(read.reportAt)}",fontSize=12.sp)
+            Text("车辆上报：${cloudClock(read.reportAt)} · ${cloudAge(read.reportAt)}",fontSize=12.sp)
+            Text("电池独立上报：${cloudClock(read.compartment(binding?.slot?:"A")?.reportedAt)}"+(if(read.compartment(binding?.slot?:"A")?.reportedAt==null)" · 未提供；同车况快照参考" else ""),fontSize=12.sp)
+            if(state?.cached==true)Text("本机历史缓存",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             Text("查询：${cloudClock(read.queryAt)}",fontSize=12.sp)
         }else Text("暂无已核实车况",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
         val soc=NiuCloudRuntime.soc(binding,state)
-        val source=if(live)"BMS 实时" else if(blocked)"BMS 等待（不使用云端）" else if(soc!=null)if(soc.reportedAt==null||System.currentTimeMillis()-soc.reportedAt>=7200000L)"云端历史/未知时间" else "云端" else "无有效云端数据"
+        val source=if(live)"BMS 实时" else if(blocked)"BMS 等待（不使用云端）" else if(soc!=null)if(soc.cached||soc.reportedAt==null||System.currentTimeMillis()-soc.reportedAt>=7200000L)"云端历史/未知时间" else "云端" else "无有效云端数据"
         val next=if(state?.authPaused==true)"需重新授权/核验" else if(state==null||state.nextElapsed==0L)"—" else ((state.nextElapsed-SystemClock.elapsedRealtime()).coerceAtLeast(0)/1000).toString()+" 秒"
-        val report=listOf("MotoDash 云端只读 RC6","电量来源：$source","查询次数：${state?.requests?:0}","失败：${state?.failures?:0}","迟到/取消：${state?.rejected?:0}",
-            "上报时间：${cloudClock(read?.reportAt)}","查询时间：${cloudClock(read?.queryAt)}","数据年龄：${cloudAge(read?.reportAt)}",
+        val report=listOf("MotoDash 云端 RC7","电量来源：$source","查询次数：${state?.requests?:0}","绑定/测试：${state?.bindingRequests?:0}","手动：${state?.manualRequests?:0}","自动：${state?.automaticRequests?:0}","失败：${state?.failures?:0}","迟到/取消：${state?.rejected?:0}",
+            "车辆上报时间：${cloudClock(read?.reportAt)}","电池独立上报时间：${cloudClock(read?.compartment(binding?.slot?:"A")?.reportedAt)}","查询时间：${cloudClock(read?.queryAt)}","数据年龄（电池上报或同车况快照）：${cloudAge(read?.snapshotSocAt(binding?.slot?:"A"))}",
             "最近错误：${state?.lastError?:"—"}","下一允许查询：$next","暂停原因：${if(blocked)"BMS 优先" else "详情页不自动刷新"}").joinToString("\n")
-        Text("查询 ${state?.requests?:0} · 失败 ${state?.failures?:0} · 拒绝 ${state?.rejected?:0}",fontSize=12.sp)
+        Text("查询 ${state?.requests?:0} · 绑定 ${state?.bindingRequests?:0} · 手动 ${state?.manualRequests?:0} · 自动 ${state?.automaticRequests?:0}",fontSize=12.sp)
+        Text("失败 ${state?.failures?:0} · 拒绝 ${state?.rejected?:0}",fontSize=12.sp)
+        if(binding!=null)NiuControlSettings(binding,catalogRevision)
         if(state!=null)Text("下次允许查询：$next",fontSize=12.sp)
         state?.lastError?.let{Text(it,fontSize=12.sp,color=MaterialTheme.colorScheme.error)}
         note?.let{Text(it,fontSize=12.sp)}
@@ -150,7 +154,7 @@ private fun cloudValue(v:Number?,suffix:String="")=v?.let{"$it$suffix"}?:"—"
     }
     if(showEditor)NiuCloudBindingEditor(scope,binding,allowed,catalogRevision,{showEditor=false})
     if(unlink)AlertDialog(onDismissRequest={unlink=false},title={Text("解除云端绑定？")},text={Text("只删除当前车辆的服务器配置和本机读取凭据，不影响车辆及历史记录。")},
-        confirmButton={TextButton({unlink=false;work.launch{if(withContext(Dispatchers.IO){NiuCloudStore.remove(c,scope)})NiuCloudRuntime.clear(binding)}}){Text("解除")}},
+        confirmButton={TextButton({unlink=false;work.launch{if(withContext(Dispatchers.IO){binding?.let{NiuControlStore.remove(c,it)};NiuCloudStore.remove(c,scope)})NiuCloudRuntime.clear(binding)}}){Text("解除")}},
         dismissButton={TextButton({unlink=false}){Text("取消")}})
 }
 @Composable private fun NiuCloudBindingEditor(scope:NiuCloudScope,old:NiuCloudBinding?,allowed:Boolean,catalogRevision:Long,close:()->Unit){
@@ -166,6 +170,8 @@ private fun cloudValue(v:Number?,suffix:String="")=v?.let{"$it$suffix"}?:"—"
     var error by remember(scope){mutableStateOf<String?>(null)}
     var busy by remember(scope){mutableStateOf(false)}
     var testNonce by remember(scope){mutableIntStateOf(0)}
+    var attempts by remember(scope){mutableIntStateOf(0)}
+    var failures by remember(scope){mutableIntStateOf(0)}
     var handledTest by remember(scope){mutableIntStateOf(0)}
     LaunchedEffect(allowed){if(!allowed){tested=null;confirmed=false;vehicles=emptyList();picked=null}}
     val currentAllowed by rememberUpdatedState(allowed)
@@ -180,6 +186,7 @@ private fun cloudValue(v:Number?,suffix:String="")=v?.let{"$it$suffix"}?:"—"
         busy=true;tested=null;confirmed=false;error=null
         try{
             if(picked==null){
+                attempts++
                 val list=NiuCloudClient.vehicles(endpoint,token)
                 if(!currentAllowed||!cloudAdmitted(c,scope,expectedRevision)){error="已暂停：BMS/资产状态变化";return@LaunchedEffect}
                 vehicles=list
@@ -188,11 +195,12 @@ private fun cloudValue(v:Number?,suffix:String="")=v?.let{"$it$suffix"}?:"—"
             }
             if(!currentAllowed||!cloudAdmitted(c,scope,expectedRevision)){error="已暂停：BMS/资产状态变化";return@LaunchedEffect}
             val id=picked?:return@LaunchedEffect
+            attempts++
             val r=NiuCloudClient.fetch(endpoint,token,id)
             if(r.cloudVehicle!=id){error="云端车辆身份不一致";picked=null;vehicles=emptyList()}
             else if(currentAllowed&&cloudAdmitted(c,scope,expectedRevision))tested=r else error="已暂停：BMS/资产状态变化"
         }catch(e:CancellationException){throw e}
-        catch(e:Exception){error=(e as? NiuCloudFailure)?.kind?:"连接失败"}
+        catch(e:Exception){failures++;error=(e as? NiuCloudFailure)?.kind?:"连接失败"}
         finally{busy=false}
     }
     AlertDialog(onDismissRequest=close,title={Text("绑定云端车辆")},text={
@@ -213,6 +221,7 @@ private fun cloudValue(v:Number?,suffix:String="")=v?.let{"$it$suffix"}?:"—"
                 Row(verticalAlignment=Alignment.CenterVertically){Checkbox(confirmed,{confirmed=it},enabled=r.compartment(slot)?.soc!=null)
                     Text("我已核对该云端车辆及所选仓与当前安装电池一致",fontSize=12.sp)}
             }
+            Text("绑定/测试 $attempts · 失败 $failures",fontSize=12.sp)
             error?.let{Text(it,fontSize=12.sp,color=MaterialTheme.colorScheme.error)}
             if(!allowed)Text("BMS 连接/前台状态变化，测试已暂停。",fontSize=12.sp)
         }
@@ -223,9 +232,9 @@ private fun cloudValue(v:Number?,suffix:String="")=v?.let{"$it$suffix"}?:"—"
             if(!currentAllowed||!cloudAdmitted(c,scope,catalogRevision))return@TextButton
             val binding=NiuCloudBinding(UUID.randomUUID().toString(),scope,endpoint,token,r.cloudVehicle,slot,old?.automatic?:draft?.optBoolean("automatic",true)?:true,old?.interval?:draft?.optInt("interval",60)?:60)
             busy=true
-            work.launch{val ok=withContext(Dispatchers.IO){NiuCloudStore.save(c,binding)}
+            work.launch{val ok=withContext(Dispatchers.IO){cloudAdmitted(c,scope,catalogRevision)&&NiuCloudStore.save(c,binding)}
                 busy=false
-                if(ok){NiuCloudRuntime.clear(old);NiuCloudRuntime.seed(binding,r);token="";close()}else error="保存凭据失败"}
+                if(ok){NiuCloudRuntime.clear(old);NiuCloudRuntime.seed(c,binding,r,attempts,failures);token="";close()}else error="保存凭据失败"}
         },enabled=!busy&&allowed&&confirmed&&tested?.cloudVehicle==picked&&tested?.compartment(slot)?.soc!=null){Text("确认绑定")}
     },dismissButton={TextButton(close){Text("取消")}})
 }

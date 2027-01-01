@@ -4,14 +4,15 @@ package com.sockc.motodash
  * Cloud values cannot enter collection, battery engine, statistics, or Android Auto. */
 internal data class HomeCloudSoc(
     val vehicle:AssetId?,val battery:AssetId?,val percent:Int,
-    val reportedAt:Long?,val queriedAt:Long,val legacyWitness:String?=null
+    val reportedAt:Long?,val queriedAt:Long,val legacyWitness:String?=null,val cached:Boolean=false
 )
 internal enum class HomeHudSocSource { BMS, CLOUD, HISTORY, NONE }
-internal data class HomeHudSoc(val percent:Int?,val source:HomeHudSocSource,val at:Long?=null){
+internal data class HomeHudSoc(val percent:Int?,val source:HomeHudSocSource,val at:Long?=null,val cached:Boolean=false){
     /** Freshness is about the measurement/report, never the cloud query. */
     fun stale(now:Long):Boolean=when(source){
         HomeHudSocSource.BMS->false // caller supplies only fresh BMS frames
-        HomeHudSocSource.CLOUD,HomeHudSocSource.HISTORY->at==null||at<=0||at>now||now-at>=2L*60*60*1000
+        HomeHudSocSource.CLOUD->cached||at==null||at<=0||at>now||now-at>=2L*60*60*1000
+        HomeHudSocSource.HISTORY->true
         HomeHudSocSource.NONE->true
     }
 }
@@ -30,7 +31,7 @@ internal object HomeHudSocPolicy {
             (vehicle==null&&battery==null&&legacyWitness!=null&&cloud.vehicle==null&&cloud.battery==null&&cloud.legacyWitness==legacyWitness))
         if(!connectedOrConnecting&&scopeMatches&&cloud!=null&&
             cloud.percent in 0..100&&cloud.queriedAt in 1L..now&&(cloud.reportedAt==null||cloud.reportedAt in 1L..cloud.queriedAt))
-            return HomeHudSoc(cloud.percent,HomeHudSocSource.CLOUD,cloud.reportedAt)
+            return HomeHudSoc(cloud.percent,HomeHudSocSource.CLOUD,cloud.reportedAt,cloud.cached)
         if(history!=null&&history in 0..100)return HomeHudSoc(history,HomeHudSocSource.HISTORY,historyAt)
         return HomeHudSoc(null,HomeHudSocSource.NONE)
     }

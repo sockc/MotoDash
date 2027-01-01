@@ -97,7 +97,7 @@ internal data class HomeData(
     val trip:SessionRecord?=null,val liveCharge:SessionRecord?=null,val history:SessionHistory=SessionHistory(),
     val rows:List<SessionRecord> = emptyList(),val bills:Map<String,ChargeBill> = emptyMap(),val links:Map<String,ChargeLink> = emptyMap(),val unread:Int=0,val notices:List<NoticeEntry> = emptyList(), val multiVehicle:Boolean=false,
     val batteryTitle:String?=null,val assetScoped:Boolean=false,val assetKey:String?=pack,val observationAt:Long=0L,
-    val vehicleId:AssetId?=null,val batteryId:AssetId?=null,val cloudSoc:HomeCloudSoc?=null,val cloudControls:HomeCloudControlSlot?=null,val cloudLegacyWitness:String?=null
+    val vehicleId:AssetId?=null,val batteryId:AssetId?=null,val cloudSoc:HomeCloudSoc?=null,val cloudControls:HomeCloudControlSlot?=null,val cloudLegacyWitness:String?=null,val cloudScope:NiuCloudScope?=null
 )
 @Composable internal fun HomeOverview(data:HomeData,onDevices:()->Unit,onBattery:()->Unit,onEnergy:()->Unit,onCharge:()->Unit,onRide:()->Unit,
     onAlarms:()->Unit,onInstrument:()->Unit,onOverlay:()->Unit,onNotices:()->Unit=onAlarms,onDeviceFocus:(String)->Unit={onDevices()},onCurves:()->Unit={},onCapacity:()->Unit=onBattery){
@@ -377,9 +377,9 @@ internal enum class HomeMonitorPage(val title:String){OVERVIEW("首页"),INSTRUM
         CapacityHomePrompt(data.pack,data.battery!=null,data.prefs.ratedAh)
         val completed=HomeSceneUi.recentCompletion(data,evidence,System.currentTimeMillis())
         val modules=HomeSceneUi.modules(layout,scene,evidence,completed)
-        SmartHomeVehicleHud(data,layout,scene,SmartHomeModule.BATTERY in modules,onBattery,onEnergy,onInstrument,onCharge,evidence,completed)
-        // Future authorized controls sit between the vehicle and riding/history modules.
-        HomeCloudControlsBetweenVehicleAndHistory(data.vehicleId,data.cloudControls)
+        SmartHomeVehicleHud(data,layout,scene,SmartHomeModule.BATTERY in modules,onBattery,onEnergy,onInstrument,onCharge,evidence,completed,onSoc={if(data.cloudScope!=null)onDeviceFocus("cloud") else onBattery()})
+        // Vehicle controls remain phone-only, and only an independent authorized binding renders a row.
+        NiuHomeControls(data){onDeviceFocus("cloud")}
         SmartHomeParkingProvider(data,showEvidence=modules.any{it==SmartHomeModule.RECENT||(it==SmartHomeModule.PARKING&&scene==SmartHomeScene.PARKED)}){
         modules.forEach{module->
             key(module){
