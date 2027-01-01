@@ -155,9 +155,9 @@ class SmartHomeRenderTest{
             compose.onNodeWithTag("niu-icon-seat",useUnmergedTree=true).assertExists()
             compose.onNodeWithTag("niu-icon-cloud",useUnmergedTree=true).assertExists()
             compose.waitUntil(5000){runCatching{compose.onNodeWithTag("home-vehicle-image").assertExists()}.isSuccess}
-            val rem=compose.onNodeWithTag("home-hud-remaining",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
-            val temp=compose.onNodeWithTag("home-hud-temperature",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
-            val current=compose.onNodeWithTag("home-hud-current",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
+            val rem=compose.onNodeWithTag("home-hud-field-5",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
+            val temp=compose.onNodeWithTag("home-hud-field-3",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
+            val current=compose.onNodeWithTag("home-hud-field-1",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
             assertTrue("capacity belongs above temperature",rem.bottom<=temp.top+1f)
             assertTrue("right metrics aligned",kotlin.math.abs(rem.right-temp.right)<1f&&kotlin.math.abs(rem.right-current.right)<1f)
             assertTrue("capacity below current",current.bottom<=rem.top+1f)

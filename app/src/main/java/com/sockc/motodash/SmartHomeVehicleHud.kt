@@ -132,7 +132,7 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
                             val y=topHeight+rowHeight*slot
                             HudMetric(indexed.value,Modifier.align(if(right)Alignment.TopEnd else Alignment.TopStart).offset(y=y)
                                 .width(width*(if(compact).34f else .30f)).padding(horizontal=4.dp)
-                                .testTag("home-hud-field-"+indexed.index).then(if(indexed.value.label=="剩余容量")Modifier.testTag("home-hud-remaining") else if(indexed.value.label=="电池温度")Modifier.testTag("home-hud-temperature") else if(indexed.value.label=="电流"||indexed.value.label=="充电电流")Modifier.testTag("home-hud-current") else Modifier),right,compact)
+                                .testTag("home-hud-field-"+indexed.index),right,compact)
                         }
                     }
                 }
