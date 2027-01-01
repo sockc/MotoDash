@@ -527,6 +527,8 @@ class MonitorService:Service(){
             chargeTrackers.values.forEach{it.invalidateInterval()?.let(::saveCharge)}
             AdvancedStore.invalidateAllIntervals(this);finishSession("连接目标变更")
         }
+        // Publish connection demand before the separate target flow can wake UI/cloud.
+        phase(BmsLinkState.CONNECTING)
         address=target;hasConnectionTarget.value=true;retry=0;profileIndex=0;snapshotAt=0L;reconnectSleeping=false;transportFailures=0;protocolFailures=0;sleepingStop=false;gpsPolicy.reset();missingSince=null
         if(familyChanged){closeLink(nextPhase=BmsLinkState.CONNECTING);bmsFamily=selectedFamily;selectedJkVariant=jkVariant;bmsDriver=checkNotNull(BmsReadDrivers.open(selectedFamily,jkVariant))}
         antChannel=selectedChannel
