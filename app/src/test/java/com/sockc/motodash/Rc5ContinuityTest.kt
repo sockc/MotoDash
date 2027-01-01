@@ -52,7 +52,8 @@ class Rc5ContinuityTest {
         assertEquals(fused,NativeSpeedPublication.selectAllowed(SpeedMode.AUTO,5000,null,zero,fused,::allowed))
         assertNull(NativeSpeedPublication.selectAllowed(SpeedMode.VEHICLE,5000,gps,zero,fused,::allowed))
         assertEquals(zero,NativeSpeedPublication.selectAllowed(SpeedMode.AUTO,5000,gps,zero,fused){true})
-        assertEquals(gps,NativeSpeedPublication.selectAllowed(SpeedMode.AUTO,8000,gps.copy(at=8000),zero,null){true})
+        val freshGps=gps.copy(at=8000)
+        assertEquals(freshGps,NativeSpeedPublication.selectAllowed(SpeedMode.AUTO,8000,freshGps,zero,null){true})
     }
     @Test fun switchesCountOnlyMeasuredSourcesAcrossNativeLoss(){
         val s=SpeedContinuity()
