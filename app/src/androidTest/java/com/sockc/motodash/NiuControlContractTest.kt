@@ -46,7 +46,9 @@ class NiuControlContractTest{
         assertFalse(NiuControlStore.begin(c,b,second))
         NiuControlStore.remove(c,b)
         assertEquals(first,NiuControlStore.receipt(c,b))
-        assertTrue(NiuControlStore.record(c,b,first.copy(state=NiuControlState.FAILED)))
+        assertTrue(NiuControlStore.record(c,b,first.copy(resolved=true)))
+        assertFalse(NiuControlStore.receipt(c,b)!!.unresolved)
+        assertEquals(NiuControlState.UNKNOWN,NiuControlStore.receipt(c,b)!!.state)
         assertTrue(NiuControlStore.begin(c,b,second))
     }
     @Test fun resultOnlyExactRequestAndExplicitState(){
@@ -55,6 +57,8 @@ class NiuControlContractTest{
         assertEquals(NiuControlState.SUCCESS,NiuControlClient.decodeResult(body("success"),id))
         assertEquals(NiuControlState.UNKNOWN,NiuControlClient.decodeResult(body("unknown"),id))
         assertEquals(NiuControlState.ACCEPTED,NiuControlClient.decodeResult(body("accepted"),id))
+        assertEquals(NiuControlOutcome(NiuControlState.UNKNOWN,true),NiuControlClient.decodeOutcome(body("unknown").put("resolved",true),id))
+        assertEquals(NiuControlOutcome(NiuControlState.SUCCESS,false),NiuControlClient.decodeOutcome(body("success").put("resolved",true),id))
         assertTrue(runCatching{NiuControlClient.decodeResult(body("success",UUID.randomUUID().toString()),id)}.isFailure)
         assertTrue(runCatching{NiuControlClient.decodeResult(body("sent"),id)}.isFailure)
     }

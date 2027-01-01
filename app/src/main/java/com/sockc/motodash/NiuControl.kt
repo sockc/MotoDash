@@ -30,8 +30,10 @@ internal enum class NiuControlState(val label:String){
 internal class NiuControlGrant(val token:String,val enabled:Boolean,val actions:Set<NiuControlAction>){
     override fun toString()="NiuControlGrant(redacted)"
 }
-internal data class NiuControlReceipt(val requestId:String,val action:NiuControlAction,val state:NiuControlState){
-    val unresolved get()=state in setOf(NiuControlState.PENDING,NiuControlState.ACCEPTED,NiuControlState.UNKNOWN)
+internal data class NiuControlOutcome(val state:NiuControlState,val resolved:Boolean=false)
+internal data class NiuControlReceipt(val requestId:String,val action:NiuControlAction,val state:NiuControlState,val resolved:Boolean=false,val at:Long=System.currentTimeMillis()){
+    val unresolved get()=!resolved&&state in setOf(NiuControlState.PENDING,NiuControlState.ACCEPTED,NiuControlState.UNKNOWN)
+    val label get()=if(resolved&&state==NiuControlState.UNKNOWN)"结果未知 · 已现场核对" else state.label
 }
 internal class NiuControlChallenge(val requestId:String,val action:NiuControlAction,val challenge:String,val expiresElapsed:Long){
     override fun toString()="NiuControlChallenge(redacted)"
@@ -54,6 +56,14 @@ internal fun controlScopeCurrent(c:Context,b:NiuCloudBinding,revision:Long):Bool
     return if(b.scope.vehicle==null)NiuCloudScope.resolve(c,null,pack)==b.scope
         else AssetCaptureRuntime.ENABLED&&AssetRuntimeCutover.usesAssetPaths
 }
+/** Called on IO immediately before network work; no asset database accesses on UI thread. */
+internal fun controlExactScope(c:Context,b:NiuCloudBinding,revision:Long):Boolean=runCatching{
+    if(!controlScopeCurrent(c,b,revision)||!NiuCloudStore.matches(c,b))return false
+    if(b.scope.vehicle==null)return true
+    val d=MonitorService.data.value
+    val catalog=AssetCatalogService.read(c)?:return false
+    NiuCloudScope.resolve(c,catalog,UnifiedEnergy.pack(d))==b.scope&&controlScopeCurrent(c,b,revision)
+}.getOrDefault(false)
 internal fun controlLocallySafe(c:Context,b:NiuCloudBinding,revision:Long):Boolean{
     val now=SystemClock.elapsedRealtime()
     return controlScopeCurrent(c,b,revision)&&!NiuControlPolicy.localConflict(MonitorService.data.value,now,VehicleMotion.assess(now).possibleMotion())
@@ -101,7 +111,8 @@ internal object NiuControlStore{
     @Synchronized fun receipt(c:Context,b:NiuCloudBinding):NiuControlReceipt?=runCatching{
         val j=JSONObject(prefs(c).getString(receiptKey(b),null)?:return null)
         val id=j.getString("id");require(NiuControlPolicy.validId(id))
-        NiuControlReceipt(id,NiuControlAction.parse(j.getString("action"))?:error("action"),NiuControlState.parse(j.getString("state"))?:error("state"))
+        val state=NiuControlState.parse(j.getString("state"))?:error("state")
+        NiuControlReceipt(id,NiuControlAction.parse(j.getString("action"))?:error("action"),state,j.optBoolean("resolved",false)&&state==NiuControlState.UNKNOWN,j.optLong("at",Long.MAX_VALUE))
     }.getOrNull()
     @Synchronized fun begin(c:Context,b:NiuCloudBinding,attempt:NiuControlReceipt):Boolean{
         if(receipt(c,b)?.unresolved==true)return false
@@ -112,7 +123,7 @@ internal object NiuControlStore{
         return writeReceipt(c,b,r)
     }
     private fun writeReceipt(c:Context,b:NiuCloudBinding,r:NiuControlReceipt):Boolean{
-        val j=JSONObject().put("id",r.requestId).put("action",r.action.wire).put("state",r.state.name.lowercase())
+        val j=JSONObject().put("id",r.requestId).put("action",r.action.wire).put("state",r.state.name.lowercase()).put("resolved",r.resolved&&r.state==NiuControlState.UNKNOWN).put("at",r.at)
         return prefs(c).edit().putString(receiptKey(b),j.toString()).commit().also{if(it)revision.value++}
     }
 }
@@ -127,28 +138,33 @@ internal object NiuControlClient{
         val a=j.getJSONArray("actions")
         return (0 until a.length()).mapNotNull{NiuControlAction.parse(a.getString(it))}.toSet()
     }
-    suspend fun prepare(b:NiuCloudBinding,g:NiuControlGrant,action:NiuControlAction,id:String):NiuControlChallenge{
+    suspend fun prepare(b:NiuCloudBinding,g:NiuControlGrant,action:NiuControlAction,id:String,admit:()->Boolean={true}):NiuControlChallenge{
         require(g.enabled&&action in g.actions&&NiuControlPolicy.validId(id))
-        val j=request(b,g.token,"prepare",JSONObject().put("request_id",id).put("action",action.wire))
+        val start=SystemClock.elapsedRealtime()
+        val j=request(b,g.token,"prepare",JSONObject().put("request_id",id).put("action",action.wire),admit)
         require(j.getString("request_id")==id&&j.getString("action")==action.wire)
         val challenge=j.getString("challenge").takeIf{it.length in 16..256&&it.all{c->c.code in 33..126}}?:error("challenge")
         val expiry=j.getInt("expires_in").takeIf{it in 1..60}?:error("expiry")
-        return NiuControlChallenge(id,action,challenge,SystemClock.elapsedRealtime()+expiry*1000L)
+        return NiuControlChallenge(id,action,challenge,maxOf(start,SystemClock.elapsedRealtime()-1000L)+expiry*1000L)
     }
     fun decodeResult(j:JSONObject,expected:String):NiuControlState{
         require(j.opt("ok")==true&&j.getString("request_id")==expected)
         return NiuControlState.parse(j.getString("state"))?:error("state")
     }
-    suspend fun execute(c:Context,b:NiuCloudBinding,g:NiuControlGrant,p:NiuControlChallenge,admit:()->Boolean):NiuControlState{
+    fun decodeOutcome(j:JSONObject,expected:String):NiuControlOutcome{
+        val state=decodeResult(j,expected)
+        return NiuControlOutcome(state,state==NiuControlState.UNKNOWN&&j.opt("resolved")==true)
+    }
+    suspend fun execute(c:Context,b:NiuCloudBinding,g:NiuControlGrant,p:NiuControlChallenge,admit:()->Boolean,dispatchAdmit:()->Boolean):NiuControlOutcome{
         require(g.enabled&&p.action in g.actions&&NiuControlPolicy.validChallenge(p,SystemClock.elapsedRealtime())&&admit())
-        return decodeResult(request(b,g.token,"execute",JSONObject().put("request_id",p.requestId).put("challenge",p.challenge).put("confirmed",true)){
+        return decodeOutcome(request(b,g.token,"execute",JSONObject().put("request_id",p.requestId).put("challenge",p.challenge).put("confirmed",true)){
             val latest=NiuControlStore.read(c,b)
-            admit()&&NiuControlPolicy.validChallenge(p,SystemClock.elapsedRealtime())&&NiuCloudStore.matches(c,b)&&latest!=null&&latest.enabled&&latest.token==g.token&&p.action in latest.actions
+            admit()&&dispatchAdmit()&&NiuControlPolicy.validChallenge(p,SystemClock.elapsedRealtime())&&NiuCloudStore.matches(c,b)&&latest!=null&&latest.enabled&&latest.token==g.token&&p.action in latest.actions
         },p.requestId)
     }
-    suspend fun result(b:NiuCloudBinding,g:NiuControlGrant,id:String):NiuControlState{
+    suspend fun result(b:NiuCloudBinding,g:NiuControlGrant,id:String,admit:()->Boolean={true}):NiuControlOutcome{
         require(NiuControlPolicy.validId(id))
-        return decodeResult(request(b,g.token,"result/"+id,null),id)
+        return decodeOutcome(request(b,g.token,"result/"+id,null,admit),id)
     }
     private suspend fun request(b:NiuCloudBinding,token:String,tail:String,body:JSONObject?,admit:()->Boolean={true}):JSONObject=
         withTimeoutOrNull(75_000L){suspendCancellableCoroutine{cont->

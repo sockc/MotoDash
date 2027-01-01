@@ -46,7 +46,7 @@ private data class ControlLocal(val grant:NiuControlGrant?,val receipt:NiuContro
         task=work.launch{
             try{
                 val ok=withContext(Dispatchers.IO){
-                    current()&&NiuCloudStore.matches(c,binding)&&NiuControlStore.save(c,binding,g)
+                    current()&&controlExactScope(c,binding,revision)&&NiuControlStore.save(c,binding,g)
                 }
                 note=if(ok)"已保存 · 服务器独立授权仍须有效" else "保存失败或车辆已变化"
             }finally{busy=false}
@@ -64,6 +64,7 @@ private data class ControlLocal(val grant:NiuControlGrant?,val receipt:NiuContro
         task=work.launch{
             try{
                 if(!current())return@launch
+                if(!withContext(Dispatchers.IO){controlExactScope(c,binding,revision)})return@launch
                 val actions=NiuControlClient.capabilities(binding,candidate)
                 if(!current())return@launch
                 tested=actions
@@ -95,7 +96,7 @@ private data class ControlLocal(val grant:NiuControlGrant?,val receipt:NiuContro
         }
         TextButton({clear=true},enabled=!busy&&visible){Text("清除控车授权")}
     }
-    local?.receipt?.let{Text("最近控车：${it.action.title} · ${it.state.label}",fontSize=12.sp)}
+    local?.receipt?.let{Text("最近控车：${it.action.title} · ${it.label}",fontSize=12.sp)}
     note?.let{Text(it,fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)}
     if(clear)AlertDialog(onDismissRequest={clear=false},title={Text("清除本车控车授权？")},text={Text("删除本机独立控车凭据及权限，不影响只读接口。服务器授权需在 VPS 独立撤销。未决执行记录保留。")},
         confirmButton={TextButton({clear=false;task=work.launch{withContext(Dispatchers.IO){NiuControlStore.remove(c,binding)};tested=null;token=""}}){Text("清除")}},
@@ -116,7 +117,7 @@ private data class ControlLocal(val grant:NiuControlGrant?,val receipt:NiuContro
     val revision by AssetCatalogService.revision.collectAsState()
     val stateMap by NiuCloudRuntime.states.collectAsState()
     val read=stateMap[b.generation]
-    val power=NiuControlPolicy.powerState(read?.read,System.currentTimeMillis(),read?.cached!=false)
+    val power=NiuControlPolicy.powerState(read?.read?.takeIf{r->receipts==null||(r.reportAt?:0L)>=receipts.at},System.currentTimeMillis(),read?.cached!=false)
     val work=rememberCoroutineScope()
     var chooser by remember{mutableStateOf(false)}
     var challenge by remember{mutableStateOf<NiuControlChallenge?>(null)}
@@ -138,7 +139,7 @@ private data class ControlLocal(val grant:NiuControlGrant?,val receipt:NiuContro
         task=work.launch{
             try{
                 if(!admitted(rev))return@launch
-                val p=NiuControlClient.prepare(b,g,action,UUID.randomUUID().toString())
+                val p=NiuControlClient.prepare(b,g,action,UUID.randomUUID().toString()){admitted(rev)&&controlExactScope(c,b,rev)}
                 if(admitted(rev))challenge=p
             }catch(e:CancellationException){throw e}
             catch(e:Exception){note=(e as? NiuCloudFailure)?.kind?:"安全核验失败"}
@@ -155,14 +156,14 @@ private data class ControlLocal(val grant:NiuControlGrant?,val receipt:NiuContro
             try{
                 saved=withContext(Dispatchers.IO){
                     val current=NiuControlStore.read(c,b)
-                    admitted(rev)&&current!=null&&current.enabled&&current.token==g.token&&p.action in current.actions&&
+                    admitted(rev)&&controlExactScope(c,b,rev)&&current!=null&&current.enabled&&current.token==g.token&&p.action in current.actions&&
                         NiuCloudStore.matches(c,b)&&
                         NiuControlStore.begin(c,b,attempt)
                 }
                 if(!saved){note="控车许可已变化或存在未决请求";return@launch}
-                val result=NiuControlClient.execute(c,b,g,p){admitted(rev)}
-                withContext(Dispatchers.IO){NiuControlStore.record(c,b,attempt.copy(state=if(p.action==NiuControlAction.SEAT&&result==NiuControlState.SUCCESS)NiuControlState.UNKNOWN else result))}
-                note=if(p.action==NiuControlAction.SEAT)"座筒结果需现场确认" else result.label
+                val result=NiuControlClient.execute(c,b,g,p,{admitted(rev)},{controlExactScope(c,b,rev)})
+                withContext(Dispatchers.IO){NiuControlStore.record(c,b,attempt.copy(state=if(p.action==NiuControlAction.SEAT&&result.state==NiuControlState.SUCCESS)NiuControlState.UNKNOWN else result.state,resolved=result.resolved))}
+                note=if(p.action==NiuControlAction.SEAT)"座筒结果需现场确认" else result.state.label
             }catch(e:CancellationException){throw e}
             catch(e:Exception){note=if(saved)"结果未知 · 不自动重发，现场核对后查询结果" else "未发送，安全核验失败"}
             finally{busy=false}
@@ -174,10 +175,10 @@ private data class ControlLocal(val grant:NiuControlGrant?,val receipt:NiuContro
         busy=true;note=null
         task=work.launch{
             try{
-                val result=NiuControlClient.result(b,g,r.requestId)
+                val result=NiuControlClient.result(b,g,r.requestId){controlExactScope(c,b,rev)}
                 if(!controlScopeCurrent(c,b,rev))return@launch
-                withContext(Dispatchers.IO){if(NiuControlStore.receipt(c,b)?.requestId==r.requestId)NiuControlStore.record(c,b,r.copy(state=if(r.action==NiuControlAction.SEAT&&result==NiuControlState.SUCCESS)NiuControlState.UNKNOWN else result))}
-                note="已查询 · "+result.label
+                withContext(Dispatchers.IO){if(NiuControlStore.receipt(c,b)?.requestId==r.requestId)NiuControlStore.record(c,b,r.copy(state=if(r.action==NiuControlAction.SEAT&&result.state==NiuControlState.SUCCESS)NiuControlState.UNKNOWN else result.state,resolved=result.resolved))}
+                note=if(result.resolved)"结果未知 · 服务器已完成现场核对" else "已查询 · "+result.state.label
             } catch(e:CancellationException){throw e}
             catch(e:Exception){note="结果仍待核对 · 不自动重发"}
             finally{busy=false}
@@ -201,7 +202,7 @@ private data class ControlLocal(val grant:NiuControlGrant?,val receipt:NiuContro
         if(!safe)Text("骑行、充电、车机连接或车辆身份变化时禁止控车",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
         receipts?.let{r->
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                Text(r.action.title+" · "+r.state.label,Modifier.weight(1f),fontSize=11.sp)
+                Text(r.action.title+" · "+r.label,Modifier.weight(1f),fontSize=11.sp)
                 if(r.unresolved)TextButton({observe(r)},enabled=!busy&&visible){Text("查询结果",fontSize=12.sp)}
             }
         }

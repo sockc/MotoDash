@@ -34,7 +34,14 @@ internal fun cloudAdmitted(c:Context,scope:NiuCloudScope,revision:Long):Boolean{
     val c=LocalContext.current
     val revision by NiuCloudStore.revision.collectAsState()
     val value by produceState<Pair<Long,NiuCloudBinding?>?>(null,s,revision){
-        value=revision to withContext(Dispatchers.IO){NiuCloudStore.read(c,s)?.also{NiuCloudRuntime.restore(c,it)}}
+        value=revision to withContext(Dispatchers.IO){
+            if(s==null)return@withContext null
+            val d=MonitorService.data.value
+            val pack=if(AssetCaptureRuntime.ENABLED)UnifiedEnergy.pack(d)else d.pack?:d.chosen?.let(SessionStore::pack)
+            val catalog=if(s.vehicle!=null)AssetCatalogService.read(c)else null
+            if(NiuCloudScope.resolve(c,catalog,pack)!=s)return@withContext null
+            NiuCloudStore.read(c,s)?.also{NiuCloudRuntime.restore(c,it)}
+        }
     }
     return value?.takeIf{it.first==revision}?.second?.takeIf{it.matches(s)}
 }
@@ -83,6 +90,10 @@ internal fun cloudValue(v:Number?,suffix:String="")=v?.let{"$it$suffix"}?:"—"
     val states by NiuCloudRuntime.states.collectAsState()
     val state=binding?.let{states[it.generation]}
     val read=state?.read
+    val d by MonitorService.data.collectAsState()
+    val pack=if(AssetCaptureRuntime.ENABLED)UnifiedEnergy.pack(d)else d.pack?:d.chosen?.let(SessionStore::pack)
+    val raw=UnifiedEnergy.live(d,UnifiedEnergy.pack(d),SystemClock.elapsedRealtime()).takeIf{live}
+    val stored by produceState<OfflineBattery?>(null,scope,pack,live){value=if(scope!=null&&pack!=null&&!live)withContext(Dispatchers.IO){BatterySnapshotStore.read(c,pack)}else null}
     val allowed=scope!=null&&!blocked&&visible
     val currentAllowed by rememberUpdatedState(allowed)
     var showEditor by remember(scope){mutableStateOf(false)}
@@ -139,7 +150,12 @@ internal fun cloudValue(v:Number?,suffix:String="")=v?.let{"$it$suffix"}?:"—"
             Text("查询：${cloudClock(read.queryAt)}",fontSize=12.sp)
         }else Text("暂无已核实车况",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
         val soc=NiuCloudRuntime.soc(binding,state)
-        val source=if(live)"BMS 实时" else if(blocked)"BMS 等待（不使用云端）" else if(soc!=null)if(soc.cached||soc.reportedAt==null||System.currentTimeMillis()-soc.reportedAt>=7200000L)"云端历史/未知时间" else "云端" else "无有效云端数据"
+        val older=stored?.takeIf{!live}
+        val shown=HomeHudSocPolicy.select(raw?.soc,blocked,scope.vehicle,scope.battery,soc,older?.battery?.soc,older?.capturedAt,System.currentTimeMillis(),scope.witness.takeIf{scope.vehicle==null})
+        val source=when(shown.source){HomeHudSocSource.BMS->"BMS 实时";HomeHudSocSource.CLOUD->if(shown.stale(System.currentTimeMillis()))"云端历史/未知时间" else "云端";HomeHudSocSource.HISTORY->"BMS 历史";HomeHudSocSource.NONE->"无有效电量"}
+        Text("当前电量来源：$source · "+(shown.percent?.let{"$it%"}?:"—"),fontSize=13.sp)
+        if(shown.source==HomeHudSocSource.BMS)Text("BMS 更新：${cloudClock(System.currentTimeMillis()-(SystemClock.elapsedRealtime()-d.batteryAt).coerceAtLeast(0))}",fontSize=12.sp)
+        if(shown.source==HomeHudSocSource.HISTORY)Text("BMS 历史采样：${cloudClock(older?.capturedAt)}",fontSize=12.sp)
         val next=if(state?.authPaused==true)"需重新授权/核验" else if(state==null||state.nextElapsed==0L)"—" else ((state.nextElapsed-SystemClock.elapsedRealtime()).coerceAtLeast(0)/1000).toString()+" 秒"
         val report=listOf("MotoDash 云端 RC7","电量来源：$source","查询次数：${state?.requests?:0}","绑定/测试：${state?.bindingRequests?:0}","手动：${state?.manualRequests?:0}","自动：${state?.automaticRequests?:0}","失败：${state?.failures?:0}","迟到/取消：${state?.rejected?:0}",
             "车辆上报时间：${cloudClock(read?.reportAt)}","电池独立上报时间：${cloudClock(read?.compartment(binding?.slot?:"A")?.reportedAt)}","查询时间：${cloudClock(read?.queryAt)}","数据年龄（电池上报或同车况快照）：${cloudAge(read?.snapshotSocAt(binding?.slot?:"A"))}",

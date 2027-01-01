@@ -149,8 +149,9 @@ internal object NiuCloudStore{
     }
     @Synchronized fun matches(c:Context,b:NiuCloudBinding):Boolean=runCatching{
         val j=JSONObject(prefs(c).getString(b.scope.key,null)?:return false)
-        j.getString("witness")==b.scope.witness&&j.getString("generation")==b.generation&&j.getString("cloud")==b.cloudVehicle&&j.getString("slot")==b.slot
+        j.getString("witness")==b.scope.witness&&j.getString("generation")==b.generation&&j.getString("cloud")==b.cloudVehicle&&j.getString("slot")==b.slot&&j.getString("endpoint")==b.endpoint
     }.getOrDefault(false)
+    @Synchronized fun ifCurrent(c:Context,b:NiuCloudBinding,write:()->Unit){if(matches(c,b))write()}
     @Synchronized fun read(c:Context,s:NiuCloudScope?):NiuCloudBinding?{
         if(s==null)return null
         return runCatching{
@@ -235,11 +236,13 @@ internal object NiuCloudCache {
     }.getOrNull()
     fun save(c:Context,b:NiuCloudBinding,s:NiuCloudRuntimeState){
         val r=s.read?:return
-        if(r.cloudVehicle!=b.cloudVehicle||!NiuCloudStore.matches(c,b))return
+        if(r.cloudVehicle!=b.cloudVehicle)return
+        NiuCloudStore.ifCurrent(c,b){
         val j=JSONObject().put("witness",b.scope.witness).put("generation",b.generation).put("cloud",b.cloudVehicle).put("slot",b.slot).put("read",r.encode())
             .put("requests",s.requests).put("failures",s.failures).put("rejected",s.rejected)
             .put("bindingRequests",s.bindingRequests).put("manualRequests",s.manualRequests).put("automaticRequests",s.automaticRequests)
         prefs(c).edit().putString(b.scope.key,j.toString()).commit()
+        }
     }
 }
 internal object NiuCloudRuntime{
@@ -270,13 +273,13 @@ internal object NiuCloudRuntime{
         return (s.nextElapsed-now).coerceAtLeast(0L)
     }
     suspend fun request(c:Context,b:NiuCloudBinding,admitted:()->Boolean,manual:Boolean=false){
-        if(!admitted()||due(b,manual)>0||get(b).busy)return
+        if(!admitted()||!NiuCloudStore.matches(c,b)||due(b,manual)>0||get(b).busy)return
         val ticket=sequence.incrementAndGet()
         update(b){it.copy(requests=it.requests+1,busy=true,ticket=ticket,manualRequests=it.manualRequests+(if(manual)1 else 0),automaticRequests=it.automaticRequests+(if(manual)0 else 1))}
         try{
             val r=NiuCloudClient.fetch(b.endpoint,b.token,b.cloudVehicle)
             currentCoroutineContext().ensureActive()
-            if(!NiuCloudPolicy.accepts(b.cloudVehicle,r.cloudVehicle,admitted())){
+            if(!NiuCloudPolicy.accepts(b.cloudVehicle,r.cloudVehicle,admitted()&&NiuCloudStore.matches(c,b))){
                 val changed=b.cloudVehicle!=r.cloudVehicle
                 finish(b,ticket){it.copy(read=if(changed)null else it.read,rejected=it.rejected+1,lastError=if(changed)"云端车辆已变化 · 需重新确认" else "迟到回调已拒绝",authPaused=changed,busy=false)}
                 return
