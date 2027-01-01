@@ -12,7 +12,9 @@ internal object AssetCloudIdentity{
     const val TABLE="asset_cloud_identities"
     fun hash(endpoint:String,cloud:String):String{
         require(NiuCloudPolicy.validEndpoint(java.net.URI(endpoint).resolve("/").toString())==endpoint&&AssetRules.validPack(cloud))
-        return MessageDigest.getInstance("SHA-256").digest(("niu-cloud-vehicle-v1|"+endpoint+"|"+cloud).toByteArray(Charsets.UTF_8))
+        val u=java.net.URI(endpoint)
+        val canonical=java.net.URI("https",null,u.host.lowercase(java.util.Locale.ROOT),if(u.port==443)-1 else u.port,u.path,null,null).toASCIIString()
+        return MessageDigest.getInstance("SHA-256").digest(("niu-cloud-vehicle-v1|"+canonical+"|"+cloud).toByteArray(Charsets.UTF_8))
             .joinToString(""){"%02x".format(it.toInt() and 255)}
     }
     fun prepare(db:SQLiteDatabase){

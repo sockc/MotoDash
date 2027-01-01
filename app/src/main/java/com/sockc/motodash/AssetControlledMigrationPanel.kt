@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.sp
     if(AssetRuntimeCutover.usesAssetPaths){AssetRuntimeActions(s,stopped);return}
     Text("车辆管理启用向导",style=MaterialTheme.typography.titleMedium)
     Text("1 备份迁移历史  ·  2 确认实车  ·  3 启用多资产",fontSize=12.sp)
-    Text("只在本机核验通过后切换。旧单车模式可继续使用；开始迁移前请停车并停止监控。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    Text("只在本机核验通过后切换。旧单车模式可继续使用；开始迁移前请停车、停止监控，确认已有原车及 BMS 蓝牙绑定、真实额定电池参数。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
     AssetControlledActions(s,stopped,{AssetControlledMigration.start(c)},
         {AssetControlledMigration.rollback(c)}, {copyDeviceReport(c,"MotoDash 受控资产迁移",it)}, {AssetControlledMigration.confirmInstallation(c)}, {AssetControlledMigration.activate(c)})
 }

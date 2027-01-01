@@ -173,10 +173,10 @@ internal object NiuCloudStore{
     }
     /** Read metadata only; never decrypt or invalidate another vehicle's grant. */
     @Synchronized fun alreadyBound(c:Context,endpoint:String,cloud:String,exclude:String?=null,permitLegacy:Boolean=false):Boolean=prefs(c).all.any{(key,value)->
-        key!=exclude&&!(permitLegacy&&key=="legacy")&&value is String&&runCatching{val j=JSONObject(value);j.optString("endpoint")==endpoint&&j.optString("cloud")==cloud}.getOrDefault(false)
+        key!=exclude&&!(permitLegacy&&key=="legacy")&&value is String&&runCatching{val j=JSONObject(value);AssetCloudIdentity.hash(j.getString("endpoint"),j.getString("cloud"))==AssetCloudIdentity.hash(endpoint,cloud)}.getOrDefault(false)
     }
-    @Synchronized fun boundIdentity(c:Context,identity:String):Boolean=prefs(c).all.values.any{value->
-        value is String&&runCatching{val j=JSONObject(value);AssetCloudIdentity.hash(j.getString("endpoint"),j.getString("cloud"))==identity}.getOrDefault(false)
+    @Synchronized fun boundIdentity(c:Context,identity:String,exclude:String?=null,permitLegacy:Boolean=false):Boolean=prefs(c).all.any{(key,value)->
+        key!=exclude&&!(permitLegacy&&key=="legacy")&&value is String&&runCatching{val j=JSONObject(value);AssetCloudIdentity.hash(j.getString("endpoint"),j.getString("cloud"))==identity}.getOrDefault(false)
     }
     @Synchronized fun matches(c:Context,b:NiuCloudBinding):Boolean=runCatching{
         val j=JSONObject(prefs(c).getString(b.scope.key,null)?:return false)

@@ -34,6 +34,7 @@ internal data class AssetCatalog(
 internal sealed interface AssetCommand{
     data class AddVehicle(val value:VehicleAsset):AssetCommand
     data class ImportCloudVehicle(val value:VehicleAsset,val identity:String):AssetCommand
+    data class ClaimCloudVehicle(val id:AssetId,val identity:String):AssetCommand
     data class AddBattery(val value:BatteryAsset):AssetCommand
     data class AddDevice(val value:DeviceAsset):AssetCommand
     data class Rename(val ref:AssetRef,val name:String):AssetCommand
@@ -75,6 +76,13 @@ internal object AssetCatalogTransaction{
                 is AssetCommand.ImportCloudVehicle->{
                     require(AssetRules.validPack(command.identity)&&command.identity !in before.cloudIdentities.values){"该云端车辆已存在于车辆档案（含归档）"}
                     repo.createVehicle(command.value.copy(createdAt=at));AssetCloudIdentity.bind(db,command.value.id,command.identity)
+                }
+                is AssetCommand.ClaimCloudVehicle->{
+                    require(sel.vehicle==command.id&&AssetRules.validPack(command.identity)){"当前车辆已改变"}
+                    val existing=before.cloudIdentities[command.id]
+                    require(existing==null||existing==command.identity){"该档案已经关联其他云端车辆"}
+                    require(before.cloudIdentities.none{it.key!=command.id&&it.value==command.identity}){"该云端车辆已存在"}
+                    if(existing==null)AssetCloudIdentity.bind(db,command.id,command.identity)
                 }
                 is AssetCommand.AddBattery->repo.createBattery(command.value.copy(createdAt=at))
                 is AssetCommand.AddDevice->repo.createDevice(command.value.copy(createdAt=at))

@@ -180,6 +180,13 @@ internal object AssetSwitchCoordinator{
                 require(!AssetSwitchCacheReplay.pending(c)){"上次切换待恢复"}
                 require(!pendingOpenCharge(c)){"存在未完成充电会话，请先核验结束"}
                 if(command is AssetCommand.ImportCloudVehicle)require(!NiuCloudStore.boundIdentity(c,command.identity)){"该云端车辆已绑定其他档案，请先核对"}
+                if(command is AssetCommand.ClaimCloudVehicle){
+                    val catalog=AssetCatalogService.read(c)?:error("当前资产未就绪")
+                    val verifiedScope=NiuCloudScope.resolve(c,catalog,UnifiedEnergy.pack(MonitorService.data.value))
+                    val legacy=verifiedScope?.let{AssetCloudIdentity.originalLegacyScope(c,it)}?.let{NiuCloudStore.read(c,it){false}}
+                    val sameLegacy=legacy!=null&&AssetCloudIdentity.hash(legacy.endpoint,legacy.cloudVehicle)==command.identity
+                    require(!NiuCloudStore.boundIdentity(c,command.identity,command.id.value,sameLegacy)){"该云端车辆已绑定其他档案，请先核对"}
+                }
                 AssetSwitchCacheReplay.hold(c)
                 val result=try{
                     val cache=AssetVehicleProfiles.cacheId(c)
