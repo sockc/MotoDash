@@ -201,7 +201,8 @@ jobs:
             for scene in OFFLINE APPROACHING PREPARING RIDING TEMPORARY_STOP PARKED CHARGING CHARGE_PAUSED UNKNOWN light-riding narrow-largefont short-viewport RIDING-detail PARKED-detail CHARGING-detail; do f="RC830-$scene.png"; adb pull "/sdcard/Download/MotoDashV182/$f" "theme-render/$f"; test -s "theme-render/$f"; done
             # Separate fresh-install smoke check on CI emulator only, after upgrade and regression.
             if adb shell pm list packages | tr -d '\r' | grep -Fxq 'package:com.sockc.motodash.test'; then adb uninstall com.sockc.motodash.test; fi
-            adb uninstall com.sockc.motodash
+            if adb shell pm list packages | tr -d '\r' | grep -Fxq 'package:com.sockc.motodash'; then adb uninstall com.sockc.motodash; fi
+            test -z "$(adb shell pm path com.sockc.motodash | tr -d '\r' | grep '^package:' || true)"
             adb install app/build/outputs/apk/debug/app-debug.apk
             adb shell dumpsys package com.sockc.motodash | grep 'versionCode=161'
             adb shell am start -W -n com.sockc.motodash/.MainActivity | tee "$RUNNER_TEMP/fresh-install.txt"
