@@ -45,7 +45,7 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
     val saved=data.snapshot
     val shown=live?:saved?.battery
     val target by MonitorService.hasConnectionTarget.collectAsState()
-    val soc=HomeHudSocPolicy.select(live?.soc,target||NiuCloudPolicy.blocks(data.d,live!=null),data.vehicleId,data.batteryId,data.cloudSoc,
+    val soc=HomeHudSocPolicy.select(live?.soc,NiuCloudPolicy.blocks(data.d,live!=null,target),data.vehicleId,data.batteryId,data.cloudSoc,
         saved?.battery?.soc,saved?.capturedAt,System.currentTimeMillis(),data.cloudLegacyWitness)
     val isRiding=(scene==SmartHomeScene.RIDING||scene==SmartHomeScene.TEMPORARY_STOP)&&completed==null&&(evidence==null||evidence.rideActive)
     val isCharging=(scene==SmartHomeScene.CHARGING||scene==SmartHomeScene.CHARGE_PAUSED)&&completed==null&&(evidence==null||evidence.chargeActive||evidence.chargeAwaitingObservation)
@@ -62,7 +62,7 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
     }
     val localConflict=data.d.aaConnected||data.d.recording||isRiding||isCharging||evidence?.rideActive==true||evidence?.chargeActive==true||evidence?.chargeAwaitingObservation==true||evidence?.chargePaused==true||evidence?.motion in setOf(SmartHomeMotion.MOVING,SmartHomeMotion.POSSIBLE_MOVING)
     val run=runDisplay?:rememberHomeRunDisplay(data,evidence)
-    val cloudCharging=run.state==VehicleRunState.CHARGING&&!cloudExpired&&HomeCloudChargePolicy.eligible(chargeEvidence,data.cloudScope,System.currentTimeMillis(),target||NiuCloudPolicy.blocks(data.d,live!=null)||evidence?.bmsLive==true||evidence?.bmsConnected==true,localConflict)
+    val cloudCharging=run.state==VehicleRunState.CHARGING&&!cloudExpired&&HomeCloudChargePolicy.eligible(chargeEvidence,data.cloudScope,System.currentTimeMillis(),NiuCloudPolicy.blocks(data.d,live!=null,target)||evidence?.bmsLive==true||evidence?.bmsConnected==true,localConflict)
     val admittedFx=HomeFxPolicy.mode(scene,evidence,live?.current,data.d.aaConnected)
     val fxMode=when(run.state){
         VehicleRunState.RIDING->admittedFx?.takeIf{it==HomeFxMode.RIDE&&run.motionConfirmed}
@@ -187,7 +187,7 @@ private fun hudValue(n:Double?,digits:Int,unit:String)=if(n==null||!n.isFinite()
 }
 @Composable private fun HudSoc(soc:HomeHudSoc,onBattery:()->Unit){
     val pct=soc.percent
-    val stale=soc.stale(System.currentTimeMillis())
+    val stale=rememberHudSocStale(soc)
     val tone=when{
         stale->MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha=.68f)
         soc.source==HomeHudSocSource.BMS->Color(0xff28b98a)

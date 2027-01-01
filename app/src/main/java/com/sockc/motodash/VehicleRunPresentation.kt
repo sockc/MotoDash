@@ -81,6 +81,6 @@ internal object VehicleRunPolicy{
     val localConflict=data.d.aaConnected||data.d.recording||evidence?.rideActive==true||evidence?.chargeActive==true||
         evidence?.chargeAwaitingObservation==true||evidence?.chargePaused==true||evidence?.motion in setOf(SmartHomeMotion.MOVING,SmartHomeMotion.POSSIBLE_MOVING)
     val cloudChargeAllowed=current?.authPaused!=true&&HomeCloudChargePolicy.eligible(data.cloudCharge,data.cloudScope,System.currentTimeMillis(),
-        target||NiuCloudPolicy.blocks(data.d,data.battery!=null)||evidence?.bmsLive==true||evidence?.bmsConnected==true,localConflict)
+        NiuCloudPolicy.blocks(data.d,data.battery!=null,target)||evidence?.bmsLive==true||evidence?.bmsConnected==true,localConflict)
     return rememberVehicleRunDisplay(b,current?.read,current?.cached!=false,receipt,data.d,evidence,data.cloudCharge,cloudChargeAllowed)
 }

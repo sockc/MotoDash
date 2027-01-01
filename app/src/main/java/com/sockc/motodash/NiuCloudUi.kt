@@ -15,6 +15,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -24,11 +26,11 @@ import java.util.UUID
  * A newly started BMS monitor can veto even before the next UI recomposition. */
 internal fun cloudAdmitted(c:Context,scope:NiuCloudScope,revision:Long):Boolean{
     val d=MonitorService.data.value
-    if(!MonitorService.phoneVisible.value||MonitorService.hasConnectionTarget.value||NiuCloudPolicy.blocks(d,UnifiedEnergy.live(d,UnifiedEnergy.pack(d),SystemClock.elapsedRealtime())!=null))return false
+    if(!MonitorService.phoneVisible.value||NiuCloudPolicy.blocks(d,UnifiedEnergy.live(d,UnifiedEnergy.pack(d),SystemClock.elapsedRealtime())!=null,MonitorService.hasConnectionTarget.value))return false
     if(AssetCatalogService.revision.value!=revision||AssetOperationFence.blocksConnections()||AssetControlledMigration.connectionBlocked(c))return false
-    val pack=if(AssetCaptureRuntime.ENABLED)UnifiedEnergy.pack(d)else d.pack?:d.chosen?.let(SessionStore::pack)
-    return if(scope.vehicle==null)NiuCloudScope.resolve(c,null,pack)==scope
-        else AssetCaptureRuntime.ENABLED&&AssetRuntimeCutover.usesAssetPaths
+    // Revision is only a fence, not identity. Recheck the exact selected installation
+    // and monitored battery from the current immutable capture projection.
+    return NiuCloudScope.current(c,d)==scope&&AssetCatalogService.revision.value==revision&&!AssetOperationFence.blocksConnections()
 }
 @Composable internal fun rememberNiuCloudBinding(s:NiuCloudScope?):NiuCloudBinding?{
     val c=LocalContext.current
@@ -37,10 +39,7 @@ internal fun cloudAdmitted(c:Context,scope:NiuCloudScope,revision:Long):Boolean{
         value=revision to withContext(Dispatchers.IO){
             if(s==null)return@withContext null
             fun currentScope():Boolean{
-                val d=MonitorService.data.value
-                val pack=if(AssetCaptureRuntime.ENABLED)UnifiedEnergy.pack(d)else d.pack?:d.chosen?.let(SessionStore::pack)
-                val catalog=if(s.vehicle!=null)AssetCatalogService.read(c)else null
-                return NiuCloudScope.resolve(c,catalog,pack)==s
+                return NiuCloudScope.current(c,MonitorService.data.value)==s
             }
             if(!currentScope())return@withContext null
             NiuCloudStore.read(c,s,::currentScope)?.also{NiuCloudRuntime.restore(c,it)}
@@ -51,19 +50,32 @@ internal fun cloudAdmitted(c:Context,scope:NiuCloudScope,revision:Long):Boolean{
 @Composable internal fun rememberNiuCloudHome(scope:NiuCloudScope?,bmsBlocked:Boolean):HomeCloudPresentation?{
     val c=LocalContext.current
     val target by MonitorService.hasConnectionTarget.collectAsState()
-    val blocked=bmsBlocked||target
+    val phaseFlow=remember{MonitorService.data.map{it.bmsLink}.distinctUntilChanged()}
+    val phase by phaseFlow.collectAsState(initial=MonitorService.data.value.bmsLink)
+    val blocked=bmsBlocked||(if(phase==BmsLinkState.UNSPECIFIED)target else phase.blocksCloud)
     val visible by MonitorService.phoneVisible.collectAsState()
     val catalogRevision by AssetCatalogService.revision.collectAsState()
     val binding=rememberNiuCloudBinding(scope)
     val states by NiuCloudRuntime.states.collectAsState()
     var wasBlocked by remember(scope){mutableStateOf(false)}
+    var retreatWall by remember(scope){mutableLongStateOf(0L)}
+    var retreatElapsed by remember(scope){mutableLongStateOf(0L)}
     val currentAllowed by rememberUpdatedState(visible&&!blocked&&scope!=null&&binding!=null)
     LaunchedEffect(scope,binding,visible,blocked,catalogRevision){
         if(blocked){wasBlocked=true;return@LaunchedEffect}
+        if(wasBlocked){
+            // A previous cloud charging report is not a new observation after a BMS
+            // connection. SOC may fall back immediately; animation waits for a
+            // report from this genuinely offline interval.
+            retreatWall=System.currentTimeMillis()
+            retreatElapsed=SystemClock.elapsedRealtime()
+            wasBlocked=false
+        }
         val b=binding?:return@LaunchedEffect
         val s=scope?:return@LaunchedEffect
         if(!visible||!b.automatic)return@LaunchedEffect
-        if(wasBlocked){delay(15_000L);wasBlocked=false}else delay(1200L)
+        val hold=if(retreatElapsed>0L)(retreatElapsed+15_000L-SystemClock.elapsedRealtime()).coerceAtLeast(0L)else 0L
+        delay(maxOf(1200L,hold))
         val expectedRevision=catalogRevision
         fun admitted()=currentAllowed&&cloudAdmitted(c,s,expectedRevision)
         while(admitted()){
@@ -76,7 +88,11 @@ internal fun cloudAdmitted(c:Context,scope:NiuCloudScope,revision:Long):Boolean{
             if(NiuCloudRuntime.due(b)==0L)delay(1000L)
         }
     }
-    return if(visible&&!blocked&&binding!=null)NiuCloudRuntime.presentation(binding,states[binding.generation])else null
+    val shown=if(visible&&!blocked&&binding!=null)NiuCloudRuntime.presentation(binding,states[binding.generation])else null
+    return shown?.let{p->
+        if(wasBlocked||!HomeCloudChargePolicy.afterRetreat(p.charge,retreatWall))
+            p.copy(charge=p.charge.copy(cached=true)) else p
+    }
 }
 
 internal fun cloudClock(at:Long?)=at?.let{SimpleDateFormat("MM-dd HH:mm:ss",Locale.getDefault()).format(Date(it))}?:"—"
@@ -121,7 +137,7 @@ internal fun cloudTotalKm(read:NiuCloudRead?)=read?.mileageTotalKm?:read?.mileag
 }
 @Composable internal fun NiuCloudVehicleSummary(read:NiuCloudRead?,cached:Boolean,slot:String?,soc:Int?,source:String,bound:Boolean,run:VehicleRunDisplay?=null){
     val now=System.currentTimeMillis()
-    val stale=cached||read?.reportAt?.let{now-it !in 0L..7_200_000L}!=false
+    val stale=rememberCloudTimestampStale(read?.reportAt,HomeHudSocPolicy.FRESH_MS,cached)
     val historical=stale||run?.historical==true||run?.state==VehicleRunState.UNKNOWN
     val muted=MaterialTheme.colorScheme.onSurfaceVariant
     val color=if(historical)muted else MaterialTheme.colorScheme.onSurface
@@ -197,17 +213,19 @@ internal fun cloudTotalKm(read:NiuCloudRead?)=read?.mileageTotalKm?:read?.mileag
 @Composable internal fun NiuCloudDetails(scope:NiuCloudScope?,bmsBlocked:Boolean,live:Boolean){
     val c=LocalContext.current
     val target by MonitorService.hasConnectionTarget.collectAsState()
-    val blocked=bmsBlocked||target
+    val d by MonitorService.data.collectAsState()
+    val blocked=bmsBlocked||NiuCloudPolicy.blocks(d,live,target)
     val visible by MonitorService.phoneVisible.collectAsState()
     val catalogRevision by AssetCatalogService.revision.collectAsState()
     val binding=rememberNiuCloudBinding(scope)
     val states by NiuCloudRuntime.states.collectAsState()
     val state=binding?.let{states[it.generation]}
     val read=state?.read
-    val d by MonitorService.data.collectAsState()
     val pack=if(AssetCaptureRuntime.ENABLED)UnifiedEnergy.pack(d)else d.pack?:d.chosen?.let(SessionStore::pack)
     val raw=UnifiedEnergy.live(d,UnifiedEnergy.pack(d),SystemClock.elapsedRealtime()).takeIf{live}
-    val stored by produceState<OfflineBattery?>(null,scope,pack,live,d.bmsFamily){value=if(scope!=null&&pack!=null&&!live)withContext(Dispatchers.IO){BatterySnapshotStore.read(c,pack,d.bmsFamily)}else null}
+    val stored by produceState<Pair<String?,OfflineBattery?>?>(null,scope,pack,live,d.bmsFamily){
+        value=pack to if(scope!=null&&pack!=null&&!live)withContext(Dispatchers.IO){BatterySnapshotStore.read(c,pack,d.bmsFamily)}else null
+    }
     val allowed=scope!=null&&!blocked&&visible
     val currentAllowed by rememberUpdatedState(allowed)
     var showEditor by remember(scope){mutableStateOf(false)}
@@ -250,9 +268,10 @@ internal fun cloudTotalKm(read:NiuCloudRead?)=read?.mileageTotalKm?:read?.mileag
     var controlsExpanded by remember(scope){mutableStateOf(false)}
     Column(Modifier.fillMaxWidth().testTag("niu-cloud-details"),verticalArrangement=Arrangement.spacedBy(6.dp)){
         val soc=NiuCloudRuntime.soc(binding,state)
-        val older=stored?.takeIf{!live&&it.battery.family==d.bmsFamily}
+        val older=stored?.takeIf{!live&&it.first==pack}?.second?.takeIf{it.battery.family==d.bmsFamily}
         val shown=HomeHudSocPolicy.select(raw?.soc,blocked,scope.vehicle,scope.battery,soc,older?.battery?.soc,older?.capturedAt,System.currentTimeMillis(),scope.witness.takeIf{scope.vehicle==null})
-        val source=when(shown.source){HomeHudSocSource.BMS->"BMS 实时";HomeHudSocSource.CLOUD->if(shown.stale(System.currentTimeMillis()))"云端历史/未知时间" else "云端";HomeHudSocSource.HISTORY->"BMS 历史";HomeHudSocSource.NONE->"无有效电量"}
+        val socStale=rememberHudSocStale(shown)
+        val source=when(shown.source){HomeHudSocSource.BMS->"BMS 实时";HomeHudSocSource.CLOUD->if(socStale)"云端历史/未知时间" else "云端";HomeHudSocSource.HISTORY->"BMS 历史";HomeHudSocSource.NONE->"无有效电量"}
         val control=binding?.let{rememberControlLocal(it)}
         val cloudCharge=NiuCloudRuntime.presentation(binding,state)?.charge
         val run=rememberVehicleRunDisplay(binding,read,state?.cached!=false,control?.receipt,d,cloudCharge=cloudCharge,
@@ -339,6 +358,10 @@ internal fun cloudTotalKm(read:NiuCloudRead?)=read?.mileageTotalKm?:read?.mileag
     var attempts by remember(scope){mutableIntStateOf(0)}
     var failures by remember(scope){mutableIntStateOf(0)}
     var handledTest by remember(scope){mutableIntStateOf(0)}
+    var retryAt by remember(scope){mutableLongStateOf(0L)}
+    LaunchedEffect(retryAt){
+        if(retryAt>0L){delay((retryAt-SystemClock.elapsedRealtime()).coerceAtLeast(0L));retryAt=0L}
+    }
     LaunchedEffect(allowed){if(!allowed){tested=null;confirmed=false;vehicles=emptyList();picked=null}}
     val currentAllowed by rememberUpdatedState(allowed)
     val work=rememberCoroutineScope()
@@ -353,7 +376,7 @@ internal fun cloudTotalKm(read:NiuCloudRead?)=read?.mileageTotalKm?:read?.mileag
     LaunchedEffect(testNonce,allowed,catalogRevision){
         if(testNonce<=handledTest)return@LaunchedEffect
         handledTest=testNonce
-        if(!allowed)return@LaunchedEffect
+        if(!allowed||retryAt>SystemClock.elapsedRealtime())return@LaunchedEffect
         val expectedRevision=catalogRevision
         val endpoint=NiuCloudPolicy.validEndpoint(server)?:return@LaunchedEffect
         if(!NiuCloudPolicy.validToken(token))return@LaunchedEffect
@@ -387,7 +410,16 @@ internal fun cloudTotalKm(read:NiuCloudRead?)=read?.mileageTotalKm?:read?.mileag
             if(r.cloudVehicle!=id){error="云端车辆身份不一致";picked=null;vehicles=emptyList()}
             else if(currentAllowed&&cloudAdmitted(c,scope,expectedRevision))tested=r else error="已暂停：BMS/资产状态变化"
         }catch(e:CancellationException){throw e}
-        catch(e:Exception){val f=e as? NiuCloudFailure;if(f?.pending!=true)failures++;error=if(f?.pending==true)"服务器仍在更新 · 稍后点当前步骤重试" else f?.kind?:"连接失败"}
+        catch(e:Exception){
+            val f=e as? NiuCloudFailure
+            if(f?.pending!=true)failures++
+            if(f!=null&&(f.pending||f.kind=="接口限流/退避"||f.retry!=null)){
+                val wait=if(f.pending)maxOf(NiuCloudPolicy.pendingDelaySeconds(f.retry,1),f.retry?.coerceIn(1,3600)?:0)
+                    else NiuCloudPolicy.delaySeconds(1,f.retry)
+                retryAt=SystemClock.elapsedRealtime()+wait*1000L
+            }
+            error=if(f?.pending==true)"服务器仍在更新 · 等待退避后重试" else f?.kind?:"连接失败"
+        }
         finally{busy=false}
     }
     AlertDialog(onDismissRequest=close,title={Text("绑定云端车辆")},text={
@@ -395,7 +427,7 @@ internal fun cloudTotalKm(read:NiuCloudRead?)=read?.mileageTotalKm?:read?.mileag
             Text("请输入 NIU-Monitor HTTPS 地址与独立只读凭据。不会登录小牛或发送控车指令。",fontSize=12.sp)
             OutlinedTextField(server,{server=it;tested=null;confirmed=false;vehicles=emptyList();picked=null},label={Text("HTTPS 服务器地址")},singleLine=true,enabled=!busy,modifier=Modifier.testTag("cloud-server"))
             OutlinedTextField(token,{token=it;tested=null;confirmed=false;vehicles=emptyList();picked=null},label={Text("只读访问凭据")},singleLine=true,enabled=!busy,visualTransformation=PasswordVisualTransformation(),modifier=Modifier.testTag("cloud-token"))
-            OutlinedButton({testNonce++},enabled=allowed&&!busy&&NiuCloudPolicy.validEndpoint(server)!=null&&NiuCloudPolicy.validToken(token),modifier=Modifier.fillMaxWidth().testTag("cloud-test")){Text(if(busy)"测试中…" else if(picked!=null)"读取所选车辆" else "连接测试")}
+            OutlinedButton({testNonce++},enabled=allowed&&!busy&&retryAt==0L&&NiuCloudPolicy.validEndpoint(server)!=null&&NiuCloudPolicy.validToken(token),modifier=Modifier.fillMaxWidth().testTag("cloud-test")){Text(if(busy)"测试中…" else if(retryAt>0L)"服务器退避中" else if(picked!=null)"读取所选车辆" else "连接测试")}
             if(vehicles.size>1){
                 Text("选择已核验车主车辆",fontSize=12.sp)
                 vehicles.forEach{v->FilterChip(picked==v.id,{picked=v.id;tested=null;confirmed=false},enabled=!busy,label={Text((v.name+" · "+v.model).take(80))},modifier=Modifier.fillMaxWidth())}

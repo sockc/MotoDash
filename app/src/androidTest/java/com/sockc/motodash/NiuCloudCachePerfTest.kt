@@ -34,7 +34,11 @@ class NiuCloudCachePerfTest{
         assertNull(r.clientResponseMs)
         val b=binding(id)
         val cloud=NiuCloudRuntime.presentation(b,NiuCloudRuntimeState(read=r))!!
-        assertTrue(HomeCloudChargePolicy.eligible(cloud.charge,b.scope,now,false,false))
+        assertFalse(HomeCloudChargePolicy.eligible(cloud.charge,b.scope,now,false,false))
+        val fresh=NiuCloudRuntime.presentation(b,NiuCloudRuntimeState(read=r.copy(serverRefreshing=false,serverRefreshError=null)))!!
+        assertTrue(HomeCloudChargePolicy.eligible(fresh.charge,b.scope,now,false,false))
+        assertFalse(HomeCloudChargePolicy.eligible(NiuCloudRuntime.presentation(b,NiuCloudRuntimeState(read=r.copy(serverRefreshing=false,serverRefreshError=null),refreshPending=true))!!.charge,b.scope,now,false,false))
+        assertFalse(HomeCloudChargePolicy.eligible(NiuCloudRuntime.presentation(b,NiuCloudRuntimeState(read=r.copy(serverRefreshing=false,serverRefreshError=null),streak=1))!!.charge,b.scope,now,false,false))
         assertFalse(HomeCloudChargePolicy.eligible(cloud.charge.copy(vehicleReportedAt=now-HomeCloudChargePolicy.FRESH_MS),b.scope,now,false,false))
         val historical=NiuCloudRuntime.presentation(b,NiuCloudRuntimeState(read=r,cached=true))!!
         assertTrue(historical.soc!!.cached);assertFalse(HomeCloudChargePolicy.eligible(historical.charge,b.scope,now,false,false))
@@ -140,7 +144,41 @@ class NiuCloudCachePerfTest{
                 }
                 assertEquals(old,state(b).read);assertEquals(1,state(b).rejected)
                 assertEquals(78,NiuCloudCache.restore(c,b)?.read?.a?.soc)
+                assertTrue(NiuCloudRuntime.due(b,true)>0)
+                NiuCloudRuntime.clear(b);NiuCloudRuntime.restore(c,b)
+                assertTrue(NiuCloudRuntime.due(b,true)>0)
             }finally{cleanup(c,b)}
+        }
+    }
+
+    @Test fun rateLimitBeforeFirstReadAndPendingServerHoldSurviveRestart(){
+        runBlocking{
+            val c=context();val b=binding();val other=binding("b".repeat(64))
+            try{
+                assertTrue(NiuCloudStore.save(c,b));assertTrue(NiuCloudStore.save(c,other))
+                NiuCloudRuntime.request(c,b,{true},manual=true){throw NiuCloudFailure("接口限流/退避",120,responseMs=9)}
+                assertNull(state(b).read)
+                NiuCloudRuntime.clear(b);NiuCloudRuntime.restore(c,b)
+                assertEquals(1,state(b).failures);assertNull(state(b).read)
+                assertTrue(NiuCloudRuntime.due(b,true)>100_000)
+                val calls=AtomicInteger()
+                NiuCloudRuntime.request(c,b,{true},manual=true){calls.incrementAndGet();snapshot(b)}
+                assertEquals(0,calls.get())
+                NiuCloudRuntime.seed(c,other,snapshot(other))
+                NiuCloudRuntime.request(c,other,{true},manual=true){throw NiuCloudFailure("服务器正在更新",900,pending=true,responseMs=10)}
+                assertTrue(NiuCloudRuntime.due(other,true)>800_000)
+                NiuCloudRuntime.clear(other);NiuCloudRuntime.restore(c,other)
+                assertTrue(state(other).refreshPending)
+                assertEquals(78,state(other).read?.a?.soc)
+                assertTrue(NiuCloudRuntime.due(other,true)>800_000)
+                val meta=NiuCloudStore.metadata(c,other.scope)!!
+                assertEquals(other.generation,meta.generation)
+                assertNull(NiuCloudStore.metadata(c,other.scope.copy(witness="different")))
+                assertEquals(other.generation,NiuCloudStore.metadata(c,other.scope)?.generation)
+                assertFalse(meta.toString().contains(other.token))
+                assertTrue(NiuCloudCache.restoreMetadata(c,meta)?.refreshPending==true)
+                assertFalse(NiuCloudCache.restoreMetadata(c,meta.copy(generation="different"))!=null)
+            }finally{cleanup(c,b);cleanup(c,other)}
         }
     }
 }
