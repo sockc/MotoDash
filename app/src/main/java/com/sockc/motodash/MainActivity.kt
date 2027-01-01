@@ -458,6 +458,9 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     if(b.family==BmsFamily.ANT){
     Text("充电器类型报告 · "+BmsFlags.labels(b.warning).filter{it.endsWith("充电器")}.joinToString(" / ").ifEmpty{"无报告"},fontSize=12.sp)
     Text("均衡状态 · "+(if(BmsFlags.labels(b.warning).contains("均衡"))"BMS报告均衡" else "未报告均衡")+" · 原始状态 "+(b.extra.balanceState?:"未知"),fontSize=12.sp)
+    }else if(b.family==BmsFamily.JK){
+        Text("均衡状态 · "+(b.jk?.balanceLabel?:"未知")+" · 电流 "+fmt(b.jk?.balanceCurrent,3)+" A",fontSize=12.sp)
+        b.jk?.ordinaryStatus?.takeIf{it.isNotEmpty()}?.let{Text("运行状态 · "+it.joinToString(" · "),fontSize=12.sp,color=muted)}
     }else Text("均衡状态 · "+(b.jbd?.balanceLabel?:"未知"),fontSize=12.sp)
     val observed=UnifiedBatteryStatus.reported(b)
     val alarms=observed.filter{it.startsWith("告警·")}
@@ -466,18 +469,22 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
         val running=BmsFlags.labels(b.antWarning and BmsFlags.alarmMask.inv())
         Text("运行状态 · "+running.joinToString(" · ").ifEmpty{"无报告"},fontSize=12.sp,color=muted)
     }
-    Text(if(b.family==BmsFamily.JBD)"独立告警位 · 未提供" else "告警 · "+alarms.joinToString(" · "){it.substringAfter("·")}.ifEmpty{"未观测"},fontSize=12.sp,color=if(alarms.isNotEmpty())amber else muted)
+    Text(if(b.family!=BmsFamily.ANT)"独立告警位 · 未提供" else "告警 · "+alarms.joinToString(" · "){it.substringAfter("·")}.ifEmpty{"未观测"},fontSize=12.sp,color=if(alarms.isNotEmpty())amber else muted)
     Text("保护 · "+if(b.protectionKnown)protections.joinToString(" · "){it.substringAfter("·")}.ifEmpty{"未观测"} else "未知",fontSize=12.sp,color=if(protections.isNotEmpty())amber else muted)
     if(live&&observed.isNotEmpty())Text("请停车核对保护板告警或保护状态。",color=amber,fontSize=12.sp)
     HorizontalDivider()
-    if(b.family==BmsFamily.JBD){Text("循环次数 · "+(b.jbd?.cycleCount?.toString()?:"—"),fontSize=12.sp);Text("累计充放电计数暂不可用",fontSize=12.sp,color=muted)}else{
+    if(b.family==BmsFamily.JK){
+        Text("循环次数 · "+(b.jk?.cycleCount?.toString()?:"—"),fontSize=12.sp)
+        Text("厂商循环容量（参考） · "+fmt(b.jk?.cycleCapacity,3)+" Ah",fontSize=12.sp)
+        Text("累计充放电计数暂不可用",fontSize=12.sp,color=muted)
+    }else if(b.family==BmsFamily.JBD){Text("循环次数 · "+(b.jbd?.cycleCount?.toString()?:"—"),fontSize=12.sp);Text("累计充放电计数暂不可用",fontSize=12.sp,color=muted)}else{
         Text("累计数据",fontWeight=FontWeight.Bold)
         BatteryCumulative(b)
     }
     HorizontalDivider()
     Text("设备信息",fontWeight=FontWeight.Bold)
     Text("型号 / 硬件 / 固件：未验证",fontSize=12.sp,color=muted)
-    Text("电芯串数 ${b.cells.size} · "+(if(b.family==BmsFamily.JBD)"嘉佰达 JBD · 实验性支持" else "电池类型 ID "+(b.extra.batteryType?:"未知")+" · BMS 类型 ID "+(b.extra.bmsType?:"未知")),fontSize=12.sp)
+    Text("电芯串数 ${b.cells.size} · "+(when(b.family){BmsFamily.JK->"极空 JK · "+(b.jk?.variant?:"协议未知")+" · 实验性支持";BmsFamily.JBD->"嘉佰达 JBD · 实验性支持";BmsFamily.ANT->"电池类型 ID "+(b.extra.batteryType?:"未知")+" · BMS 类型 ID "+(b.extra.bmsType?:"未知")}),fontSize=12.sp)
     AdvancedBatteryDetails(b)
     DetailDisclosure("保护参数（只读）"){
         Text("保护阈值未验证；告警不是阈值配置。",fontSize=12.sp,color=muted)
@@ -1152,8 +1159,8 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                 var assetPrefs by remember(viewEngine){mutableStateOf(if(assetCatalog==null)legacyPrefs else AssetBatteryPreferences.forBattery(context,viewing,assetCatalog))}
                 val prefs=if(assetCatalog==null)legacyPrefs else assetPrefs
                 val onPrefs:(RidePreferences)->Unit=if(assetCatalog==null)updatePrefs else {p->assetPrefs=p;p.save(context,viewEngine)}
-                val jbdBoard=(b?:cachedBattery?.battery)?.family==BmsFamily.JBD||(viewPack==activePack&&currentDashboard.bmsFamily==BmsFamily.JBD)
-                LaunchedEffect(jbdBoard){if(jbdBoard&&logTab==0)logTab=2}
+                val foreignBoard=(b?:cachedBattery?.battery)?.family?.let{it!=BmsFamily.ANT}==true||(viewPack==activePack&&currentDashboard.bmsFamily!=BmsFamily.ANT)
+                LaunchedEffect(foreignBoard){if(foreignBoard&&logTab==0)logTab=2}
                 val d=if(assetCatalog==null||viewLive)currentDashboard else currentDashboard.copy(battery=null,batteryAt=0,session=null,tripLive=null,logs=AntLogPage(),pack=pack)
                 val charge=liveCharge.takeIf{viewLive}
                 val localLogScrolls=if(assetCatalog!=null)key(pack,"assetlogs"){List(3){rememberScrollState()}}else logScrolls
@@ -1197,7 +1204,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                     }
                     BatteryPages(Modifier.weight(1f),pack,batteryTab,localScrolls,bg,{batteryTab=it},subHeader={p->
                         if(p==3)StatsSectionTabs(listOf("概览","电芯","容量","修正"),healthTab,"battery-health"){healthTab=it}
-                        if(p==4)if(jbdBoard)BatterySectionTabs(listOf("报警历史","采样/事件"),(logTab-1).coerceIn(0,1),"battery-log",bg,{logTab=it+1})else BatterySectionTabs(listOf("BMS日志","报警历史","采样/事件"),logTab,"battery-log",bg,{logTab=it})
+                        if(p==4)if(foreignBoard)BatterySectionTabs(listOf("报警历史","采样/事件"),(logTab-1).coerceIn(0,1),"battery-log",bg,{logTab=it+1})else BatterySectionTabs(listOf("BMS日志","报警历史","采样/事件"),logTab,"battery-log",bg,{logTab=it})
                     }){selectedPage->
                         when(selectedPage){
                             0->{BatteryPanel(b?:cachedBattery?.battery,wide,b!=null,speed,prefs,selectedBattery)
@@ -1229,7 +1236,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                             }}
                             4->{
                                 key(logTab){when(logTab){
-                                    0->if(jbdBoard)Text("此保护板不支持 BMS 内部历史日志。采样与事件仍可查看。",color=muted,fontSize=12.sp)else AntLogPanel(d.logs,b!=null,pack,onReadLogs,onStopLogs)
+                                    0->if(foreignBoard)Text("此保护板不支持 BMS 内部历史日志。采样与事件仍可查看。",color=muted,fontSize=12.sp)else AntLogPanel(d.logs,b!=null,pack,onReadLogs,onStopLogs)
                                     1->AlarmHistoryPanel(pack,b)
                                     2->{BatteryEngineEvents(shownEngine);BatteryTelemetryPanel(pack,scroll=localLogScrolls[2])}
                                 }}
@@ -3057,6 +3064,15 @@ class DemoActivity:ComponentActivity(){
 
 @Composable private fun AdvancedBatteryDetails(b:Battery?){
     if(b==null)return
+    if(b.family==BmsFamily.JK){
+        DetailDisclosure("JK 原始状态"){
+            Text("协议版式 "+(b.jk?.variant?:"未知")+" · 电芯掩码 "+(b.jk?.cellMask?.toString(16)?.let{"0x"+it}?:"未知"),fontSize=12.sp)
+            Text("保护 / 状态位 "+(b.jk?.protectionMask?.toString(16)?.let{"0x"+it}?:"未知")+" · 未知位 "+(b.jk?.unknownStatusMask?.toString(16)?.let{"0x"+it}?:"未知"),fontSize=12.sp)
+            Text("均衡原始状态 "+(b.jk?.balanceState?:"未知"),fontSize=12.sp)
+            Text("温度采样 "+(if(b.jk?.temperatureDataComplete==true)"完整" else "不完整 / 未知"),fontSize=12.sp)
+            if(b.jk?.temperatureDataComplete==false)b.jk?.observedTemperatures?.takeIf{it.isNotEmpty()}?.let{Text("部分传感器已报告 "+it.joinToString("/")+" °C，非完整温度列表",fontSize=12.sp)}
+        };return
+    }
     if(b.family==BmsFamily.JBD){
         DetailDisclosure("JBD 原始状态"){
             Text("保护位 "+(b.jbd?.protectionMask?.toString(16)?.let{"0x"+it}?:"未知")+" · 均衡位 "+(b.jbd?.balanceMask?.toString(16)?.let{"0x"+it}?:"未知"),fontSize=12.sp)
@@ -3842,7 +3858,7 @@ private fun writeChargeCosts(w:java.io.Writer,rows:List<SessionRecord>,bills:Map
             appendLine("单体 "+cells.size+" 串 · 最低 "+(cells.minOrNull()?:"—")+" mV · 最高 "+(cells.maxOrNull()?:"—")+" mV · 压差 "+battery.delta+" mV")
             appendLine("温度 "+(battery.temperatures.takeIf{it.isNotEmpty()}?.joinToString("/")?.let{"$it °C"}?:"—")+" · MOS "+(battery.mosTemperature?.bmsTemperatureText()?:"—"))
             appendLine("BMS报告 SOH "+(counters.soh?.let{"$it%"}?:"—")+" · 累计充入 "+fmt(counters.chargeAh,3)+" / 放出 "+fmt(counters.dischargeAh,3)+" Ah")
-            appendLine("观察告警/保护："+UnifiedBatteryStatus.reported(battery).joinToString("、").ifEmpty{if(battery.family==BmsFamily.JBD)"独立告警位未提供；保护 "+(if(battery.protectionKnown)"未观察到" else "未知") else "未观察到"})
+            appendLine("观察告警/保护："+UnifiedBatteryStatus.reported(battery).joinToString("、").ifEmpty{if(battery.family!=BmsFamily.ANT)"独立告警位未提供；保护 "+(if(battery.protectionKnown)"未观察到" else "未知") else "未观察到"})
             appendLine(if(last==null)"独立容量检测：暂无报告" else "最近容量检测 "+formatBatteryTime(last.end)+" · "+fmt(last.netAh,3)+" Ah · SOC "+last.startSoc+"→"+last.endSoc+"% · 覆盖 "+fmt(last.coverage*100,1)+"%")
             appendLine("仅汇总已有观测，非专业检测结论；缺失不补造，SOC/Ah校准不计真实充入，不能据一次快照认定电池健康。")
         }
