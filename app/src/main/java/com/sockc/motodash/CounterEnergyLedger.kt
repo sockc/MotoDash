@@ -73,9 +73,16 @@ internal object CounterEnergyLedger{
         var last=old?.previous?.wall?:lastEnd?:0L
         for(frame in frames){
             if(frame.wall<=last){
-                // An exact replay is a no-op; conflicting or backward clocks
-                // fence the currently pending witness rather than count again.
-                if(old?.previous?.wall==frame.wall&&old?.previous!=frame&&old!=null)old=old!!.copy(invalidBoundary=true)
+                // Old same-process frames can be a replay. A genuinely newer
+                // monotonic sample with a non-increasing wall clock is different:
+                // fence the durable witness even if we cannot insert a row yet.
+                val previous=old?.previous
+                if(previous!=null&&(
+                    (previous.wall==frame.wall&&previous!=frame)||
+                    frame.elapsed>previous.elapsed||
+                    frame.boot!=previous.boot||
+                    frame.process!=previous.process
+                ))old=old!!.copy(invalidBoundary=true)
                 continue
             }
             val anchor=old?.anchor?.wall

@@ -90,6 +90,22 @@ class CounterEnergyLedgerRc6Test{
             assertEquals(0.0,CounterEnergyLedger.read(d,setOf(b)).compensatedInAh,0.0)
         }finally{d.close()}
     }
+    @Test fun backwardWallAfterCleanRestartFencesPendingCounterEvidence(){
+        val d=SQLiteDatabase.create(null)
+        val a="a".repeat(64)
+        try{
+            batch(d,(0L..60L).map{frame(a,it)})
+            batch(d,emptyList(),a,"first")
+            // A new physical observation has a later elapsed time but a wall
+            // time before the durable endpoint. Once the clock is corrected,
+            // that clean-close witness no longer proves offline coverage.
+            batch(d,listOf(frame(a,30,101.0,process="restart").copy(elapsed=100_000L)))
+            batch(d,(3600L..3720L).map{frame(a,it,110.0,process="restart")})
+            val summary=CounterEnergyLedger.read(d,setOf(a))
+            assertEquals(0.0,summary.compensatedInAh,0.0)
+            assertEquals(CounterEnergyKind.REFERENCE,summary.rows.single().kind)
+        }finally{d.close()}
+    }
     @Test fun rollbackLeavesNoPartialEvidenceOrCheckpoint(){
         val d=SQLiteDatabase.create(null)
         try{
