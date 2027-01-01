@@ -263,7 +263,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     fun display(metric:DashMetric)=when(metric){
         DashMetric.RANGE -> fmt(range,0)+" km"
         DashMetric.DELTA -> (b?.delta?.toString()?:"—")+" mV"
-        DashMetric.MOS -> (b?.mos?.toString()?:"—")+" °C"
+        DashMetric.MOS -> b?.mosTemperature?.bmsTemperatureText()?:"—"
         DashMetric.VOLTAGE -> fmt(b?.voltage,2)+" V"
         DashMetric.CURRENT -> fmt(b?.current)+" A"
         DashMetric.CONSUMPTION -> fmt(consumption,0)+" Wh/km"
@@ -320,7 +320,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     val t=when(metric){
         DashMetric.RANGE->if(m.range==null)MetricTone.MUTED else MetricColorEngine.soc(soc,b?.soc?.toDouble(),b==null,b?.protection?.let{it!=0L}==true,enabled)
         DashMetric.DELTA->MetricColorEngine.threshold(b?.delta?.toDouble(),m.prefs.deltaMv.toDouble(),Reminder.DELTA in m.d.reminders,enabled)
-        DashMetric.MOS->MetricColorEngine.threshold(b?.mos?.toDouble(),m.prefs.temperatureC.toDouble(),Reminder.TEMP in m.d.reminders,enabled)
+        DashMetric.MOS->MetricColorEngine.threshold(b?.mosTemperature?.toDouble(),m.prefs.temperatureC.toDouble(),Reminder.TEMP in m.d.reminders,enabled)
         DashMetric.CURRENT->MetricColorEngine.power(b?.power?.div(1000.0),10.0,enabled)
         DashMetric.VOLTAGE->if(b==null)MetricTone.MUTED else if(b.protection!=0L)MetricTone.RED else MetricTone.NORMAL
         else->MetricTone.NORMAL
@@ -388,8 +388,8 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     BatteryStrip(b,selected,live,detailed=true)
     if(selected!=null)Text("可用能量 "+fmt(selected.usableWh(prefs)?.div(1000),2)+" kWh · 配置额定 "+fmt(prefs.ratedAh,1)+" Ah",fontSize=12.sp,color=muted)
     val enabled=dynamicMetricColors()
-    fun alert(n:Double,metric:SurfaceMetric)=if(!live)MetricTone.MUTED else MetricColorEngine.batteryAlert(n,b.warning,b.protection,metric,prefs.deltaMv.toDouble(),prefs.temperatureC.toDouble(),false,enabled)
-    val voltageTone=metricToneColor(if(live)MetricColorEngine.voltage(b.voltage,b.warning,b.protection)else MetricTone.MUTED)
+    fun alert(n:Double,metric:SurfaceMetric)=if(!live)MetricTone.MUTED else MetricColorEngine.batteryAlert(n,b.antWarning,b.antProtection,metric,prefs.deltaMv.toDouble(),prefs.temperatureC.toDouble(),false,enabled)
+    val voltageTone=metricToneColor(if(live)MetricColorEngine.voltage(b.voltage,b.antWarning,b.antProtection)else MetricTone.MUTED)
     val loadTone=metricToneColor(MetricColorEngine.power(b.power.div(1000.0).takeIf{live},10.0,enabled))
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
         Metric("总电压",fmt(b.voltage,2)+" V",Modifier.weight(1f),voltageTone)
@@ -443,34 +443,40 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
         if(picked in b.cells.indices)Text("电芯 #${picked+1} · "+fmt(b.cells[picked]/1000.0,3)+" V · 相对平均 "+fmt(b.cells[picked]-b.cells.average(),1)+" mV",fontSize=12.sp,color=muted)
     }
     Text("温度",fontWeight=FontWeight.Bold)
-    val temperatures=b.temperatures.mapIndexed{i,v->"T${i+1}" to v}+listOf("MOS" to b.mos,"均衡" to b.balanceTemp)
+    val temperatures=b.temperatures.mapIndexed{i,v->"T${i+1}" to v}+listOfNotNull(b.mosTemperature?.let{"MOS" to it},b.balanceTemperature?.let{"均衡" to it})
     temperatures.chunked(3).forEach{row->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
         row.forEach{(label,value)->Metric(label,"$value °C",Modifier.weight(1f),metricToneColor(alert(value.toDouble(),if(label=="MOS")SurfaceMetric.MOS else SurfaceMetric.TEMP)))};repeat(3-row.size){Spacer(Modifier.weight(1f))}
     }}
-    Text("最高温度 ${temperatures.maxOf{it.second}} °C",fontSize=12.sp,color=muted)
+    Text("最高温度 "+(b.maxTemperature?.bmsTemperatureText()?:"—"),fontSize=12.sp,color=muted)
     HorizontalDivider()
     Text("运行状态",fontWeight=FontWeight.Bold)
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
         Metric("充电 MOS",mosLabel(b.chargeMos),Modifier.weight(1f))
         Metric("放电 MOS",mosLabel(b.dischargeMos),Modifier.weight(1f))
     }
+    if(b.family==BmsFamily.ANT){
     Text("充电器类型报告 · "+BmsFlags.labels(b.warning).filter{it.endsWith("充电器")}.joinToString(" / ").ifEmpty{"无报告"},fontSize=12.sp)
     Text("均衡状态 · "+(if(BmsFlags.labels(b.warning).contains("均衡"))"BMS报告均衡" else "未报告均衡")+" · 原始状态 "+(b.extra.balanceState?:"未知"),fontSize=12.sp)
-    val observed=BmsFlags.alarms(b)
+    }else Text("均衡状态 · "+(b.jbd?.balanceLabel?:"未知"),fontSize=12.sp)
+    val observed=UnifiedBatteryStatus.reported(b)
     val alarms=observed.filter{it.startsWith("告警·")}
     val protections=observed.filter{it.startsWith("保护·")}
-    val running=BmsFlags.labels(b.warning and BmsFlags.alarmMask.inv())
-    Text("运行状态 · "+running.joinToString(" · ").ifEmpty{"无报告"},fontSize=12.sp,color=muted)
+    if(b.family==BmsFamily.ANT){
+        val running=BmsFlags.labels(b.antWarning and BmsFlags.alarmMask.inv())
+        Text("运行状态 · "+running.joinToString(" · ").ifEmpty{"无报告"},fontSize=12.sp,color=muted)
+    }
     Text("告警 · "+alarms.joinToString(" · "){it.substringAfter("·")}.ifEmpty{"未观测"},fontSize=12.sp,color=if(alarms.isNotEmpty())amber else muted)
     Text("保护 · "+protections.joinToString(" · "){it.substringAfter("·")}.ifEmpty{"未观测"},fontSize=12.sp,color=if(protections.isNotEmpty())amber else muted)
     if(live&&observed.isNotEmpty())Text("请停车核对保护板告警或保护状态。",color=amber,fontSize=12.sp)
     HorizontalDivider()
-    Text("累计数据",fontWeight=FontWeight.Bold)
-    BatteryCumulative(b)
+    if(b.family==BmsFamily.JBD){Text("循环次数 · "+(b.jbd?.cycleCount?.toString()?:"—"),fontSize=12.sp);Text("累计充放电计数暂不可用",fontSize=12.sp,color=muted)}else{
+        Text("累计数据",fontWeight=FontWeight.Bold)
+        BatteryCumulative(b)
+    }
     HorizontalDivider()
     Text("设备信息",fontWeight=FontWeight.Bold)
     Text("型号 / 硬件 / 固件：未验证",fontSize=12.sp,color=muted)
-    Text("电芯串数 ${b.cells.size} · 电池类型 ID "+(b.extra.batteryType?:"未知")+" · BMS 类型 ID "+(b.extra.bmsType?:"未知"),fontSize=12.sp)
+    Text("电芯串数 ${b.cells.size} · "+(if(b.family==BmsFamily.JBD)"嘉佰达 JBD · 实验性支持" else "电池类型 ID "+(b.extra.batteryType?:"未知")+" · BMS 类型 ID "+(b.extra.bmsType?:"未知")),fontSize=12.sp)
     AdvancedBatteryDetails(b)
     DetailDisclosure("保护参数（只读）"){
         Text("保护阈值未验证；告警不是阈值配置。",fontSize=12.sp,color=muted)
@@ -983,8 +989,8 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     val assetCatalog=rememberAssetCatalog()
     val assetHistory=rememberAssetHistory(assetCatalog,sessions)
     if(AssetCaptureRuntime.ENABLED&&assetCatalog==null){Text("正在核验资产身份…");return}
-    val offline by produceState<Pair<String?,OfflineBattery?>?>(null,pack,b!=null){value=pack to if(b==null)withContext(Dispatchers.IO){BatterySnapshotStore.read(context,pack)}else null}
-    val cachedBattery=offline?.takeIf{b==null&&it.first==pack}?.second
+    val offline by produceState<Pair<String?,OfflineBattery?>?>(null,pack,b!=null,d.bmsFamily){value=pack to if(b==null)withContext(Dispatchers.IO){BatterySnapshotStore.read(context,pack,d.bmsFamily)}else null}
+    val cachedBattery=offline?.takeIf{b==null&&it.first==pack}?.second?.takeIf{it.battery.family==d.bmsFamily}
     val learning by RangeLearningStore.state.collectAsState()
     val rangeKey=AssetProjectionCache.rangeKey(pack)
     val rangeProfile=remember(learning,rangeKey){RangeLearningStore.prediction(context,rangeKey,System.currentTimeMillis())}
@@ -1102,10 +1108,10 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                 val b=activeB.takeIf{viewLive}
                 val speed=if(assetCatalog==null)activeSpeed else activeSpeed.takeIf{viewLive}
                 val pack=viewPack
-                val offlineView by produceState<OfflineBattery?>(null,viewPack,viewLive){
-                    value=if(assetCatalog!=null&&!viewLive&&viewPack!=null)withContext(Dispatchers.IO){BatterySnapshotStore.read(context,viewPack)}else null
+                val offlineView by produceState<OfflineBattery?>(null,viewPack,viewLive,currentDashboard.bmsFamily){
+                    value=if(assetCatalog!=null&&!viewLive&&viewPack!=null)withContext(Dispatchers.IO){BatterySnapshotStore.read(context,viewPack,currentDashboard.bmsFamily.takeIf{viewPack==activePack})}else null
                 }
-                val cachedBattery=if(assetCatalog==null)originalCached else offlineView
+                val cachedBattery=if(assetCatalog==null)originalCached else offlineView?.takeIf{viewPack!=activePack||it.battery.family==currentDashboard.bmsFamily}
                 val viewEngine=if(assetCatalog!=null)viewing?.let(AssetModelKeys::engine)else pack
                 val historicalLegacy=viewPack!=null&&assetHistory?.index?.legacy?.containsKey(viewPack)==true
                 val shownEngine=if(historicalLegacy)viewPack else viewEngine
@@ -1116,6 +1122,8 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                 var assetPrefs by remember(viewEngine){mutableStateOf(if(assetCatalog==null)legacyPrefs else AssetBatteryPreferences.forBattery(context,viewing,assetCatalog))}
                 val prefs=if(assetCatalog==null)legacyPrefs else assetPrefs
                 val onPrefs:(RidePreferences)->Unit=if(assetCatalog==null)updatePrefs else {p->assetPrefs=p;p.save(context,viewEngine)}
+                val jbdBoard=(b?:cachedBattery?.battery)?.family==BmsFamily.JBD||(viewPack==activePack&&currentDashboard.bmsFamily==BmsFamily.JBD)
+                LaunchedEffect(jbdBoard){if(jbdBoard&&logTab==0)logTab=2}
                 val d=if(assetCatalog==null||viewLive)currentDashboard else currentDashboard.copy(battery=null,batteryAt=0,session=null,tripLive=null,logs=AntLogPage(),pack=pack)
                 val charge=liveCharge.takeIf{viewLive}
                 val localLogScrolls=if(assetCatalog!=null)key(pack,"assetlogs"){List(3){rememberScrollState()}}else logScrolls
@@ -1159,7 +1167,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                     }
                     BatteryPages(Modifier.weight(1f),pack,batteryTab,localScrolls,bg,{batteryTab=it},subHeader={p->
                         if(p==3)StatsSectionTabs(listOf("概览","电芯","容量","修正"),healthTab,"battery-health"){healthTab=it}
-                        if(p==4)BatterySectionTabs(listOf("BMS日志","报警历史","采样/事件"),logTab,"battery-log",bg,{logTab=it})
+                        if(p==4)if(jbdBoard)BatterySectionTabs(listOf("报警历史","采样/事件"),(logTab-1).coerceIn(0,1),"battery-log",bg,{logTab=it+1})else BatterySectionTabs(listOf("BMS日志","报警历史","采样/事件"),logTab,"battery-log",bg,{logTab=it})
                     }){selectedPage->
                         when(selectedPage){
                             0->{BatteryPanel(b?:cachedBattery?.battery,wide,b!=null,speed,prefs,selectedBattery)
@@ -1191,7 +1199,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                             }}
                             4->{
                                 key(logTab){when(logTab){
-                                    0->AntLogPanel(d.logs,b!=null,pack,onReadLogs,onStopLogs)
+                                    0->if(jbdBoard)Text("此保护板不支持 BMS 内部历史日志。采样与事件仍可查看。",color=muted,fontSize=12.sp)else AntLogPanel(d.logs,b!=null,pack,onReadLogs,onStopLogs)
                                     1->AlarmHistoryPanel(pack,b)
                                     2->{BatteryEngineEvents(shownEngine);BatteryTelemetryPanel(pack,scroll=localLogScrolls[2])}
                                 }}
@@ -1538,7 +1546,7 @@ internal fun summarizeRecord(raw:String):RecordSummary{
     CompactMetricGroup{
         CompactMetric("剩余容量",fmt(b?.remaining,2)+" Ah",Modifier.weight(1f))
         CompactMetric("当前压差",b?.let{"${it.delta} mV"}?:"—",Modifier.weight(1f))
-        CompactMetric("最高温度",b?.let{"${it.temperatures.maxOrNull()?:it.mos} °C"}?:"—",Modifier.weight(1f))
+        CompactMetric("最高温度",b?.let{(if(it.family==BmsFamily.ANT)it.temperatures.maxOrNull()?:it.mos else it.maxTemperature)?.bmsTemperatureText()}?:"—",Modifier.weight(1f))
     }
     Text("SOH 为 BMS 报告值，并非 Dash 实测健康结论。",fontSize=11.sp,color=muted)
     listOf("电芯一致性与趋势" to 1,"独立容量检测与报告" to 2,"容量修正统计与证据" to 3).forEach{(label,idx)->
@@ -1616,7 +1624,7 @@ internal fun summarizeRecord(raw:String):RecordSummary{
                         ParkingCapacityPanel(record)
                         CompactMetricGroup{
                             CompactMetric("最大压差",record.maxDelta.toString()+" mV",Modifier.weight(1f))
-                            CompactMetric("最高温度",record.maxTemp.toString()+" °C",Modifier.weight(1f))
+                            CompactMetric("最高温度",record.maxTemp.bmsTemperatureText(),Modifier.weight(1f))
                             CompactMetric("最低总压",fmt(record.evidence?.minV,2)+" V",Modifier.weight(1f))
                         }
                         record.evidence?.let{e->
@@ -1796,7 +1804,7 @@ internal fun summarizeRecord(raw:String):RecordSummary{
                 }
                 if(r.segments.size>1)Text("合并 "+r.segments.size+" 段 · 未计入实测 "+chargeDuration(((r.end-r.start)/1000.0-r.seconds).coerceAtLeast(0.0)),fontSize=12.sp,color=amber)
                 TextButton(onClick={selected=if(selected==r.id)null else r.id}){Text(if(selected==r.id)"收起详情" else if(r.kind==SessionKind.CHARGE)"充电详情 / 曲线" else "行程详情 / 曲线")}
-                if(chargeOnly&&selected==r.id){Text("最大压差 "+r.maxDelta+" mV · 最高温度 "+r.maxTemp+" °C",fontSize=12.sp,color=muted);if(r.kind==SessionKind.RIDE){
+                if(chargeOnly&&selected==r.id){Text("最大压差 "+r.maxDelta+" mV · 最高温度 "+r.maxTemp.bmsTemperatureText(),fontSize=12.sp,color=muted);if(r.kind==SessionKind.RIDE){
                     Text("放电 "+fmt(r.dischargeAh,2)+" Ah · 净耗 "+fmt(r.netWh/1000,3)+" kWh · 每公里 "+fmt(r.ahPerKm,3)+" Ah · 平均 "+fmt(r.averageKmh,1)+" km/h",fontSize=12.sp,color=muted)
                     if(r.dischargeAh==null)Text("旧记录未采集放电容量，不计算历史电效。",fontSize=11.sp,color=muted)
                 };if(r.kind==SessionKind.CHARGE){ChargeSessionEvidence(r,raw,r.id in bills,active?.id?.let{it in ChargeContinuity.rawIds(r)}==true);ChargeCounterPanel(r);if(active?.id?.let{it in ChargeContinuity.rawIds(r)}!=true){ChargeBillEditor(r,bills[r.id],cycles.firstOrNull{it.endingId==r.id});ChargeGroupEditor(r,raw,grouped,bills,links,active?.id)}};SessionDetail(r,raw)}
@@ -1908,7 +1916,7 @@ internal fun summarizeRecord(raw:String):RecordSummary{
             Tabs(charts,chart){chart=it}
             when(charts[chart.coerceIn(charts.indices)]){
                 "电芯压差"->SessionOptionalChart("电芯压差","mV",p,{it.delta.toDouble()},mint)
-                "最高温度"->SessionOptionalChart("最高温度","°C",p,{it.temp.toDouble()},amber)
+                "最高温度"->SessionOptionalChart("最高温度","°C",p,{it.temp.knownBmsTemperature()?.toDouble()},amber)
                 "总电压"->SessionOptionalChart("总电压","V",p,{it.voltage},blue)
                 "电流"->SessionOptionalChart("电流","A",p,{it.current},mint)
                 "功率"->SessionOptionalChart("功率","W",p,{it.power},amber)
@@ -1940,7 +1948,7 @@ internal fun summarizeRecord(raw:String):RecordSummary{
         val trace=remember(ordered,i){
             val dots=mutableListOf<HistoryDot>();var previous:Long?=null;var previousId:String?=null;var missing=false;var gaps=0
             ordered.forEach{p->
-                val v=when(i){0->p.speed;1->p.power;2->p.current;3->p.voltage;4->p.soc?.toDouble();5->p.remaining;6->p.delta.toDouble();else->p.temp.toDouble()}
+                val v=when(i){0->p.speed;1->p.power;2->p.current;3->p.voltage;4->p.soc?.toDouble();5->p.remaining;6->p.delta.toDouble();else->p.temp.knownBmsTemperature()?.toDouble()}
                 if(v==null||!v.isFinite())missing=true else{val at=p.at!!;val gap=previous?.let{at-it>35000||missing||previousId!=p.id}==true
                     if(gap)gaps++;dots+=HistoryDot(at,v,gap);previous=at;previousId=p.id;missing=false}
             };HistoryTrace(dots,dots.size,gaps)
@@ -2224,7 +2232,7 @@ private data class AnomalyListItem(val anomaly:BatteryAnomaly?=null,val alarm:Al
 }
 @Composable private fun AnomalyEvidence(p:BatteryLogPoint){
     Text(formatBatteryTime(p.at)+" · "+p.event,fontSize=11.sp,color=muted)
-    DataFields(listOf("SOC" to ("${p.soc}%"),"余量" to (fmt(p.remaining,3)+" Ah"),"总压" to (fmt(p.voltage,2)+" V"),"电流" to (fmt(p.current,2)+" A"),"累计充入" to (fmt(p.cumIn,3)+" Ah"),"累计放出" to (fmt(p.cumOut,3)+" Ah"),"积分" to (fmt(p.integratedAh,3)+" Ah"),"压差" to ("${p.delta} mV"),"温度" to ("${p.temp} °C"),"MOS" to ("${p.mos} °C")))
+    DataFields(listOf("SOC" to ("${p.soc}%"),"余量" to (fmt(p.remaining,3)+" Ah"),"总压" to (fmt(p.voltage,2)+" V"),"电流" to (fmt(p.current,2)+" A"),"累计充入" to (fmt(p.cumIn,3)+" Ah"),"累计放出" to (fmt(p.cumOut,3)+" Ah"),"积分" to (fmt(p.integratedAh,3)+" Ah"),"压差" to ("${p.delta} mV"),"温度" to p.temp.bmsTemperatureText(),"MOS" to p.mos.bmsTemperatureText()))
 }
 @Composable private fun AnomalyCard(pack:String,item:AnomalyListItem,onCurve:(EventFocus)->Unit){
     val a=item.anomaly
@@ -2698,7 +2706,7 @@ private data class AnomalyListItem(val anomaly:BatteryAnomaly?=null,val alarm:Al
             events=result.getOrNull()?.first;todayTriggers=result.getOrNull()?.second;corrections=result.getOrNull()?.third;error=result.isFailure
         }
     }
-    val observed=b?.let{BmsFlags.alarms(it)}
+    val observed=b?.let{UnifiedBatteryStatus.reported(it)}
     Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
         Metric("当前告警",observed?.count{it.startsWith("告警·")}?.toString()?:"未知",Modifier.weight(1f))
         Metric("当前保护",observed?.count{it.startsWith("保护·")}?.toString()?:"未知",Modifier.weight(1f))
@@ -2714,7 +2722,7 @@ private data class AnomalyListItem(val anomaly:BatteryAnomaly?=null,val alarm:Al
             writer.appendLine("time_iso,type,event,SOC,Ah,V,A,delta_mV,temp_C,custom_value,threshold,unit")
             val categories=listOf("全部","BMS告警","保护","自定义","SOC/Ah","离线计数","连接","其他")
             exportEvents.filter{exportFilter==0||categories[exportFilter]==BatteryHistoryEvents.type(it.event)}.forEach{r->
-                writer.appendLine(listOf(java.time.Instant.ofEpochMilli(r.at),BatteryHistoryEvents.type(r.event),r.event,r.soc,r.remaining,r.voltage,r.current,r.delta,r.temp,null,null,null).joinToString(","){v->csvCell(v)})
+                writer.appendLine(listOf(java.time.Instant.ofEpochMilli(r.at),BatteryHistoryEvents.type(r.event),r.event,r.soc,r.remaining,r.voltage,r.current,r.delta,r.temp.knownBmsTemperature(),null,null,null).joinToString(","){v->csvCell(v)})
             }
             if(exportFilter==0||exportFilter==3)exportCustom.filter{r->r.pack==pack&&r.at in window.from..window.to}.forEach{r->
                 writer.appendLine(listOf(java.time.Instant.ofEpochMilli(r.at),"自定义",r.kind.label,null,null,null,null,null,null,r.measured,r.threshold,r.unit).joinToString(","){v->csvCell(v)})
@@ -3019,6 +3027,14 @@ class DemoActivity:ComponentActivity(){
 
 @Composable private fun AdvancedBatteryDetails(b:Battery?){
     if(b==null)return
+    if(b.family==BmsFamily.JBD){
+        DetailDisclosure("JBD 原始状态"){
+            Text("保护位 "+(b.jbd?.protectionMask?.toString(16)?.let{"0x"+it}?:"未知")+" · 均衡位 "+(b.jbd?.balanceMask?.toString(16)?.let{"0x"+it}?:"未知"),fontSize=12.sp)
+            Text("固件原始值 "+(b.jbd?.softwareVersionRaw?:"未知")+" · MOS 原始值 "+(b.jbd?.rawFetStatus?:"未知"),fontSize=12.sp)
+            Text("温度采样 "+(if(b.jbd?.temperatureDataComplete==true)"完整" else "不完整 / 未知"),fontSize=12.sp)
+            if(b.jbd?.temperatureDataComplete==false)b.jbd?.observedTemperatures?.takeIf{it.isNotEmpty()}?.let{Text("部分传感器已报告 "+it.joinToString("/")+" °C，非完整温度列表",fontSize=12.sp)}
+        };return
+    }
     val e=b.extra
     DetailDisclosure("扩展信息 / 原始状态"){
         Text("电池类型 ID "+(e.batteryType?:"—")+" · BMS 类型 ID "+(e.bmsType?:"—")+" · 运行 "+fmt(e.runtimeMs?.div(3600000.0),2)+" h",fontSize=12.sp)
@@ -3794,9 +3810,9 @@ private fun writeChargeCosts(w:java.io.Writer,rows:List<SessionRecord>,bills:Map
             appendLine("SOC "+battery.soc+"% · "+fmt(battery.voltage,2)+" V · "+fmt(battery.current,2)+" A")
             appendLine("剩余 "+fmt(battery.remaining,3)+" Ah · BMS报告容量 "+fmt(battery.capacity,3)+" Ah · 配置额定 "+fmt(prefs.ratedAh,2)+" Ah")
             appendLine("单体 "+cells.size+" 串 · 最低 "+(cells.minOrNull()?:"—")+" mV · 最高 "+(cells.maxOrNull()?:"—")+" mV · 压差 "+battery.delta+" mV")
-            appendLine("温度 "+battery.temperatures.joinToString("/")+" °C · MOS "+battery.mos+" °C")
+            appendLine("温度 "+(battery.temperatures.takeIf{it.isNotEmpty()}?.joinToString("/")?.let{"$it °C"}?:"—")+" · MOS "+(battery.mosTemperature?.bmsTemperatureText()?:"—"))
             appendLine("BMS报告 SOH "+(counters.soh?.let{"$it%"}?:"—")+" · 累计充入 "+fmt(counters.chargeAh,3)+" / 放出 "+fmt(counters.dischargeAh,3)+" Ah")
-            appendLine("观察告警："+BmsFlags.alarms(battery).joinToString("、").ifEmpty{"未观察到"})
+            appendLine("观察告警："+UnifiedBatteryStatus.reported(battery).joinToString("、").ifEmpty{"未观察到"})
             appendLine(if(last==null)"独立容量检测：暂无报告" else "最近容量检测 "+formatBatteryTime(last.end)+" · "+fmt(last.netAh,3)+" Ah · SOC "+last.startSoc+"→"+last.endSoc+"% · 覆盖 "+fmt(last.coverage*100,1)+"%")
             appendLine("仅汇总已有观测，非专业检测结论；缺失不补造，SOC/Ah校准不计真实充入，不能据一次快照认定电池健康。")
         }

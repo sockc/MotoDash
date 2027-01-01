@@ -6,7 +6,7 @@ internal object UnifiedBatteryStatus{
     fun low(b:Battery?)=b!=null&&b.soc<=LOW_SOC
     fun reported(b:Battery):Set<String>{
         val labels=BmsFlags.alarms(b)
-        return if(CarBatteryView.hasWarning(b.warning)&&labels.none{it.startsWith("告警·")})labels+"告警·BMS 状态待核对" else labels
+        return if(!b.protectionKnown)labels+"告警·保护状态未知" else if(CarBatteryView.hasWarning(b.antWarning)&&labels.none{it.startsWith("告警·")})labels+"告警·BMS 状态待核对" else labels
     }
     fun state(d:Dashboard,b:Battery?)=when{
         !d.active->"stopped"

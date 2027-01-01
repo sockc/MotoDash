@@ -207,7 +207,7 @@ internal fun cloudTotalKm(read:NiuCloudRead?)=read?.mileageTotalKm?:read?.mileag
     val d by MonitorService.data.collectAsState()
     val pack=if(AssetCaptureRuntime.ENABLED)UnifiedEnergy.pack(d)else d.pack?:d.chosen?.let(SessionStore::pack)
     val raw=UnifiedEnergy.live(d,UnifiedEnergy.pack(d),SystemClock.elapsedRealtime()).takeIf{live}
-    val stored by produceState<OfflineBattery?>(null,scope,pack,live){value=if(scope!=null&&pack!=null&&!live)withContext(Dispatchers.IO){BatterySnapshotStore.read(c,pack)}else null}
+    val stored by produceState<OfflineBattery?>(null,scope,pack,live,d.bmsFamily){value=if(scope!=null&&pack!=null&&!live)withContext(Dispatchers.IO){BatterySnapshotStore.read(c,pack,d.bmsFamily)}else null}
     val allowed=scope!=null&&!blocked&&visible
     val currentAllowed by rememberUpdatedState(allowed)
     var showEditor by remember(scope){mutableStateOf(false)}
@@ -250,7 +250,7 @@ internal fun cloudTotalKm(read:NiuCloudRead?)=read?.mileageTotalKm?:read?.mileag
     var controlsExpanded by remember(scope){mutableStateOf(false)}
     Column(Modifier.fillMaxWidth().testTag("niu-cloud-details"),verticalArrangement=Arrangement.spacedBy(6.dp)){
         val soc=NiuCloudRuntime.soc(binding,state)
-        val older=stored?.takeIf{!live}
+        val older=stored?.takeIf{!live&&it.battery.family==d.bmsFamily}
         val shown=HomeHudSocPolicy.select(raw?.soc,blocked,scope.vehicle,scope.battery,soc,older?.battery?.soc,older?.capturedAt,System.currentTimeMillis(),scope.witness.takeIf{scope.vehicle==null})
         val source=when(shown.source){HomeHudSocSource.BMS->"BMS 实时";HomeHudSocSource.CLOUD->if(shown.stale(System.currentTimeMillis()))"云端历史/未知时间" else "云端";HomeHudSocSource.HISTORY->"BMS 历史";HomeHudSocSource.NONE->"无有效电量"}
         val control=binding?.let{rememberControlLocal(it)}

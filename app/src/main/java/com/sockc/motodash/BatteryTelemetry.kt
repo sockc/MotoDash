@@ -8,7 +8,7 @@ data class BatteryLogPoint(val at:Long,val voltage:Double,val current:Double,val
     val speed:Double?=null,val source:String="",val cumIn:Double?=null,val cumOut:Double?=null,val ahChange:Double?=null,val integratedAh:Double?=null){
     companion object{
         fun from(at:Long,b:Battery,event:String="",speed:SpeedReading?=null)=BatteryLogPoint(at,b.voltage,b.current,b.power,b.soc,
-            b.remaining,b.delta,b.temperatures.maxOrNull()?:b.mos,b.mos,b.cells.joinToString(","),event,speed?.kmh,speed?.source?.name.orEmpty(),b.counters.chargeAh,b.counters.dischargeAh)
+            b.remaining,b.delta,(if(b.family==BmsFamily.ANT)b.temperatures.maxOrNull()?:b.mos else b.maxTemperature?:BMS_UNKNOWN_TEMPERATURE),b.mos,b.cells.joinToString(","),event,speed?.kmh,speed?.source?.name.orEmpty(),b.counters.chargeAh,b.counters.dischargeAh)
     }
 }
 class BatteryLogSampler{
@@ -99,7 +99,7 @@ class BatteryLogSampler{
         val currentAlarms=UnifiedBatteryStatus.reported(b)
         val prior=alarms
         (currentAlarms-(prior?:emptySet())).forEach{out+=p.copy(event="BMS "+(if(prior==null)"首次观察 " else "触发 ")+it)}
-        if(prior!=null)(prior-currentAlarms).forEach{out+=p.copy(event="BMS 恢复 "+it)}
+        if(prior!=null&&b.protectionKnown)(prior-currentAlarms).forEach{out+=p.copy(event="BMS 恢复 "+it)}
         alarms=currentAlarms
         if(event.startsWith("SOC")||event.startsWith("Ah")){
             out+=recent.map{it.copy(event="跳变前")}

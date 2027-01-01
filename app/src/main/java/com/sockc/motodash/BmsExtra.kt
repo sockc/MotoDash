@@ -13,5 +13,5 @@ object BmsFlags {
     fun labels(bits:Long,protect:Boolean=false)= (0..63).filter{bits and (1L shl it)!=0L}.map{i->
         (if(protect)protections else warnings).getOrNull(i)?:"未知位 $i"
     }
-    fun alarms(b:Battery):Set<String> = (labels(b.warning and alarmMask).map{"告警·$it"}+labels(b.protection,true).map{"保护·$it"}).toSet()
+    fun alarms(b:Battery):Set<String> = if(b.family==BmsFamily.JBD) JbdStatus.labels(b.protection).map{"保护·$it"}.toSet() else (labels(b.warning and alarmMask).map{"告警·$it"}+labels(b.protection,true).map{"保护·$it"}).toSet()
 }

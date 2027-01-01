@@ -518,9 +518,9 @@ private class SurfaceProbeScreen(context:CarContext,initialTrace:SurfaceLifecycl
                     val d=MonitorService.data.value
                     val pack=AssetProjectionCache.carPack(d)
                     val live=UnifiedEnergy.live(d,pack,now)!=null
-                    if(snapshotPack!=pack||snapshotWasLive!=live||!live&&now-snapshotChecked>=3000){
+                    if(snapshotPack!=pack||snapshotWasLive!=live||offlineSnapshot?.battery?.family?.let{it!=d.bmsFamily}==true||!live&&now-snapshotChecked>=3000){
                         snapshotPack=pack;snapshotChecked=now;snapshotWasLive=live
-                        offlineSnapshot=if(live)null else BatterySnapshotStore.read(carContext,pack)
+                        offlineSnapshot=if(live)null else BatterySnapshotStore.read(carContext,pack,d.bmsFamily)
                     }
                     val model=RangeLearningStore.prediction(carContext,AssetProjectionCache.rangeKey(pack),System.currentTimeMillis())
                     val raw=d.battery.takeIf{live}?:offlineSnapshot?.battery.takeIf{!live}

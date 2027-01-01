@@ -590,7 +590,7 @@ class SurfaceDashboardRenderer{
         var state=when(v.state){"online"->""; "protection"->"BMS 保护 · 停车核对";"warning"->"BMS 提醒 · 停车核对";else->v.rangeSnapshotAt?.let{"离线快照 "+java.text.SimpleDateFormat("MM-dd HH:mm",Locale.ROOT).format(java.util.Date(it))}?:v.wakeStatus?:"等待 BMS"}
         if(o.theme==SurfaceView.GT){
             if(v.power!=null&&(v.state=="warning"||v.state=="protection")){
-                val reasons=BmsFlags.labels(if(v.state=="protection")v.protectionBits else v.warningBits and BmsFlags.alarmMask,v.state=="protection").toMutableList()
+                val reasons=(if(v.bmsFamily==BmsFamily.JBD)v.reportedLabels.map{it.substringAfter("·")}else BmsFlags.labels(if(v.state=="protection")v.protectionBits else v.warningBits and BmsFlags.alarmMask,v.state=="protection")).toMutableList()
                 if(v.deltaReminder)reasons.add("压差");if(v.tempReminder)reasons.add("温度")
                 if(v.rawSoc?.let{it<=10}==true)reasons.add("低电量")
                 state=(if(v.state=="protection")"BMS 保护"else "BMS 提醒")+(if(reasons.isEmpty())" · 停车核对"else " · "+reasons.joinToString("、"))
@@ -742,9 +742,9 @@ class SurfaceDashboardRenderer{
         fun unit(n:Double?,digits:Int,u:String)=if(n==null||!n.isFinite())"—" else fmt(n,digits)+u
         val tTrip=v.surfaceTrip?:v.lastSurfaceTrip
         val notes=mutableListOf<String>()
-        if(v.state=="protection")notes.add("保护 · "+BmsFlags.labels(v.protectionBits,true).joinToString("、"))
+        if(v.state=="protection")notes.add("保护 · "+(if(v.bmsFamily==BmsFamily.JBD)v.reportedLabels.map{it.substringAfter("·")}else BmsFlags.labels(v.protectionBits,true)).joinToString("、"))
         if(v.state=="warning"){
-            val reasons=BmsFlags.labels(v.warningBits and BmsFlags.alarmMask).toMutableList()
+            val reasons=(if(v.bmsFamily==BmsFamily.JBD)v.reportedLabels.map{it.substringAfter("·")}else BmsFlags.labels(v.warningBits and BmsFlags.alarmMask)).toMutableList()
             if(v.deltaReminder)reasons.add("压差过大")
             if(v.tempReminder)reasons.add("温度提醒")
             if(v.rawSoc?.let{it<=10}==true)reasons.add("低电量")

@@ -158,7 +158,7 @@ object AdvancedStore{
         val b=p.battery
         if(endpoint.sample!=p||endpoint.observation.source!=source||endpoint.observation.boot!=s.bootCount||
             p.at!=s.at||p.wall!=s.wall||b.current!=s.current||b.voltage!=s.voltage||b.remaining!=s.remaining||
-            b.soc!=s.soc||b.counters.chargeAh!=s.inAh||b.counters.dischargeAh!=s.outAh||(b.protection!=0L)!=s.protection)return null
+            b.soc!=s.soc||b.counters.chargeAh!=s.inAh||b.counters.dischargeAh!=s.outAh||(b.hasProtection||!b.protectionKnown)!=s.protection)return null
         val all=load(c,source);if(all.error!=null)return null
         // At full anchor only a running detector is eligible. At lower, an exact same-run report is also eligible.
         val candidates=listOfNotNull(all.run)+(if(runStart!=null)all.reports.filter{it.finished&&it.start==runStart&&it.end==s.wall}else emptyList())

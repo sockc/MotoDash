@@ -94,7 +94,7 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
             SmartHomeMetric.CURRENT->HudField(if(flowing)"充电电流" else "电流",hudValue(live?.current?.let{if(flowing)abs(it)else it},1,"A"),onBattery)
             SmartHomeMetric.REMAINING->HudField("剩余容量",hudValue(shown?.remaining,1,"Ah"),onBattery,muted=live==null)
             SmartHomeMetric.DELTA->HudField("电芯压差",hudValue(shown?.delta?.toDouble(),0,"mV"),onBattery,live!=null&&Reminder.DELTA in data.d.reminders,muted=live==null)
-            SmartHomeMetric.TEMPERATURE->HudField("电池温度",hudValue(shown?.let{(it.temperatures+listOf(it.mos,it.balanceTemp)).maxOrNull()?.toDouble()},0,"°C"),onBattery,live!=null&&Reminder.TEMP in data.d.reminders,muted=live==null)
+            SmartHomeMetric.TEMPERATURE->HudField("电池温度",hudValue(shown?.maxTemperature?.toDouble(),0,"°C"),onBattery,live!=null&&Reminder.TEMP in data.d.reminders,muted=live==null)
         }
     }
     val activeRide=SmartHomeCardsPresentation.activeRide(data).takeIf{isRiding&&evidence?.rideActive==true}

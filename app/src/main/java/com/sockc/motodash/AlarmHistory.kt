@@ -10,7 +10,7 @@ data class AlarmEvent(val pack:String,val at:Long,val kind:Reminder,val measured
         fun from(pack:String,at:Long,kind:Reminder,b:Battery,p:RidePreferences):AlarmEvent{
             val measured=when(kind){
                 Reminder.DELTA->b.delta
-                Reminder.TEMP->(b.temperatures+listOf(b.mos,b.balanceTemp)).maxOrNull()?:b.mos
+                Reminder.TEMP->b.observedMaxTemperature?:BMS_UNKNOWN_TEMPERATURE
                 Reminder.SOC->b.soc
             }
             val threshold=when(kind){Reminder.DELTA->p.deltaMv;Reminder.TEMP->p.temperatureC;Reminder.SOC->p.lowSoc}

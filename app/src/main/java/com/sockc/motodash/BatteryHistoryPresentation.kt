@@ -19,7 +19,7 @@ enum class BatteryHistoryMetric(val label:String,val unit:String,val digits:Int)
     IN("累计充入","Ah",3),OUT("累计放出","Ah",3),DEVIATION("容量偏差","Ah",3);
     fun value(p:BatteryLogPoint):Double?=(when(this){
         VOLTAGE->p.voltage;CURRENT->p.current;POWER->p.power.toDouble();SOC->p.soc.toDouble()
-        REMAIN->p.remaining;DELTA->p.delta.toDouble();TEMP->p.temp.toDouble();MOS->p.mos.toDouble();SPEED->p.speed
+        REMAIN->p.remaining;DELTA->p.delta.toDouble();TEMP->p.temp.knownBmsTemperature()?.toDouble();MOS->p.mos.knownBmsTemperature()?.toDouble();SPEED->p.speed
         MIN,MAX->p.cells.split(",").mapNotNull{it.toIntOrNull()?.takeIf{n->n in 500..5000}}.let{if(this==MIN)it.minOrNull() else it.maxOrNull()}?.div(1000.0)
         IN->p.cumIn;OUT->p.cumOut;DEVIATION->p.ahChange?.let{a->p.integratedAh?.let{a-it}}
     })?.takeIf{it.isFinite()}
