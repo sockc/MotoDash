@@ -31,6 +31,8 @@ internal class NiuControlGrant(val token:String,val enabled:Boolean,val actions:
     override fun toString()="NiuControlGrant(redacted)"
 }
 internal data class NiuControlOutcome(val state:NiuControlState,val resolved:Boolean=false,val diagnostic:NiuControlDiagnostic?=null)
+/** Local bridge capability response is never a live owner/vehicle safety proof. */
+internal data class NiuControlCapabilities(val actions:Set<NiuControlAction>,val localAuthorization:Boolean?,val ownerVerified:Boolean?,val blocked:Boolean?,val responseMs:Long)
 internal data class NiuControlReceipt(val requestId:String,val action:NiuControlAction,val state:NiuControlState,val resolved:Boolean=false,val at:Long=System.currentTimeMillis()){
     val unresolved get()=!resolved&&state in setOf(NiuControlState.PENDING,NiuControlState.ACCEPTED,NiuControlState.UNKNOWN)
     val label get()=if(resolved&&state==NiuControlState.UNKNOWN)"结果未知 · 已现场核对" else state.label
@@ -142,11 +144,16 @@ internal object NiuControlClient{
         require(NiuCloudPolicy.validEndpoint(URI(b.endpoint).resolve("/").toString())==b.endpoint&&b.cloudVehicle.matches(Regex("[0-9a-f]{64}")))
         return b.endpoint.substringBeforeLast("/status")+"/control/"+b.cloudVehicle+"/"+tail
     }
-    suspend fun capabilities(b:NiuCloudBinding,token:String):Set<NiuControlAction>{
+    fun decodeCapabilities(j:JSONObject,elapsed:Long):NiuControlCapabilities{
+        require(j.opt("ok")==true)
+        val a=if(j.opt("enabled")==true)j.getJSONArray("actions")else null
+        val actions=if(a==null)emptySet()else (0 until a.length()).mapNotNull{NiuControlAction.parse(a.getString(it))}.toSet()
+        return NiuControlCapabilities(actions,j.opt("localAuthorization") as? Boolean,j.opt("ownerVerified") as? Boolean,j.opt("blocked") as? Boolean,elapsed.coerceAtLeast(0))
+    }
+    suspend fun capabilities(b:NiuCloudBinding,token:String):NiuControlCapabilities{
+        val start=SystemClock.elapsedRealtime()
         val j=request(b,token,"capabilities",null)
-        if(j.opt("enabled")!=true)return emptySet()
-        val a=j.getJSONArray("actions")
-        return (0 until a.length()).mapNotNull{NiuControlAction.parse(a.getString(it))}.toSet()
+        return decodeCapabilities(j,SystemClock.elapsedRealtime()-start)
     }
     suspend fun prepare(b:NiuCloudBinding,g:NiuControlGrant,action:NiuControlAction,id:String,admit:()->Boolean={true}):NiuControlChallenge{
         require(g.enabled&&action in g.actions&&NiuControlPolicy.validId(id))

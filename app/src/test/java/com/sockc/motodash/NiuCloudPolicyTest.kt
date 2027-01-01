@@ -36,4 +36,14 @@ class NiuCloudPolicyTest{
         assertEquals(3600,NiuCloudPolicy.delaySeconds(99,99999))
         assertEquals(60,NiuCloudPolicy.interval(1))
     }
+    @Test fun pendingIsNotAuthorizationFailureOrOrdinaryBackoff(){
+        assertTrue(NiuCloudPolicy.pendingResponse(202,null))
+        assertTrue(NiuCloudPolicy.pendingResponse(503,"refresh_pending"))
+        assertFalse(NiuCloudPolicy.pendingResponse(503,"upstream_unavailable"))
+        assertFalse(NiuCloudPolicy.pendingResponse(401,"refresh_pending"))
+        assertEquals(2,NiuCloudPolicy.pendingDelaySeconds(2,1))
+        assertEquals(300,NiuCloudPolicy.pendingDelaySeconds(99999,1))
+        assertTrue(NiuCloudPolicy.pendingDelaySeconds(2,4)>=2)
+    }
+
 }

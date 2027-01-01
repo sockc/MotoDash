@@ -150,4 +150,14 @@ class NiuControlContractTest{
         assertNull(NiuControlStore.diagnostic(c,binding()))
     }
 
+    @Test fun rc72CapabilitiesAreLocalOnlyAndKeepIndependentActionPolicy(){
+        val j=JSONObject().put("ok",true).put("enabled",true).put("localAuthorization",true)
+            .put("ownerVerified",false).put("blocked",true).put("actions",org.json.JSONArray(listOf("acc_on","seat","unverified_action")))
+        val r=NiuControlClient.decodeCapabilities(j,24)
+        assertEquals(setOf(NiuControlAction.ON,NiuControlAction.SEAT),r.actions)
+        assertEquals(true,r.localAuthorization);assertEquals(false,r.ownerVerified);assertEquals(true,r.blocked);assertEquals(24L,r.responseMs)
+        val disabled=NiuControlClient.decodeCapabilities(j.put("enabled",false),3)
+        assertTrue(disabled.actions.isEmpty())
+    }
+
 }

@@ -44,12 +44,13 @@ private suspend fun saveControlDiagnostic(c:android.content.Context,b:NiuCloudBi
     val visible by MonitorService.phoneVisible.collectAsState()
     var token by remember(binding.generation){mutableStateOf("")}
     var tested by remember(binding.generation){mutableStateOf<Set<NiuControlAction>?>(null)}
+    var capability by remember(binding.generation){mutableStateOf<NiuControlCapabilities?>(null)}
     var note by remember(binding.generation){mutableStateOf<String?>(null)}
     var clear by remember(binding.generation){mutableStateOf(false)}
     var busy by remember(binding.generation){mutableStateOf(false)}
     var task by remember(binding.generation){mutableStateOf<Job?>(null)}
     val work=rememberCoroutineScope()
-    LaunchedEffect(visible,revision,binding.generation){if(!visible){task?.cancel();token="";tested=null}}
+    LaunchedEffect(visible,revision,binding.generation){if(!visible){task?.cancel();token="";tested=null;capability=null}}
     fun current()=controlScopeCurrent(c,binding,revision)
     fun save(g:NiuControlGrant){
         if(busy||!current())return
@@ -66,26 +67,30 @@ private suspend fun saveControlDiagnostic(c:android.content.Context,b:NiuCloudBi
     HorizontalDivider()
     Text("云端控车",fontSize=16.sp,modifier=Modifier.testTag("cloud-control-settings"))
     Text("独立授权；仅手机现场操作。车况不满足安全条件时服务器拒绝执行。",fontSize=12.sp)
-    OutlinedTextField(token,{token=it;tested=null},label={Text("独立控车访问凭据")},visualTransformation=PasswordVisualTransformation(),
+    OutlinedTextField(token,{token=it;tested=null;capability=null},label={Text("独立控车访问凭据")},visualTransformation=PasswordVisualTransformation(),
         enabled=!busy,singleLine=true,modifier=Modifier.fillMaxWidth().testTag("cloud-control-token"))
     val effectiveToken=token.takeIf{it.isNotEmpty()}?:grant?.token.orEmpty()
     OutlinedButton({
         val candidate=effectiveToken
-        tested=null;busy=true;note=null
+        tested=null;capability=null;busy=true;note=null
         task=work.launch{
             try{
                 if(!current())return@launch
                 if(!withContext(Dispatchers.IO){controlExactScope(c,binding,revision)})return@launch
-                val actions=NiuControlClient.capabilities(binding,candidate)
+                val result=NiuControlClient.capabilities(binding,candidate)
                 if(!current())return@launch
-                tested=actions
+                capability=result;tested=result.actions
                 saveControlDiagnostic(c,binding,NiuControlDiagnostic(NiuControlStage.CAPABILITIES))
-                note=if(actions.isEmpty())"服务器未启用该车辆控车能力" else "接口核验通过："+actions.joinToString(" · "){it.title}
+                note=if(result.actions.isEmpty())"服务器未启用该车辆控车能力" else "能力已读取："+result.actions.joinToString(" · "){it.title}
             }catch(e:CancellationException){throw e}
             catch(e:Exception){val f=e as? NiuControlFailure;note=f?.userLabel?:"连接测试失败";saveControlDiagnostic(c,binding,f?.diagnostic?:NiuControlDiagnostic(NiuControlStage.CAPABILITIES))}
             finally{busy=false}
         }
     },enabled=visible&&!busy&&NiuControlPolicy.validToken(effectiveToken,binding.token),modifier=Modifier.fillMaxWidth().testTag("cloud-control-test")){Text(if(busy)"处理中…" else "测试控车接口 / 能力")}
+    capability?.let{result->
+        Text("能力查询耗时：${cloudDuration(result.responseMs)} · "+(if(result.localAuthorization==true&&result.ownerVerified==false)"服务器本地授权（现场提交时核验车主）" else "不代替现场安全复核"),fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.testTag("control-capability-duration"))
+        if(result.blocked==true)Text("服务器存在未决控车 · 需本人现场核对",fontSize=12.sp,color=MaterialTheme.colorScheme.error)
+    }
     if(tested?.isNotEmpty()==true&&NiuControlPolicy.validToken(effectiveToken,binding.token)){
         Button({val t=effectiveToken;save(NiuControlGrant(t,false,emptySet()));token="";note="控车授权已保存（默认关闭）"},
             enabled=!busy&&visible,modifier=Modifier.fillMaxWidth()){Text("保存控车授权（默认关闭）")}
@@ -112,7 +117,7 @@ private suspend fun saveControlDiagnostic(c:android.content.Context,b:NiuCloudBi
     local?.diagnostic?.let{Text(it.detail(),fontSize=12.sp,modifier=Modifier.testTag("cloud-control-diagnostic"),color=MaterialTheme.colorScheme.onSurfaceVariant)}
     note?.let{Text(it,fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)}
     if(clear)AlertDialog(onDismissRequest={clear=false},title={Text("清除本车控车授权？")},text={Text("删除本机独立控车凭据及权限，不影响只读接口。服务器授权需在 VPS 独立撤销。未决执行记录保留。")},
-        confirmButton={TextButton({clear=false;task=work.launch{withContext(Dispatchers.IO){NiuCloudStore.ifCurrent(c,binding){NiuControlStore.remove(c,binding)}};tested=null;token=""}}){Text("清除")}},
+        confirmButton={TextButton({clear=false;task=work.launch{withContext(Dispatchers.IO){NiuCloudStore.ifCurrent(c,binding){NiuControlStore.remove(c,binding)}};tested=null;capability=null;token=""}}){Text("清除")}},
         dismissButton={TextButton({clear=false}){Text("取消")}})
 }
 
@@ -130,6 +135,7 @@ private suspend fun saveControlDiagnostic(c:android.content.Context,b:NiuCloudBi
     val revision by AssetCatalogService.revision.collectAsState()
     val stateMap by NiuCloudRuntime.states.collectAsState()
     val read=stateMap[b.generation]
+    val bindingVerified=read?.authPaused!=true
     val currentRead=read?.read?.takeIf{r->receipts==null||(r.reportAt?:0L)>=receipts.at}
     val badge=niuPowerBadge(currentRead,receipts,System.currentTimeMillis(),read?.cached!=false)
     val power=badge.actual
@@ -143,11 +149,12 @@ private suspend fun saveControlDiagnostic(c:android.content.Context,b:NiuCloudBi
     var task by remember{mutableStateOf<Job?>(null)}
     val latestSafe by rememberUpdatedState(!NiuControlPolicy.localConflict(data.d,SystemClock.elapsedRealtime(),VehicleMotion.assess(SystemClock.elapsedRealtime()).possibleMotion()))
     val latestEnabled by rememberUpdatedState(g.enabled)
-    val safe=visible&&latestSafe&&controlLocallySafe(c,b,revision)
+    val latestBindingVerified by rememberUpdatedState(bindingVerified)
+    val safe=visible&&latestSafe&&bindingVerified&&controlLocallySafe(c,b,revision)
     LaunchedEffect(visible,revision,safe){
         if(!safe){chooser=false;challenge=null;confirmNearby=false;task?.cancel()}
     }
-    fun admitted(rev:Long)=latestSafe&&latestEnabled&&controlLocallySafe(c,b,rev)
+    fun admitted(rev:Long)=latestSafe&&latestEnabled&&latestBindingVerified&&NiuCloudRuntime.states.value[b.generation]?.authPaused!=true&&controlLocallySafe(c,b,rev)
     fun prepare(action:NiuControlAction){
         if(!safe||busy||receipts?.unresolved==true||action !in g.actions)return
         val rev=revision
@@ -217,7 +224,7 @@ private suspend fun saveControlDiagnostic(c:android.content.Context,b:NiuCloudBi
             {when(power){true->prepare(NiuControlAction.OFF);false->prepare(NiuControlAction.ON);null->chooser=true}},
             {prepare(NiuControlAction.SEAT)},onDetails)
         if(busy)Text(phase+" · 请勿重复操作",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        if(!safe)Text("骑行、充电、车机连接或车辆身份变化时禁止控车",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        if(!safe)Text(if(!bindingVerified)"云端绑定已暂停 · 重新核验后才能控车" else "骑行、充电、车机连接或车辆身份变化时禁止控车",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
         receipts?.let{r->
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 Text(r.action.title+" · "+r.label,Modifier.weight(1f),fontSize=11.sp)
