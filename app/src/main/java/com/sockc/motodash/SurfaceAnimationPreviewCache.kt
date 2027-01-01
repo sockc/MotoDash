@@ -26,6 +26,7 @@ internal data class SurfaceAnimationPreviewStats(
 )
 internal object SurfaceAnimationPreviewDiagnostics{
     private var stats=SurfaceAnimationPreviewStats()
+    private val measured=SurfaceAnimationPreviewMeasurements()
     @Synchronized fun snapshot()=stats
     @Synchronized internal fun thumbnailHit(){stats=stats.copy(thumbnailHits=stats.thumbnailHits+1)}
     @Synchronized internal fun thumbnailMiss(){stats=stats.copy(thumbnailMisses=stats.thumbnailMisses+1)}
@@ -36,11 +37,40 @@ internal object SurfaceAnimationPreviewDiagnostics{
     @Synchronized internal fun wallpaperHit(){stats=stats.copy(wallpaperHits=stats.wallpaperHits+1)}
     @Synchronized internal fun wallpaperDecoded(cost:Long){stats=stats.copy(wallpaperDecodes=stats.wallpaperDecodes+1,lastDecodeMs=cost)}
     @Synchronized internal fun failed(){stats=stats.copy(failures=stats.failures+1)}
-    @Synchronized fun frame(costMillis:Long){val cost=costMillis.coerceAtLeast(0);stats=stats.copy(previewFrames=stats.previewFrames+1,lastFrameMs=cost,peakFrameMs=maxOf(stats.peakFrameMs,cost))}
-    fun report():String=snapshot().let{
-        "缩略图 hit=${it.thumbnailHits} miss=${it.thumbnailMisses} render=${it.thumbnailRenders} bytes=${it.thumbnailBytes} ms=${it.lastRenderMs}\n"+
-        "FX hit=${it.spriteHits} decode=${it.spriteDecodes} bytes=${it.spriteBytes} wallHit=${it.wallpaperHits} wallDecode=${it.wallpaperDecodes} decodeMs=${it.lastDecodeMs}\n"+
-        "预览帧=${it.previewFrames} ms=${it.lastFrameMs} peakMs=${it.peakFrameMs} failures=${it.failures}"
+    @Synchronized fun measurementSnapshot()=measured.snapshot()
+    @Synchronized fun pageOpen(expectedThumbnails:Int=0)=measured.pageOpen(SystemClock.elapsedRealtime(),expectedThumbnails)
+    @Synchronized fun pageClose(token:Long)=measured.pageClose(token,SystemClock.elapsedRealtime())
+    @Synchronized fun thumbnailGeneration(token:Long,expected:Int)=measured.thumbnailGeneration(token,expected,SystemClock.elapsedRealtime())
+    @Synchronized fun thumbnailReady(token:Long,key:String,generation:Long?=null)=
+        measured.thumbnailReady(token,key,generation,SystemClock.elapsedRealtime())
+    @Synchronized fun motion(active:Boolean,budgetMillis:Long?=null)=measured.motion(active,budgetMillis)
+    @Synchronized fun frame(costMillis:Long,atMillis:Long=(SystemClock.elapsedRealtime()-costMillis.coerceAtLeast(0)).coerceAtLeast(0),budgetMillis:Long?=null,moving:Boolean=true){
+        val cost=costMillis.coerceAtLeast(0)
+        measured.frame(cost,atMillis,budgetMillis,moving)
+        if(moving)stats=stats.copy(previewFrames=stats.previewFrames+1,lastFrameMs=cost,peakFrameMs=maxOf(stats.peakFrameMs,cost))
+    }
+    @Synchronized fun task(delta:Int){
+        if(delta>0)repeat(delta){measured.operationStarted()}
+        if(delta<0)repeat(-delta){measured.operationFinished(SystemClock.elapsedRealtime())}
+    }
+    @Synchronized private fun operationStart(){measured.operationStarted()}
+    @Synchronized private fun operationFinish(cancelled:Boolean){measured.operationFinished(SystemClock.elapsedRealtime(),cancelled)}
+    internal suspend fun <T> operation(block:suspend ()->T):T{
+        operationStart()
+        var cancelled=false
+        try{return block()}catch(e:CancellationException){cancelled=true;throw e}
+        finally{operationFinish(cancelled)}
+    }
+    @Synchronized fun report():String{
+        val s=stats;val m=measured.snapshot()
+        fun ms(value:Long?)=value?.let{"${it}ms"}?:"—"
+        fun decimal(value:Double?)=value?.let{String.format(java.util.Locale.ROOT,"%.1f",it)}?:"—"
+        return "页面=${if(m.pageToken==0L)"未进入" else if(m.pageVisible)"显示中" else "已离开"} · 首次预览=${ms(m.pageFirstPreviewMs)} · 首张=${ms(m.pageFirstThumbnailMs)} · 初始全部=${ms(m.pageAllInitialThumbnailsMs)}\n"+
+            "当前缩略图=${m.thumbnailsReady}/${m.thumbnailsExpected} 首张=${ms(m.firstThumbnailMs)} 全部=${ms(m.allThumbnailsMs)} hit=${s.thumbnailHits} miss=${s.thumbnailMisses} render=${s.thumbnailRenders} cacheLastBytes=${s.thumbnailBytes} renderMs=${s.lastRenderMs}\n"+
+            "FX hit=${s.spriteHits} decode=${s.spriteDecodes} cacheLastBytes=${s.spriteBytes} wallHit=${s.wallpaperHits} wallDecode=${s.wallpaperDecodes} decodeMs=${s.lastDecodeMs}\n"+
+            "手机实际绘制（最近${m.frameSamples}帧，${if(m.moving)"动态" else "暂停/静态"}） FPS=${decimal(m.renderedFps)} avgMs=${decimal(m.meanFrameMs)} maxMs=${m.maxFrameMs?:"—"} p95Ms=${m.p95FrameMs?:"—"} 超时帧=${m.lateDraws} 估计错过目标帧=${m.estimatedMissedTargets}\n"+
+            "任务=${m.activeOperations} 峰值=${m.peakOperations} started=${m.operationsStarted} finished=${m.operationsFinished} cancelled=${m.operationsCancelled} 离页任务退出=${ms(m.drainAfterCloseMs)} failures=${s.failures}\n"+
+            "FPS 为手机预览 Canvas 实际绘制频率，错过目标帧按间隔估算；不代表车机或系统合成器帧率。缓存字节为最近一次记录。"
     }
 }
 
@@ -89,7 +119,7 @@ internal class SurfaceAnimationPreviewAssets{
         geometry.viewport()?.let{sprite(context,it,scene)}
     suspend fun sprite(context:Context,viewport:SurfaceViewport,scene:SurfaceAnimationScene):Bitmap?=
         spriteRect(viewport,scene)?.let{sprite(context,it)}
-    internal suspend fun sprite(context:Context,vehicle:ProbeRect):Bitmap?=withContext(Dispatchers.IO){
+    internal suspend fun sprite(context:Context,vehicle:ProbeRect):Bitmap?=SurfaceAnimationPreviewDiagnostics.operation{withContext(Dispatchers.IO){
         lock.withLock{
             coroutineContext.ensureActive()
             val w=vehicle.width;val h=vehicle.height
@@ -128,8 +158,8 @@ internal class SurfaceAnimationPreviewAssets{
             catch(_:Exception){SurfaceAnimationPreviewDiagnostics.failed();null}
             catch(_:OutOfMemoryError){SurfaceAnimationPreviewDiagnostics.failed();null}
         }
-    }
-    suspend fun wallpaper(context:Context,day:Boolean,revision:Long):Bitmap?=withContext(Dispatchers.IO){
+    }}
+    suspend fun wallpaper(context:Context,day:Boolean,revision:Long):Bitmap?=SurfaceAnimationPreviewDiagnostics.operation{withContext(Dispatchers.IO){
         lock.withLock{
             coroutineContext.ensureActive()
             val key=day to revision
@@ -159,7 +189,7 @@ internal class SurfaceAnimationPreviewAssets{
             catch(_:Exception){SurfaceAnimationPreviewDiagnostics.failed();null}
             catch(_:OutOfMemoryError){SurfaceAnimationPreviewDiagnostics.failed();null}
         }
-    }
+    }}
 }
 
 /** Small static thumbnails only. No animation timer, no capture, no DB query.
@@ -176,7 +206,7 @@ internal class SurfaceAnimationThumbnailCache(
     private val paint by lazy { Paint(Paint.FILTER_BITMAP_FLAG) }
     init{require(maxBytes>0)}
     suspend fun render(context:Context,geometry:SurfaceGeometry,scene:SurfaceAnimationScene,day:Boolean,
-                       options:SurfaceAnimationOptions,dashboard:SurfaceOptions,wallpaper:Bitmap?,wallpaperRevision:Long,wall:Long):Bitmap?=withContext(Dispatchers.Default){
+                       options:SurfaceAnimationOptions,dashboard:SurfaceOptions,wallpaper:Bitmap?,wallpaperRevision:Long,wall:Long):Bitmap?=SurfaceAnimationPreviewDiagnostics.operation{withContext(Dispatchers.Default){
         lock.withLock{
             coroutineContext.ensureActive()
             val g=SurfaceAnimationPreviewBudget.sourceGeometry(geometry)?:return@withLock null
@@ -224,5 +254,5 @@ internal class SurfaceAnimationThumbnailCache(
             catch(_:Exception){SurfaceAnimationPreviewDiagnostics.failed();null}
             catch(_:OutOfMemoryError){SurfaceAnimationPreviewDiagnostics.failed();null}
         }
-    }
+    }}
 }
