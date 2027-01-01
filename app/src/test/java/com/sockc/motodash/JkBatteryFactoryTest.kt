@@ -50,6 +50,10 @@ class JkBatteryFactoryTest {
         assertTrue(UnifiedBatteryStatus.reported(b).contains("告警·保护状态未知"))
         val partial=JkBatteryFactory.from(live().copy(temperatureDataComplete=false,temperatures=listOf(79.0),mosTemperature=null))!!
         assertNull(partial.maxTemperature)
+        val independentMos=JkBatteryFactory.from(live().copy(temperatureDataComplete=false,temperatures=listOf(26.0),mosTemperature=35.0))!!
+        assertNull(independentMos.maxTemperature)
+        assertEquals(35,independentMos.mosTemperature)
+        assertEquals(35,independentMos.observedMaxTemperature)
         assertTrue(Reminder.TEMP in ReminderEngine.conditions(partial,RidePreferences(temperatureC=60)))
     }
 
@@ -74,6 +78,7 @@ class JkBatteryFactoryTest {
         assertNull(JkBatteryFactory.from(live().copy(current=100000.0)))
         assertNull(JkBatteryFactory.from(live().copy(voltage=655.35)))
         assertNull(JkBatteryFactory.from(live().copy(voltage=100.0)))
+        assertNull(JkBatteryFactory.from(live().copy(voltage=18.0)))
         assertNull(JkBatteryFactory.from(live().copy(cells=listOf(0,3750,3750,3750))))
         assertNull(JkBatteryFactory.from(live().copy(cellMask=0x1dL)))
         assertNull(JkBatteryFactory.from(live().copy(protectionMask=1L shl 18)))

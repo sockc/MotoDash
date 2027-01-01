@@ -344,7 +344,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
                 Text((if(selected?.estimated==true&&soc!=null)"≈" else "")+fmt(soc,if(selected?.estimated==true)1 else 0)+"%",fontSize=26.sp,fontWeight=FontWeight.Bold,color=socTone)
                 if(detailed)Column(horizontalAlignment=Alignment.End){
-                    Text("剩余容量 / 总容量",fontSize=11.sp,color=muted)
+                    Text(if(b?.family==BmsFamily.JK)if(selected?.estimated==true)"剩余 / 估算总容量" else "剩余 / BMS 满充容量" else "剩余容量 / 总容量",fontSize=11.sp,color=muted)
                     Text(fmt(remaining,1)+" / "+fmt(capacity,1)+" Ah",fontSize=16.sp,fontWeight=FontWeight.SemiBold,color=socTone)
                 }else Text(fmt(remaining)+" / "+fmt(capacity)+" Ah",fontSize=14.sp,color=socTone)
             }
@@ -448,7 +448,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     temperatures.chunked(3).forEach{row->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
         row.forEach{(label,value)->Metric(label,"$value °C",Modifier.weight(1f),metricToneColor(alert(value.toDouble(),if(label=="MOS")SurfaceMetric.MOS else SurfaceMetric.TEMP)))};repeat(3-row.size){Spacer(Modifier.weight(1f))}
     }}
-    Text("最高温度 "+(b.maxTemperature?.bmsTemperatureText()?:"—"),fontSize=12.sp,color=muted)
+    Text(if(b.family==BmsFamily.JK&&b.jk?.temperatureDataComplete!=true)"部分温度未知 · 最高温度 —" else "最高温度 "+(b.maxTemperature?.bmsTemperatureText()?:"—"),fontSize=12.sp,color=muted)
     HorizontalDivider()
     Text("运行状态",fontWeight=FontWeight.Bold)
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
@@ -1578,7 +1578,7 @@ internal fun summarizeRecord(raw:String):RecordSummary{
     CompactMetricGroup{
         CompactMetric("BMS 报告 SOH",b?.counters?.soh?.let{"$it%"}?:"—",Modifier.weight(1f),mint)
         CompactMetric("配置额定",fmt(rated,1)+" Ah",Modifier.weight(1f))
-        CompactMetric("BMS 报告容量",fmt(b?.capacity,1)+" Ah",Modifier.weight(1f))
+        CompactMetric(if(b?.family==BmsFamily.JK)"BMS 满充容量" else "BMS 报告容量",fmt(b?.capacity,1)+" Ah",Modifier.weight(1f))
     }
     CompactMetricGroup{
         CompactMetric("剩余容量",fmt(b?.remaining,2)+" Ah",Modifier.weight(1f))
@@ -2672,7 +2672,7 @@ private data class AnomalyListItem(val anomaly:BatteryAnomaly?=null,val alarm:Al
     val trustedMedian=if(credible.size>=3)CapacityAnalysis.median(credible.map{it.estimatedAh}) else null
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
         StatsMetric("配置额定容量",fmt(p.ratedAh)+" Ah",Modifier.weight(1f))
-        StatsMetric("BMS 报告容量",fmt(b?.capacity)+" Ah",Modifier.weight(1f))
+        StatsMetric(if(b?.family==BmsFamily.JK)"BMS 满充容量" else "BMS 报告容量",fmt(b?.capacity)+" Ah",Modifier.weight(1f))
     }
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
         StatsMetric("BMS 剩余容量",fmt(b?.remaining)+" Ah",Modifier.weight(1f))
@@ -3854,7 +3854,7 @@ private fun writeChargeCosts(w:java.io.Writer,rows:List<SessionRecord>,bills:Map
             appendLine("MotoDash 电池检测报告")
             appendLine("电池 "+pack?.takeLast(8)+" · "+(if(live)"实时读取" else "历史快照")+" · "+(stamp?.let{formatBatteryTime(it)}?:"时间未知"))
             appendLine("SOC "+battery.soc+"% · "+fmt(battery.voltage,2)+" V · "+fmt(battery.current,2)+" A")
-            appendLine("剩余 "+fmt(battery.remaining,3)+" Ah · BMS报告容量 "+fmt(battery.capacity,3)+" Ah · 配置额定 "+fmt(prefs.ratedAh,2)+" Ah")
+            appendLine("剩余 "+fmt(battery.remaining,3)+" Ah · "+(if(battery.family==BmsFamily.JK)"BMS 满充容量 " else "BMS报告容量 ")+fmt(battery.capacity,3)+" Ah · 配置额定 "+fmt(prefs.ratedAh,2)+" Ah")
             appendLine("单体 "+cells.size+" 串 · 最低 "+(cells.minOrNull()?:"—")+" mV · 最高 "+(cells.maxOrNull()?:"—")+" mV · 压差 "+battery.delta+" mV")
             appendLine("温度 "+(battery.temperatures.takeIf{it.isNotEmpty()}?.joinToString("/")?.let{"$it °C"}?:"—")+" · MOS "+(battery.mosTemperature?.bmsTemperatureText()?:"—"))
             appendLine("BMS报告 SOH "+(counters.soh?.let{"$it%"}?:"—")+" · 累计充入 "+fmt(counters.chargeAh,3)+" / 放出 "+fmt(counters.dischargeAh,3)+" Ah")

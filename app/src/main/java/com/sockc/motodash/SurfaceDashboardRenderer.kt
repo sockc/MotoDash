@@ -113,13 +113,13 @@ class SurfaceDashboardRenderer{
                     if(vertical){
                         val t=band.top+i*unit;val l=band.left.toFloat()
                         SurfaceMetricIcons.draw(c,m,l+unit*.55f,t+unit*.51f,unit*.68f,p.muted)
-                        text(m.label,l+ww*.32f,t+unit*.72f,unit*.68f,ww*.42f,p.muted)
+                        text(m.displayLabel(v),l+ww*.32f,t+unit*.72f,unit*.68f,ww*.42f,p.muted)
                         text(m.value(v),l+ww*.76f,t+unit*.72f,unit*.76f,ww*.45f,metricColor(m,v,options,p),true)
                         hit(group,i,l,t,band.right.toFloat(),t+unit)
                     }else{
                         val l=band.left+i*unit;val mid=l+unit/2
                         SurfaceMetricIcons.draw(c,m,l+unit*.10f,band.top+hh*.25f,min(hh*.24f,unit*.12f),p.muted)
-                        text(m.label,mid+unit*.07f,band.top+hh*.33f,min(hh*.25f,unit*.20f),unit*.76f,p.muted)
+                        text(m.displayLabel(v),mid+unit*.07f,band.top+hh*.33f,min(hh*.25f,unit*.20f),unit*.76f,p.muted)
                         text(m.value(v),mid,band.top+hh*.76f,min(hh*.40f,unit*.26f),unit*.94f,metricColor(m,v,options,p),true)
                         hit(group,i,l,band.top.toFloat(),l+unit,band.bottom.toFloat())
                     }
@@ -234,7 +234,7 @@ class SurfaceDashboardRenderer{
                     val labelSize=if(wide)statLabel else min(rh*.32f,statW*.17f)
                     val valueSize=if(wide)min(h*.070f,statW*.26f) else min(rh*.43f,statW*.26f)
                     SurfaceMetricIcons.draw(c,m,l+statW*.10f,top+rh*.24f,min(rh*.25f,statW*.13f),p.muted)
-                    text(m.label,cx+statW*.07f,top+rh*.33f,labelSize,statW*.75f,p.muted)
+                    text(m.displayLabel(v),cx+statW*.07f,top+rh*.33f,labelSize,statW*.75f,p.muted)
                     val partial=m==SurfaceMetric.TRIP_EFF&&v.tripKmPerAh!=null&&v.surfaceTrip?.estimated==true
                     text((if(partial)"≈" else "")+m.value(v),cx,top+rh*.78f,valueSize,statW*.92f,if(partial)p.amber else metricColor(m,v,options,p),true)
                 }
@@ -248,7 +248,7 @@ class SurfaceDashboardRenderer{
                 hit(SurfaceFieldGroup.BOTTOM,0,x+margin,top,x+leftWidth-margin,bottom)
                 val capacity=if(v.remaining!=null&&v.capacity!=null)(if(v.capacityEstimated)"≈"else "")+fmt(v.remaining,1)+" / "+fmt(v.capacity,1)+" Ah" else "—"
                 SurfaceMetricIcons.draw(c,options.bottomMetric,x+leftWidth*.09f,top+(bottom-top)*.34f,min((bottom-top)*.32f,leftWidth*.07f),p.muted)
-                text(if(options.bottomMetric==SurfaceMetric.REMAIN)"剩余容量  "+capacity else options.bottomMetric.label+"  "+options.bottomMetric.value(v),x+leftWidth*.55f,top+(bottom-top)*.48f,min(h*.048f,leftWidth*.052f),leftWidth*.80f,metricColor(options.bottomMetric,v,options,p),true)
+                text(if(options.bottomMetric==SurfaceMetric.REMAIN)"剩余容量  "+capacity else options.bottomMetric.displayLabel(v)+"  "+options.bottomMetric.value(v),x+leftWidth*.55f,top+(bottom-top)*.48f,min(h*.048f,leftWidth*.052f),leftWidth*.80f,metricColor(options.bottomMetric,v,options,p),true)
                 val barL=x+2*margin;val barR=x+leftWidth-2*margin
                 val barTop=top+(bottom-top)*.65f;val barBottom=top+(bottom-top)*.82f
                 panel(barL,barTop,barR,barBottom,p.line)
@@ -260,7 +260,7 @@ class SurfaceDashboardRenderer{
                 val detailW=(rw-3*margin)/2
                 val rows=SurfaceMetricGrid.rows(y+margin,body.bottom-margin,margin,4,criticalBounds.top)
                 val rowH=rows.height
-                val data=options.wide.map{it.label to it.value(v)}
+                val data=options.wide.map{it.displayLabel(v) to it.value(v)}
                 data.forEachIndexed{i,pair->
                     val l=x+leftWidth+margin+(i%2)*(detailW+margin)
                     val top=rows.rowTop(i/2)
@@ -722,7 +722,7 @@ class SurfaceDashboardRenderer{
             val l=x+i*col;val rr=l+col;val cx=(l+rr)/2
             fieldHit?.invoke(SurfaceFieldHit(SurfaceFieldSlot(group,i),ProbeRect(l.toInt(),footerT.toInt(),rr.toInt(),footerB.toInt())))
             if(i>0)line(l,footerT+footerH*.18f,l,footerB-footerH*.16f,track)
-            text(m.label,cx,footerT+footerH*.34f,min(footerH*.23f,col*.14f),col*.95f,p.muted)
+            text(m.displayLabel(v),cx,footerT+footerH*.34f,min(footerH*.23f,col*.14f),col*.95f,p.muted)
             val labelSize=min(footerH*.34f,col*.205f)
             fieldIcon(m,l+col*.10f,footerT+footerH*.70f,min(col*.14f,footerH*.23f),if(m==SurfaceMetric.CURRENT||m==SurfaceMetric.VOLTAGE)cyan else p.muted)
             text(m.value(v),cx+col*.065f,footerT+footerH*.79f,labelSize,col*.77f,metricColor(m,v,o,p),true)
@@ -768,7 +768,7 @@ class SurfaceDashboardRenderer{
         var start=geometry.top;var end=geometry.bottom
         data class Item(val label:String,val value:String,val color:Int,val metric:SurfaceMetric?=null)
         fun item(label:String,value:String,color:Int=p.ink,metric:SurfaceMetric?=null)=Item(label,value,if(value=="—"||value=="未知")p.muted else color,metric)
-        fun m(metric:SurfaceMetric)=item(metric.label,metric.value(v),metricColor(metric,v,o,p),metric)
+        fun m(metric:SurfaceMetric)=item(metric.displayLabel(v),metric.value(v),metricColor(metric,v,o,p),metric)
         fun grid(items:List<Item>,preferred:Int){
             val cols=if(view in listOf(SurfaceView.RANGE_SUMMARY,SurfaceView.RANGE_SPEED))preferred else geometry.columns(preferred)
             val rows=(items.size+cols-1)/cols
@@ -837,7 +837,7 @@ class SurfaceDashboardRenderer{
                 v.soc?.coerceIn(0,100)?.takeIf{it>0}?.let{panel(x+g,start,x+g+(w-2*g)*it/100f,start+barH,metricColor(SurfaceMetric.SOC,v,o,p))}
                 start+=barH+g
                 fun mos(n:Int?)=when(n){0->"关闭";1->"开启";else->"未知"}
-                grid(listOf(m(SurfaceMetric.SOC),m(SurfaceMetric.REMAIN),item("额定容量",unit(v.ratedCapacity,1," Ah"),p.ink,SurfaceMetric.CAPACITY),item("可用能量",unit(v.energyKwh,2," kWh"),p.ink,SurfaceMetric.ENERGY),
+                grid(listOf(m(SurfaceMetric.SOC),m(SurfaceMetric.REMAIN),item(if(v.bmsFamily==BmsFamily.JK)"配置额定" else "额定容量",unit(v.ratedCapacity,1," Ah"),p.ink,SurfaceMetric.CAPACITY),item("可用能量",unit(v.energyKwh,2," kWh"),p.ink,SurfaceMetric.ENERGY),
                     m(SurfaceMetric.VOLTAGE),m(SurfaceMetric.CURRENT),item("实时功率",unit(v.power,2," kW"),tone(MetricColorEngine.power(v.power,o.powerLimit.toDouble(),o.dynamicColors),p),SurfaceMetric.PEAK),m(SurfaceMetric.DELTA),
                     m(SurfaceMetric.MIN),m(SurfaceMetric.MAX),item("平均单体",unit(v.averageCellV,3," V")),m(SurfaceMetric.TEMP),
                     m(SurfaceMetric.MOS),item("充电 MOS",mos(v.chargeMos)),item("放电 MOS",mos(v.dischargeMos)),item("均衡状态",v.balanceLabel?:"未知")),4)

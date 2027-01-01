@@ -26,7 +26,7 @@ internal object JkBatteryFactory {
         // number. Sparse/ambiguous masks cannot be represented as a dense list.
         if(live.cellMask!=(1L shl cells.size)-1L)return null
         val cellTotal=cells.sum()/1000.0
-        if(abs(cellTotal-live.voltage)>maxOf(5.0,cellTotal*0.25))return null
+        if(abs(cellTotal-live.voltage)>maxOf(2.0,cellTotal*0.10))return null
         val rawProtection=live.protectionMask
         val maxMask=if(live.variant==JkVariant.JK02_24S)0xffffL else 0xffffffffL
         if(rawProtection!=null&&rawProtection !in 0L..maxMask)return null
