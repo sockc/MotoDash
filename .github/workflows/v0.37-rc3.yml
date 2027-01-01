@@ -200,31 +200,13 @@ jobs:
             for item in RC73-cloud-detail-night.png RC73-cloud-detail-day.png; do adb pull "/sdcard/Download/MotoDashV182/$item" "theme-render/$item"; test -s "theme-render/$item"; done
             for scene in OFFLINE APPROACHING PREPARING RIDING TEMPORARY_STOP PARKED CHARGING CHARGE_PAUSED UNKNOWN light-riding narrow-largefont short-viewport RIDING-detail PARKED-detail CHARGING-detail; do f="RC830-$scene.png"; adb pull "/sdcard/Download/MotoDashV182/$f" "theme-render/$f"; test -s "theme-render/$f"; done
             # Separate fresh-install smoke check on CI emulator only, after upgrade and regression.
-            if adb shell pm list packages | grep -q '^package:com.sockc.motodash.test
+            if adb shell pm list packages | tr -d '\r' | grep -Fxq 'package:com.sockc.motodash.test'; then adb uninstall com.sockc.motodash.test; fi
             adb uninstall com.sockc.motodash
             adb install app/build/outputs/apk/debug/app-debug.apk
             adb shell dumpsys package com.sockc.motodash | grep 'versionCode=161'
             adb shell am start -W -n com.sockc.motodash/.MainActivity | tee "$RUNNER_TEMP/fresh-install.txt"
             grep -F 'Status: ok' "$RUNNER_TEMP/fresh-install.txt"
             sleep 2
-            adb shell run-as com.sockc.motodash test ! -e files/asset_rc8_review_upgrade_marker
-            adb shell pidof com.sockc.motodash
-      - uses: actions/upload-artifact@v4
-        with:
-          name: v0.37-rc3-real-render
-          path: theme-render/
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: v0.37-rc3-regression-test-report
-          path: app/build/reports/androidTests/connected/
-          if-no-files-found: warn
-; then adb uninstall com.sockc.motodash.test; fi
-            adb uninstall com.sockc.motodash
-            adb install app/build/outputs/apk/debug/app-debug.apk
-            adb shell dumpsys package com.sockc.motodash | grep 'versionCode=161'
-            adb shell am start -W -n com.sockc.motodash/.MainActivity
             adb shell run-as com.sockc.motodash test ! -e files/asset_rc8_review_upgrade_marker
             adb shell pidof com.sockc.motodash
       - uses: actions/upload-artifact@v4
