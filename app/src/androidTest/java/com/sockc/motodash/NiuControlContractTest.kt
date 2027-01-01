@@ -56,6 +56,22 @@ class NiuControlContractTest{
             assertNull(NiuControlStore.read(c,next))
         }finally{NiuCloudStore.remove(c,old.scope);NiuControlStore.remove(c,next)}
     }
+    @Test fun explicitVerifiedRebindRecoversCorruptCredentialWithoutDeletingHistory(){
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        val old=binding()
+        val next=NiuCloudBinding(UUID.randomUUID().toString(),old.scope,old.endpoint,old.token,old.cloudVehicle,old.slot,true,60)
+        val prefs=c.getSharedPreferences("niu_cloud_local_v1",Context.MODE_PRIVATE)
+        try{
+            assertTrue(NiuCloudStore.save(c,old))
+            val broken=JSONObject(prefs.getString(old.scope.key,"")!!).put("credential","not encrypted")
+            prefs.edit().putString(old.scope.key,broken.toString()).commit()
+            assertNull(NiuCloudStore.read(c,old.scope))
+            assertFalse(NiuCloudStore.replace(c,next,null){false})
+            assertTrue(NiuCloudStore.replace(c,next,null){true})
+            assertEquals(next.generation,NiuCloudStore.read(c,next.scope)?.generation)
+            assertFalse(NiuCloudStore.replace(c,old,null){true})
+        }finally{NiuCloudStore.remove(c,old.scope)}
+    }
     @Test fun durableUnknownAndDuplicateAdmission(){
         val c=InstrumentationRegistry.getInstrumentation().targetContext
         val b=binding()

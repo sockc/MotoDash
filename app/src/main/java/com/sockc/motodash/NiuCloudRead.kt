@@ -182,7 +182,11 @@ internal object NiuCloudStore{
         if(!admitted())return false
         val current=prefs(c).getString(b.scope.key,null)?.let{runCatching{JSONObject(it)}.getOrNull()}
         val observed=current?.takeIf{it.optString("witness")==b.scope.witness}?.optString("generation")
-        if(observed!=expectedGeneration)return false
+        if(observed!=expectedGeneration){
+            // Explicit verified rebind can recover an unreadable credential; never overwrite a newer usable grant.
+            if(expectedGeneration!=null||read(c,b.scope){false}!=null)return false
+        }
+        if(!admitted())return false
         return save(c,b).also{if(it)NiuCloudCache.clear(c,b.scope)}
     }
     @Synchronized fun removeBinding(c:Context,b:NiuCloudBinding):Boolean{
