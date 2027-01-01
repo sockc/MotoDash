@@ -94,13 +94,11 @@ internal class SurfaceAnimationController {
         if(r!=null){
             consumed=true;bootAt=null
             if(charge==null)return null
-            val est=if(charge==SurfaceAnimationScene.CHARGING)ChargingEstimate.compute(raw,d.speed,selected)else null
-            val bms=est?.bmsMinutes
-            val eta=(bms?:est?.constantCurrentMinutes)?.takeIf{it in 1..1440}
-            val source=if(eta==null)null else if(bms!=null)"BMS 估算" else "恒流参考"
+            // Shared scoped raw-BMS ETA; the selected Dash estimate is display-only.
+            val eta=if(charge==SurfaceAnimationScene.CHARGING)ChargeEtaProjection.project(d,pack,motion,now,wall)else null
             val totalEnd=if(charge==SurfaceAnimationScene.COMPLETE)r.end else wall
             return SurfaceAnimationFrame(charge,o,now,r.start,((totalEnd-r.start)/1000).takeIf{totalEnd>=r.start},
-                eta,SurfaceAnimationPolicy.estimateFinish(wall,eta),source,r.chargeAh,r.chargeWh,
+                eta?.minutes,eta?.finishWall,eta?.source,r.chargeAh,r.chargeWh,
                 charge==SurfaceAnimationScene.COMPLETE&&r.endSoc>=100&&raw?.soc==100,
                 liveData=live,effectiveSeconds=r.seconds.takeIf{it.isFinite()&&it>=0}?.toLong(),observedWall=wall)
         }
