@@ -466,8 +466,8 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
         val running=BmsFlags.labels(b.antWarning and BmsFlags.alarmMask.inv())
         Text("运行状态 · "+running.joinToString(" · ").ifEmpty{"无报告"},fontSize=12.sp,color=muted)
     }
-    Text("告警 · "+alarms.joinToString(" · "){it.substringAfter("·")}.ifEmpty{"未观测"},fontSize=12.sp,color=if(alarms.isNotEmpty())amber else muted)
-    Text("保护 · "+protections.joinToString(" · "){it.substringAfter("·")}.ifEmpty{"未观测"},fontSize=12.sp,color=if(protections.isNotEmpty())amber else muted)
+    Text(if(b.family==BmsFamily.JBD)"独立告警位 · 未提供" else "告警 · "+alarms.joinToString(" · "){it.substringAfter("·")}.ifEmpty{"未观测"},fontSize=12.sp,color=if(alarms.isNotEmpty())amber else muted)
+    Text("保护 · "+if(b.protectionKnown)protections.joinToString(" · "){it.substringAfter("·")}.ifEmpty{"未观测"} else "未知",fontSize=12.sp,color=if(protections.isNotEmpty())amber else muted)
     if(live&&observed.isNotEmpty())Text("请停车核对保护板告警或保护状态。",color=amber,fontSize=12.sp)
     HorizontalDivider()
     if(b.family==BmsFamily.JBD){Text("循环次数 · "+(b.jbd?.cycleCount?.toString()?:"—"),fontSize=12.sp);Text("累计充放电计数暂不可用",fontSize=12.sp,color=muted)}else{
@@ -2738,8 +2738,8 @@ private data class AnomalyListItem(val anomaly:BatteryAnomaly?=null,val alarm:Al
     }
     val observed=b?.let{UnifiedBatteryStatus.reported(it)}
     Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
-        Metric("当前告警",observed?.count{it.startsWith("告警·")}?.toString()?:"未知",Modifier.weight(1f))
-        Metric("当前保护",observed?.count{it.startsWith("保护·")}?.toString()?:"未知",Modifier.weight(1f))
+        Metric("当前告警",observed?.takeIf{b?.family==BmsFamily.ANT}?.count{it.startsWith("告警·")}?.toString()?:"未知",Modifier.weight(1f))
+        Metric("当前保护",observed?.takeIf{b?.protectionKnown==true}?.count{it.startsWith("保护·")}?.toString()?:"未知",Modifier.weight(1f))
         Metric("今日BMS触发",todayTriggers?.toString()?:"—",Modifier.weight(1f))
     }
     if(b==null)Text("BMS 离线 · 当前告警/保护未知",color=amber,fontSize=12.sp)
@@ -3842,7 +3842,7 @@ private fun writeChargeCosts(w:java.io.Writer,rows:List<SessionRecord>,bills:Map
             appendLine("单体 "+cells.size+" 串 · 最低 "+(cells.minOrNull()?:"—")+" mV · 最高 "+(cells.maxOrNull()?:"—")+" mV · 压差 "+battery.delta+" mV")
             appendLine("温度 "+(battery.temperatures.takeIf{it.isNotEmpty()}?.joinToString("/")?.let{"$it °C"}?:"—")+" · MOS "+(battery.mosTemperature?.bmsTemperatureText()?:"—"))
             appendLine("BMS报告 SOH "+(counters.soh?.let{"$it%"}?:"—")+" · 累计充入 "+fmt(counters.chargeAh,3)+" / 放出 "+fmt(counters.dischargeAh,3)+" Ah")
-            appendLine("观察告警："+UnifiedBatteryStatus.reported(battery).joinToString("、").ifEmpty{"未观察到"})
+            appendLine("观察告警/保护："+UnifiedBatteryStatus.reported(battery).joinToString("、").ifEmpty{if(battery.family==BmsFamily.JBD)"独立告警位未提供；保护 "+(if(battery.protectionKnown)"未观察到" else "未知") else "未观察到"})
             appendLine(if(last==null)"独立容量检测：暂无报告" else "最近容量检测 "+formatBatteryTime(last.end)+" · "+fmt(last.netAh,3)+" Ah · SOC "+last.startSoc+"→"+last.endSoc+"% · 覆盖 "+fmt(last.coverage*100,1)+"%")
             appendLine("仅汇总已有观测，非专业检测结论；缺失不补造，SOC/Ah校准不计真实充入，不能据一次快照认定电池健康。")
         }

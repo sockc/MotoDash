@@ -45,6 +45,18 @@ jobs:
         run: |
           git merge-base --is-ancestor 0c5c9171c3825e2f21f4b3a66627d8b7e3d4de59 HEAD
           git diff --exit-code 0c5c9171c3825e2f21f4b3a66627d8b7e3d4de59 HEAD -- app/src/main/java/com/sockc/motodash/NiuSpeedCandidate.kt app/src/main/java/com/sockc/motodash/SmartPresence.kt app/src/main/java/com/sockc/motodash/RootOps.java app/src/main/java/com/sockc/motodash/AssetActivationPolicy.kt
+      - name: Assert AA service lifecycle unchanged (family-safe display cache only)
+        run: |
+          python3 - <<'PYCODE'
+          import subprocess
+          from pathlib import Path
+          p=Path("app/src/main/java/com/sockc/motodash/MotoSurfaceCarService.kt")
+          base="0c5c9171c3825e2f21f4b3a66627d8b7e3d4de59"
+          source=subprocess.check_output(["git","show",base+":"+str(p)],text=True)
+          source=source.replace("if(snapshotPack!=pack||snapshotWasLive!=live||!live&&now-snapshotChecked>=3000)","if(snapshotPack!=pack||snapshotWasLive!=live||offlineSnapshot?.battery?.family?.let{it!=d.bmsFamily}==true||!live&&now-snapshotChecked>=3000)")
+          source=source.replace("BatterySnapshotStore.read(carContext,pack)","BatterySnapshotStore.read(carContext,pack,d.bmsFamily)")
+          assert source==p.read_text(),"Unexpected Android Auto service lifecycle change"
+          PYCODE
       - name: Compile and test
         run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Fixed release signature
