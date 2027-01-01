@@ -103,7 +103,16 @@ object AutoWake {
     @Volatile private var phoneAttempted=false
     private var manualStopAt:Long?=null
     private var phoneWait:PhoneWakeIdentity?=null
-    private data class PhoneWindow(val identity:PhoneWakeIdentity,val until:Long,val proximity:PresenceProximity=PresenceProximity(false))
+    private class PhoneWindow(val identity:PhoneWakeIdentity,val until:Long,var threshold:Int,var confirmMs:Long){
+        var proximity=PresenceProximity(false)
+        fun ensurePolicy(settings:SmartPresence.Settings){
+            val duration=settings.seconds*1000L
+            if(threshold!=settings.threshold||confirmMs!=duration){
+                threshold=settings.threshold;confirmMs=duration;proximity=PresenceProximity(false)
+            }
+        }
+        fun resetRadio(){proximity=PresenceProximity(false)}
+    }
     private var phoneWindow:PhoneWindow?=null
     private val phoneScope=CoroutineScope(SupervisorJob()+Dispatchers.Main)
     private var phoneLinkJob:Job?=null
@@ -194,15 +203,16 @@ object AutoWake {
         val actual=runCatching{r.device.address}.getOrNull()
         val at=r.timestampNanos/1_000_000L
         if(!PhoneWakeEvidencePolicy.validPacket(w.vehicle,actual,now,at,r.rssi))return
-        val settings=SmartPresence.settings(c)
-        window.proximity.sample(at,r.rssi,settings.threshold,settings.seconds*1000L)
+        val settings=SmartPresence.settings(c);window.ensurePolicy(settings)
+        window.proximity.sample(at,r.rssi,window.threshold,window.confirmMs)
         onPresenceEvidence(c)
     }
     private fun startPhoneWait(c:Context,w:PhoneWakeIdentity){
         if(phoneWait==w&&phoneWindow?.identity==w)return
         clearPhoneWait()
         phoneWait=w
-        val window=PhoneWindow(w,SystemClock.elapsedRealtime()+PhoneWakeEvidencePolicy.observationDuration(SmartPresence.settings(c).seconds))
+        val setting=SmartPresence.settings(c)
+        val window=PhoneWindow(w,SystemClock.elapsedRealtime()+PhoneWakeEvidencePolicy.observationDuration(setting.seconds),setting.threshold,setting.seconds*1000L)
         phoneWindow=window
         // Observe only the selected vehicle connection edge while this phone
         // entry is visible. No new GATT or root initialization is requested.
@@ -213,7 +223,15 @@ object AutoWake {
         }
         val acl=object:BroadcastReceiver(){
             override fun onReceive(context:Context,intent:Intent){
-                if(intent.action!=BluetoothDevice.ACTION_ACL_CONNECTED||phoneWait!=w||!bluetoothPermission(c))return
+                if(phoneWait!=w)return
+                if(intent.action==BluetoothAdapter.ACTION_STATE_CHANGED){
+                    if(intent.getIntExtra(BluetoothAdapter.EXTRA_STATE,-1) in setOf(BluetoothAdapter.STATE_OFF,BluetoothAdapter.STATE_TURNING_OFF)){
+                        window.resetRadio();stopPhoneScan(w)
+                        diagnostics.update{it.copy(phoneObservation="PHONE_RADIO_OFF",phoneBeaconFresh=false,phoneNearFresh=false,phoneEvidenceAtMs=null)}
+                    }
+                    return
+                }
+                if(intent.action!=BluetoothDevice.ACTION_ACL_CONNECTED||!bluetoothPermission(c))return
                 val device=runCatching{
                     if(Build.VERSION.SDK_INT>=33)intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE,BluetoothDevice::class.java)
                     else intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
@@ -222,7 +240,7 @@ object AutoWake {
                     onPresenceEvidence(c) // broadcast itself is never connection proof
             }
         }
-        runCatching{ContextCompat.registerReceiver(c,acl,IntentFilter(BluetoothDevice.ACTION_ACL_CONNECTED),ContextCompat.RECEIVER_EXPORTED)}
+        runCatching{ContextCompat.registerReceiver(c,acl,IntentFilter(BluetoothDevice.ACTION_ACL_CONNECTED).apply{addAction(BluetoothAdapter.ACTION_STATE_CHANGED)},ContextCompat.RECEIVER_EXPORTED)}
             .onSuccess{phoneAcl=c to acl}
         val review=object:Runnable{
             override fun run(){
@@ -241,7 +259,7 @@ object AutoWake {
                     return
                 }
                 val radio=runCatching{c.getSystemService(BluetoothManager::class.java)?.adapter?.isEnabled==true}.getOrDefault(false)
-                if(!radio){stopPhoneScan(w);diagnostics.update{it.copy(phoneObservation="PHONE_RADIO_OFF",phoneBeaconFresh=false,phoneNearFresh=false)}}
+                if(!radio){window.resetRadio();stopPhoneScan(w);diagnostics.update{it.copy(phoneObservation="PHONE_RADIO_OFF",phoneBeaconFresh=false,phoneNearFresh=false,phoneEvidenceAtMs=null)}}
                 else if(SmartPresence.phoneObservationRegistered(c,w.vehicle)){
                     stopPhoneScan(w);diagnostics.update{it.copy(phoneObservation="REUSE_PRESENCE_SCAN")}
                 }else if(phoneScan==null&&diagnostics.value.phoneObservation.let{!it.startsWith("PHONE_SCAN_FAILED")&&!it.startsWith("PHONE_SCAN_REJECTED")})
@@ -257,7 +275,7 @@ object AutoWake {
             !runCatching{c.getSystemService(BluetoothManager::class.java)?.adapter?.isEnabled==true}.getOrDefault(false))return null
         val now=SystemClock.elapsedRealtime()
         val settings=SmartPresence.settings(c)
-        val local=phoneWindow?.takeIf{phoneIdentityCurrent(c,it.identity)}?.proximity
+        val local=phoneWindow?.takeIf{phoneIdentityCurrent(c,it.identity)}?.let{it.ensurePolicy(settings);it.proximity}
         val localNear=mode==BmsPhoneMode.SMART&&local?.freshNear(now,settings.seconds*1000L)==true
         val localSignal=mode==BmsPhoneMode.SIGNAL&&local?.freshSignal(now)==true
         val near=mode==BmsPhoneMode.SMART&&SmartPresence.phoneEvidence(c,mac,true,now)
