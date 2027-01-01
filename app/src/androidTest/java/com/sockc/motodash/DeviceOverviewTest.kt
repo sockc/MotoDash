@@ -273,4 +273,35 @@ class DeviceOverviewTest{
         compose.onNodeWithTag("bms-brand-connect").performClick()
         compose.runOnIdle{assertEquals(BmsFamily.JK,selected);assertEquals("JK02_32S",variant)}
     }
+
+    @Test fun jkConfirmedIdentityAndRefusalPersistOnlyForExactHardware(){
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val address="FA:11:22:33:44:93"
+        val other="FA:11:22:33:44:94"
+        val prefs=context.getSharedPreferences("motodash",android.content.Context.MODE_PRIVATE)
+        val key="bms_read_family_"+SessionStore.pack(address)
+        fun clean(){val edit=prefs.edit();prefs.all.keys.filter{it.startsWith(key)}.forEach{edit.remove(it)};assertTrue(edit.commit())}
+        clean()
+        try{
+            val info=JkDeviceInfo("JK-B2A24S20P","10.XG","10.07",JkVariant.JK02_24S)
+            assertTrue(BmsDeviceProfile.save(context,address,BmsFamily.JK,null))
+            assertNull(BmsDeviceProfile.savedJkIdentity(context,address))
+            assertTrue(BmsDeviceProfile.markVerified(context,address,BmsFamily.JK,info.variant,info))
+            assertEquals(info,BmsDeviceProfile.savedJkIdentity(context,address))
+            assertNull(BmsDeviceProfile.savedJkIdentity(context,other))
+            assertFalse(BmsDeviceProfile.save(context,address,BmsFamily.JK,JkVariant.JK02_32S))
+            assertFalse(BmsDeviceProfile.save(context,address,BmsFamily.ANT))
+            assertTrue(BmsDeviceProfile.rejectJk(context,address,JkIdentityRefusal.CHANGED))
+            assertFalse(BmsDeviceProfile.rejectJk(context,address,"private raw value"))
+            assertEquals(JkIdentityRefusal.CHANGED,BmsDeviceProfile.blockedJkReason(context,address))
+            assertNull(BmsDeviceProfile.blockedJkReason(context,other))
+            val offline=Dashboard(chosen=address,bmsFamily=BmsFamily.JK).withSavedJkIdentity(context,address)
+            assertTrue(offline.bmsJkIdentityHistorical);assertFalse(offline.bmsFamilyVerified)
+            assertEquals(info.model,offline.bmsModel);assertEquals(info.softwareVersion,offline.bmsSoftwareVersion)
+            assertEquals(JkIdentityRefusal.CHANGED,offline.bmsJkRefusal)
+            assertTrue(BmsDeviceProfile.clearJkRefusal(context,address))
+            assertNull(BmsDeviceProfile.blockedJkReason(context,address))
+            assertEquals(info,BmsDeviceProfile.savedJkIdentity(context,address))
+        }finally{clean()}
+    }
 }

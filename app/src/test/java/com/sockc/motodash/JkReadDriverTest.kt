@@ -90,4 +90,28 @@ class JkReadDriverTest{
         assertFalse(BmsDeviceProfile.admitsVariant(null,JkVariant.JK02_24S,JkVariant.JK02_32S))
         assertFalse(BmsDeviceProfile.admitsVariant(JkVariant.JK02_24S,JkVariant.JK02_32S,null))
     }
+
+    @Test fun delayedIdenticalInformationIsBenignButContradictionRejectsPendingSamples(){
+        val d=JkReadDriver()
+        d.request(d.nextOperation()!!);d.receive(info24);d.request(d.nextOperation()!!)
+        val benign=d.receive(info24+live24)
+        assertEquals(1,benign.size)
+        assertNotNull((benign.single() as BmsReadFrame.Live).battery)
+        assertNull(d.rejection)
+        // A valid but contradictory info frame in the same chunk must cancel
+        // even a preceding candidate live frame from that callback.
+        assertTrue(d.receive(live24+info32+live32).isEmpty())
+        assertEquals(JkIdentityRefusal.CHANGED,d.rejection)
+        assertTrue(d.receive(live24).isEmpty())
+        assertNull(d.nextOperation())
+    }
+    @Test fun verifiedMetadataOnlyMatchesSameHardwareAndRefusalReasonsAreSanitized(){
+        val old=JkDeviceInfo("JK-B2A24S20P","10.XG","10.07",JkVariant.JK02_24S)
+        assertTrue(BmsDeviceProfile.sameJkHardware(old,old.copy(softwareVersion="10.08")))
+        assertFalse(BmsDeviceProfile.sameJkHardware(old,old.copy(model="JK-PB2A16S15P")))
+        assertFalse(BmsDeviceProfile.sameJkHardware(old,old.copy(hardwareVersion="11.XG")))
+        assertFalse(BmsDeviceProfile.sameJkHardware(old,old.copy(variant=JkVariant.JK02_32S)))
+        assertTrue(JkIdentityRefusal.recognized(JkIdentityRefusal.CHANGED))
+        assertFalse(JkIdentityRefusal.recognized("private raw device info"))
+    }
 }

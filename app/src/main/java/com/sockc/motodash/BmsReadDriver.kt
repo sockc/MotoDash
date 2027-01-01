@@ -171,12 +171,15 @@ internal class JkReadDriver(private val requestedVariant:JkVariant?=null):BmsRea
             if(rejection!=null)break
             if(awaitingInfo&&response.type==JkProtocol.DEVICE_INFO_TYPE){
                 val reported=JkProtocol.decodeDeviceInfo(response)
-                if(reported==null){rejection="JK 型号或固件未核实，拒绝遥测解码";break}
+                if(reported==null){rejection=JkIdentityRefusal.UNSUPPORTED;break}
                 if(requestedVariant!=null&&requestedVariant!=reported.variant){
-                    rejection="JK 手动协议版本与已核验固件不符";break
+                    rejection=JkIdentityRefusal.VARIANT_MISMATCH;break
                 }
                 info=reported;assembler.clear();out+=BmsReadFrame.JkInfo(reported)
                 // Information responses include private fields; never expose raw info frames.
+            }else if(info!=null&&response.type==JkProtocol.DEVICE_INFO_TYPE){
+                val reported=JkProtocol.decodeDeviceInfo(response)
+                if(reported!=info){rejection=JkIdentityRefusal.CHANGED;out.clear();break}
             }else if(streaming&&response.type==JkProtocol.LIVE_TYPE){
                 val variant=info?.variant?:continue
                 val decoded=JkProtocol.decodeLive(response,variant)
@@ -211,4 +214,13 @@ internal object JkLinkPolicy{
         awaitingInfo&&now-requestAt>=4000L->JkLinkTimeout.DEVICE_INFO
         else->null
     }
+}
+
+/** Only constant, sanitized reasons may be persisted for a blocked JK source. */
+internal object JkIdentityRefusal{
+    const val UNSUPPORTED="JK 型号或固件未核实，拒绝遥测解码"
+    const val VARIANT_MISMATCH="JK 手动协议版本与已核验固件不符"
+    const val CHANGED="JK 连接期间设备身份响应冲突"
+    const val BINDING_MISMATCH="JK 已核验设备身份与当前绑定不符"
+    fun recognized(reason:String)=reason in setOf(UNSUPPORTED,VARIANT_MISMATCH,CHANGED,BINDING_MISMATCH)
 }

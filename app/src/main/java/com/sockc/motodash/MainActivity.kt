@@ -218,7 +218,7 @@ class MainActivity:ComponentActivity(){
         if(!AssetControlledMigration.connectionBlocked(this))saveSettings(initial)
         AssetControlledMigration.refresh(this)
         val savedAddress=prefs.getString("address",null)
-        MonitorService.data.update{d->if(d.active)d else d.copy(chosen=savedAddress,antChannel=AntChannel.parse(savedAddress?.let{prefs.getString("ant_channel_"+SessionStore.pack(it),null)}),bmsFamily=BmsDeviceProfile.saved(this,savedAddress),bmsJkVariant=BmsDeviceProfile.savedVariant(this,savedAddress)?.name)}
+        MonitorService.data.update{d->if(d.active)d else d.copy(chosen=savedAddress,antChannel=AntChannel.parse(savedAddress?.let{prefs.getString("ant_channel_"+SessionStore.pack(it),null)}),bmsFamily=BmsDeviceProfile.saved(this,savedAddress),bmsJkVariant=BmsDeviceProfile.savedVariant(this,savedAddress)?.name).withSavedJkIdentity(this,savedAddress)}
         setContent {
             var settings by remember{mutableStateOf(initial)}
             val d by MonitorService.data.collectAsState()
@@ -725,11 +725,12 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
             Text("连接通道与详情",fontSize=14.sp,fontWeight=FontWeight.Medium)
             if(d.bmsFamily!=BmsFamily.ANT){
                 Text(d.bmsFamily.title+" · "+if(d.bmsFamilyVerified)"协议响应已核验" else "等待协议核验",fontSize=12.sp,color=muted)
-                d.bmsHardwareVersion?.let{Text("硬件版本 "+it,fontSize=12.sp,color=muted)}
+                d.bmsHardwareVersion?.let{Text((if(d.bmsJkIdentityHistorical)"历史硬件版本 " else "硬件版本 ")+it,fontSize=12.sp,color=muted)}
                 if(d.bmsFamily==BmsFamily.JK){
                     Text("只读协议 · "+BmsDeviceProfile.variantTitle(BmsDeviceProfile.variant(d.bmsJkVariant)),fontSize=12.sp,color=muted)
-                    d.bmsModel?.let{Text("型号 "+it,fontSize=12.sp,color=muted)}
-                    d.bmsSoftwareVersion?.let{Text("固件 "+it,fontSize=12.sp,color=muted)}
+                    d.bmsModel?.let{Text((if(d.bmsJkIdentityHistorical)"历史型号 " else "型号 ")+it,fontSize=12.sp,color=muted)}
+                    d.bmsSoftwareVersion?.let{Text((if(d.bmsJkIdentityHistorical)"历史固件 " else "固件 ")+it,fontSize=12.sp,color=muted)}
+                    d.bmsJkRefusal?.let{Text(it+" · 手动确认设备后可重试",fontSize=11.sp,color=amber)}
                     Text("JK02 24S/32S 实验性支持 · 固件与响应必须核验；JK04 未支持。",fontSize=11.sp,color=muted)
                 }else Text("仅支持已核实的 JBD 只读协议；未完成实物验收。",fontSize=11.sp,color=muted)
             }else{
