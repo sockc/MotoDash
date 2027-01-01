@@ -44,12 +44,12 @@ class AnimationSettingsUiTest{
             compose.onNodeWithTag("aa-boot-replay").performScrollTo().assertIsDisplayed()
             compose.onNodeWithTag("aa-animation-preview").assert(
                 SemanticsMatcher.expectValue(SemanticsProperties.StateDescription,"开机"))
-            val aaBefore=MonitorService.data.value.aaConnected
+            val aaBefore=AutoWake.diagnostics.value
             try{
-                compose.runOnIdle{MonitorService.data.value=MonitorService.data.value.copy(aaConnected=true)}
+                compose.runOnIdle{AutoWake.diagnostics.value=aaBefore.copy(projection="CONNECTED",carConnected=true)}
                 compose.onNodeWithTag("aa-preview-paused").assertExists()
                 compose.onNodeWithTag("aa-boot-replay").assertIsNotEnabled()
-            }finally{compose.runOnIdle{MonitorService.data.value=MonitorService.data.value.copy(aaConnected=aaBefore)}}
+            }finally{compose.runOnIdle{AutoWake.diagnostics.value=aaBefore}}
             compose.onNodeWithTag("aa-group-charge").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
             compose.onNodeWithTag("aa-scene-CHARGING").assertIsSelected()
             compose.onNodeWithTag("aa-preview-split").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
@@ -58,9 +58,11 @@ class AnimationSettingsUiTest{
             compose.onNodeWithText("800×480").performClick()
             val preview=compose.onNodeWithTag("aa-animation-preview")
             preview.performScrollTo()
+            waitRendered()
             val ring=preview.captureToImage().toPixelMap()
             compose.onNodeWithTag("aa-charge-MATRIX").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
             preview.performScrollTo()
+            waitRendered()
             val matrix=preview.captureToImage().toPixelMap()
             assertEquals(ring.width,matrix.width)
             assertEquals(ring.height,matrix.height)
@@ -99,6 +101,115 @@ class AnimationSettingsUiTest{
         compose.onNodeWithTag("device-aa-settings").assertExists()
     }
 
+    private fun openAnimation(){
+        compose.onNodeWithText("设置").performClick()
+        compose.onNodeWithText("Android Auto").performScrollTo().performClick()
+        compose.onNodeWithTag("aa-animation-config").performClick().assertIsSelected()
+    }
+
+    private fun waitRendered(){
+        compose.waitUntil(8_000L){compose.onAllNodesWithTag("aa-preview-rendered",useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty()}
+    }
+
+    private fun themePixels(tag:String):androidx.compose.ui.graphics.PixelMap{
+        compose.onNodeWithTag(tag).performScrollTo().assertIsDisplayed()
+        compose.waitUntil(8_000L){compose.onAllNodesWithTag(tag+"-image",useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty()}
+        return compose.onNodeWithTag(tag+"-image",useUnmergedTree=true).captureToImage().toPixelMap()
+    }
+
+    private fun changed(a:androidx.compose.ui.graphics.PixelMap,b:androidx.compose.ui.graphics.PixelMap):Int{
+        assertEquals(a.width,b.width);assertEquals(a.height,b.height)
+        var n=0
+        for(y in 0 until a.height step 3)for(x in 0 until a.width step 3)if(a[x,y]!=b[x,y])n++
+        return n
+    }
+
+    @Test fun connectedFxAndRingAreStaticCorrectAndResponsive(){
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        val before=SurfaceAnimationOptions.read(c)
+        val wake=AutoWake.diagnostics.value
+        try{
+            compose.runOnIdle{
+                before.copy(rate=SurfaceAnimationRate.STATIC,standbyTheme=StandbyAnimationTheme.FX,chargeTheme=ChargeAnimationTheme.RING).save(c)
+                AutoWake.diagnostics.value=wake.copy(projection="CONNECTED",carConnected=true)
+            }
+            openAnimation()
+            compose.onNodeWithTag("aa-preview-paused").assertExists()
+            // A connected phone must still show the FX artwork, not HALO.
+            // Actual card raster is checked against the disconnected same-theme still.
+            for(layout in listOf("wide","split")){
+                compose.onNodeWithTag("aa-preview-"+layout).performScrollTo().performClick().assertIsSelected()
+                val online=themePixels("aa-standby-FX")
+                val halo=themePixels("aa-standby-HALO")
+                assertTrue(changed(online,halo)>20)
+                compose.onNodeWithTag("aa-animation-preview").performScrollTo()
+                waitRendered()
+                compose.onNodeWithTag("aa-preview-motion").assertTextEquals("车机连接中 · 静态预览")
+                val connectedMain=compose.onNodeWithTag("aa-animation-preview").captureToImage().toPixelMap()
+                compose.runOnIdle{AutoWake.diagnostics.value=wake.copy(projection="DISCONNECTED",carConnected=false)}
+                assertEquals(0,changed(online,themePixels("aa-standby-FX")))
+                compose.onNodeWithTag("aa-animation-preview").performScrollTo()
+                waitRendered()
+                val disconnectedMain=compose.onNodeWithTag("aa-animation-preview").captureToImage().toPixelMap()
+                assertEquals(0,changed(connectedMain,disconnectedMain))
+                compose.runOnIdle{AutoWake.diagnostics.value=wake.copy(projection="CONNECTED",carConnected=true)}
+            }
+            // Both layouts retain equal card width including the fifth FX theme.
+            val fx=compose.onNodeWithTag("aa-standby-FX").performScrollTo().assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val halo=compose.onNodeWithTag("aa-standby-HALO").performScrollTo().assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue(fx.width>10f)
+            assertEquals(halo.width,fx.width,1f)
+            compose.onNodeWithTag("aa-group-charge").performScrollTo().performClick().assertIsSelected()
+            compose.onNodeWithTag("aa-preview-day").performScrollTo().performClick().assertIsSelected()
+            val ring=themePixels("aa-charge-RING")
+            val liquid=themePixels("aa-charge-LIQUID")
+            assertTrue(changed(ring,liquid)>20)
+            compose.onNodeWithTag("aa-scene-PAUSED").performScrollTo().performClick().assertIsSelected()
+            compose.onNodeWithTag("aa-animation-preview").performScrollTo()
+            waitRendered()
+            compose.onNodeWithTag("aa-preview-motion").assertTextEquals("车机连接中 · 静态预览")
+            assertEquals(ChargeAnimationTheme.RING,SurfaceAnimationOptions.read(c).chargeTheme)
+        }finally{compose.runOnIdle{before.save(c);AutoWake.diagnostics.value=wake}}
+    }
+
+    @Test fun currentPreviewStopsOutsideViewportAndPhoneAndSurvivesRapidSelection(){
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        val before=SurfaceAnimationOptions.read(c)
+        val wake=AutoWake.diagnostics.value
+        val phone=MonitorService.phoneVisible.value
+        try{
+            compose.runOnIdle{
+                before.copy(rate=SurfaceAnimationRate.STATIC,standbyTheme=StandbyAnimationTheme.DIGITAL).save(c)
+                AutoWake.diagnostics.value=wake.copy(projection="DISCONNECTED",carConnected=false)
+            }
+            openAnimation()
+            // Rapidly supersede pending thumbnails/raster without waiting for their workers.
+            listOf("aa-standby-FX","aa-preview-split","aa-preview-day","aa-preview-wide","aa-preview-night","aa-standby-DIGITAL","aa-preview-split")
+                .forEach{tag->compose.onNodeWithTag(tag).performScrollTo().performClick().assertIsSelected()}
+            val preview=compose.onNodeWithTag("aa-animation-preview")
+            preview.performScrollTo()
+            waitRendered()
+            compose.onNodeWithTag("aa-rate-STANDARD").performScrollTo().performClick().assertIsSelected()
+            preview.performScrollTo()
+            waitRendered()
+            compose.onNodeWithTag("aa-preview-motion").assertTextEquals("动态预览")
+            compose.onNodeWithTag("aa-animation-settings").performScrollTo()
+            compose.waitUntil(4_000L){compose.onAllNodesWithTag("aa-preview-rendered",useUnmergedTree=true).fetchSemanticsNodes().isEmpty()}
+            compose.onNodeWithTag("aa-preview-motion").assertTextEquals("预览移出可见区域 · 已暂停")
+            preview.performScrollTo()
+            waitRendered()
+            compose.onNodeWithTag("aa-preview-motion").assertTextEquals("动态预览")
+            compose.runOnIdle{MonitorService.phoneVisible.value=false}
+            compose.waitUntil(4_000L){compose.onAllNodesWithTag("aa-preview-rendered",useUnmergedTree=true).fetchSemanticsNodes().isEmpty()}
+            compose.onNodeWithTag("aa-preview-motion").assertTextEquals("手机预览已暂停")
+            compose.runOnIdle{MonitorService.phoneVisible.value=true}
+            waitRendered()
+            compose.onNodeWithTag("aa-preview-motion").assertTextEquals("动态预览")
+            compose.onNodeWithTag("aa-instrument-config").performScrollTo().performClick()
+            compose.onNodeWithTag("aa-animation-preview").assertDoesNotExist()
+        }finally{compose.runOnIdle{before.save(c);AutoWake.diagnostics.value=wake;MonitorService.phoneVisible.value=phone}}
+    }
+
     @Test fun previewFixturesDoNotInventEtaForPausedOrUnknown(){
         val wall=1767168000000L
         val o=SurfaceAnimationOptions()
@@ -120,6 +231,14 @@ class AnimationSettingsUiTest{
         for(wide in listOf(true,false))for(size in 0..4){
             val g=SurfaceSettingsGeometry.resolve(wide,size,null,true,true)
             assertEquals(wide,requireNotNull(g.viewport()).wide)
+            val bounded=SurfaceAnimationPreviewRaster.from(g)
+            assertTrue(bounded.width<=1280&&bounded.height<=720)
+            assertEquals(wide,bounded.viewport.wide)
         }
+        val big=SurfaceGeometry.sample(true,2560,1440,320)
+        val bounded=SurfaceAnimationPreviewRaster.from(big)
+        assertEquals(1280,bounded.width);assertEquals(720,bounded.height)
+        assertEquals(requireNotNull(big.viewport()).crop.width/2,bounded.viewport.crop.width)
+        assertEquals(requireNotNull(big.viewport()).mode,bounded.viewport.mode)
     }
 }
