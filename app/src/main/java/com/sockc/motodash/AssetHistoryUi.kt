@@ -1,6 +1,7 @@
 package com.sockc.motodash
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -47,15 +48,26 @@ import kotlinx.coroutines.withContext
         AssetChoice("电池",listOf(null to "全部")+catalog.batteries.map{it.id to (it.name+if(it.archivedAt!=null)"（归档）"else "")},filter.battery,"asset-stat-battery"){onFilter(filter.copy(battery=it))}
     }
 }
-@Composable internal fun AssetBatteryPicker(catalog:AssetCatalog){
+@Composable internal fun AssetBatteryPicker(catalog:AssetCatalog,compact:Boolean=false){
     val c=LocalContext.current;val scope=rememberCoroutineScope()
     var error by remember{mutableStateOf<String?>(null)}
     val viewed=catalog.selection.viewedBattery?:catalog.selection.monitoredBattery
-    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-        AssetChoice("查看",catalog.batteries.map{it.id to (it.name+if(it.archivedAt!=null)"（归档）"else "")},viewed,"asset-battery-picker"){id->
-            scope.launch{AssetCatalogService.apply(c,catalog.revision,AssetCommand.ViewBattery(id)).onFailure{error=it.message}}
+    val choices=catalog.batteries.map{it.id to (it.name+if(it.archivedAt!=null)"（归档）"else "")}
+    val change:(AssetId?)->Unit={id->scope.launch{AssetCatalogService.apply(c,catalog.revision,AssetCommand.ViewBattery(id)).onFailure{error=it.message}}}
+    val label=if(viewed==catalog.selection.monitoredBattery)"当前监控电池" else "历史查看 · 不改变连接"
+    if(compact){
+        var open by remember{mutableStateOf(false)}
+        Box{
+            Row(Modifier.testTag("asset-battery-picker").clickable{open=true}.heightIn(min=36.dp),verticalAlignment=Alignment.CenterVertically){
+                Text(choices.firstOrNull{it.first==viewed}?.second?:"未选择电池",fontSize=19.sp,fontWeight=androidx.compose.ui.text.font.FontWeight.Bold,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,modifier=Modifier.weight(1f,false))
+                Text(" ▾",fontSize=13.sp)
+            }
+            DropdownMenu(open,{open=false}){choices.forEach{(id,name)->DropdownMenuItem(text={Text(name)},onClick={open=false;change(id)})}}
         }
-        Text(if(viewed==catalog.selection.monitoredBattery)"当前监控电池" else "历史查看 · 不改变连接",fontSize=11.sp,modifier=Modifier.padding(start=8.dp))
+        Text(label,fontSize=11.sp)
+    }else Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+        AssetChoice("查看",choices,viewed,"asset-battery-picker",change)
+        Text(label,fontSize=11.sp,modifier=Modifier.padding(start=8.dp))
     }
     error?.let{Text(it,fontSize=11.sp,color=MaterialTheme.colorScheme.error)}
 }

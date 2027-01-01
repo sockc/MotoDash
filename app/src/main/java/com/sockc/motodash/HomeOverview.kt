@@ -169,7 +169,7 @@ internal enum class HomeMonitorPage(val title:String){OVERVIEW("首页"),INSTRUM
 }
 @Composable private fun HomeBell(onClick:()->Unit,unread:Int){
     val color=MaterialTheme.colorScheme.onSurface
-    IconButton(onClick=onClick,modifier=Modifier.testTag("home-notice-center").semantics{contentDescription="通知中心"}){
+    IconButton(onClick=onClick,modifier=Modifier.width(40.dp).testTag("home-notice-center").semantics{contentDescription="通知中心"}){
         BadgedBox(badge={if(unread>0)Badge{Text(if(unread>99)"99+" else unread.toString())}}){
         Canvas(Modifier.size(24.dp)){
             val u=size.width/24f
@@ -226,7 +226,7 @@ internal enum class HomeMonitorPage(val title:String){OVERVIEW("首页"),INSTRUM
         Row(modifier,verticalAlignment=Alignment.CenterVertically){
             DeviceStatusIcons(data.d,data.vehicle,data.battery!=null,onDeviceFocus,"home-connection")
             HomeBell(onNotices,data.unread)
-            IconButton(onClick=onLayout,modifier=Modifier.testTag("home-layout").semantics{contentDescription="首页布局"}){
+            IconButton(onClick=onLayout,modifier=Modifier.width(40.dp).testTag("home-layout").semantics{contentDescription="首页布局"}){
                 Canvas(Modifier.size(22.dp)){
                     val u=size.width/24f
                     for((y,x) in listOf(5f to 8f,12f to 16f,19f to 11f)){
@@ -239,7 +239,7 @@ internal enum class HomeMonitorPage(val title:String){OVERVIEW("首页"),INSTRUM
     }
     BoxWithConstraints(Modifier.fillMaxWidth().testTag("smart-home-fixed-header")){
         val left=48.dp*LocalDensity.current.fontScale.coerceAtLeast(1f)
-        val right=DeviceStatusGroupWidth+96.dp
+        val right=DeviceStatusGroupWidth+80.dp
         val room=maxWidth-left-right
         if(room<80.dp){
             Column(Modifier.fillMaxWidth()){

@@ -12,6 +12,8 @@ class BatteryHealthTest{
         val near=same.copy(cells=listOf(4000,4001,4002))
         val result=BatteryHealth.analyze(listOf(same,same,otherSoc,highCurrent,otherCount,near),3,4)
         assertEquals(3,result.samples);assertEquals(10,result.maxDelta)
+        assertEquals(22.0/3,result.meanDelta!!,0.0001);assertEquals(10,result.p95Delta!!)
+        assertNull(BatteryHealth.analyze(listOf(same),3,0).meanDelta)
         assertEquals(1,result.ranks.first().index);assertEquals(2,result.ranks.first().lowCount)
         assertEquals(2,result.ranks.first{it.index==2}.highCount)
         assertTrue(result.ranks.first().meanOffset<0)

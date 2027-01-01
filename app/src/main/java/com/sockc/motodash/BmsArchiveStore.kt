@@ -262,6 +262,13 @@ object BmsArchiveStore{
             val r=readLog(c);writer.appendLine(listOf(java.time.Instant.ofEpochMilli(r.capturedAt),r.log.index,r.log.event,r.log.runtimeSeconds,r.log.title,AntArchiveCodec.encode(r.log.values)).joinToString(","){csvCell(it)})
         }}
     }
+    fun cellWindow(context:Context,pack:String,window:HistoryWindow):CellWindowResult{
+        val out=mutableListOf<CellSnapshot>()
+        db(context).readableDatabase.rawQuery("SELECT at,soc,current,voltages FROM cells WHERE pack=? AND at BETWEEN ? AND ? ORDER BY at DESC LIMIT 20001",arrayOf(pack,window.from.toString(),(window.to-1).toString())).use{c->
+            while(c.moveToNext())out+=CellSnapshot(c.getLong(0),c.getInt(1),c.getDouble(2),c.getString(3).split(",").map{it.toInt()})
+        }
+        return CellWindowResult(out.take(20000),out.size>20000)
+    }
     fun cells(context:Context,pack:String,now:Long):List<CellSnapshot>{
         val out=mutableListOf<CellSnapshot>()
         db(context).readableDatabase.rawQuery("SELECT at,soc,current,voltages FROM cells WHERE pack=? AND at BETWEEN ? AND ? ORDER BY at DESC LIMIT 11000",arrayOf(pack,(now-BatteryHealth.WINDOW_MS).toString(),now.toString())).use{c->

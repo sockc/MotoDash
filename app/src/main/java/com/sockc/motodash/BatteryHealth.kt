@@ -7,7 +7,8 @@ data class CellSnapshot(val at:Long,val soc:Int,val current:Double,val cells:Lis
     val delta get()=(cells.maxOrNull()?:0)-(cells.minOrNull()?:0)
 }
 data class CellRank(val index:Int,val lowCount:Int,val highCount:Int,val meanOffset:Double,val maxBelowMean:Double)
-data class CellAnalysis(val samples:Int,val maxDelta:Int,val ranks:List<CellRank>)
+data class CellWindowResult(val rows:List<CellSnapshot>,val truncated:Boolean)
+data class CellAnalysis(val samples:Int,val maxDelta:Int,val ranks:List<CellRank>,val meanDelta:Double?=null,val p95Delta:Int?=null)
 object BatteryHealth{
     const val PERIOD_MS=60000L
     const val WINDOW_MS=7*86400000L
@@ -29,7 +30,8 @@ object BatteryHealth{
             }
             CellRank(i+1,low,high,sum/valid.size,below)
         }.sortedWith(compareByDescending<CellRank>{it.lowCount}.thenBy{it.meanOffset}.thenBy{it.index})
-        return CellAnalysis(valid.size,valid.maxOf{it.delta},ranks)
+        val deltas=valid.map{it.delta}.sorted()
+        return CellAnalysis(valid.size,deltas.last(),ranks,deltas.average(),deltas[(kotlin.math.ceil(deltas.size*0.95).toInt()-1).coerceAtLeast(0)])
     }
 }
 object AntArchiveCodec{
