@@ -214,7 +214,7 @@ internal object AssetSwitchCoordinator{
             if(oldScope!=NiuVehicleScope.selected(c))NiuAutoSession.revokeRuntime("车辆绑定切换 · 原运行授权已结束")
             val p=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
             MonitorService.verifiedVehicleSpeed.value=null
-            MonitorService.data.value=Dashboard(chosen=p.getString("address",null),status="资产已选择 · 等待连接",bmsFamily=BmsDeviceProfile.saved(c,p.getString("address",null)),bmsJkVariant=BmsDeviceProfile.savedVariant(c,p.getString("address",null))?.name).withSavedJkIdentity(c,p.getString("address",null))
+            MonitorService.data.value=Dashboard(chosen=p.getString("address",null),status="资产已选择 · 等待连接",bmsLink=BmsLinkState.IDLE,bmsFamily=BmsDeviceProfile.saved(c,p.getString("address",null)),bmsJkVariant=BmsDeviceProfile.savedVariant(c,p.getString("address",null))?.name).withSavedJkIdentity(c,p.getString("address",null))
             VehicleProbeService.state.value=VehicleState(selectedAddress=p.getString(VehicleProbeService.SAVED_ADDRESS,null),selectedName=p.getString(VehicleProbeService.SAVED_NAME,null))
             Result.success(next)
         }catch(e:Throwable){Result.failure(e)}finally{busy.set(false);AssetOperationFence.leave(AssetOperationFence.Owner.SWITCH)}
@@ -229,7 +229,7 @@ internal object AssetSwitchCoordinator{
                 // Every attempted replay invalidates queued service requests and the old
                 // capture epoch. Even A -> B -> A cannot revive old tokens.
                 check(AssetOperationFence.quiescent())
-                AutoWake.invalidatePending()
+                AutoWake.invalidatePending(manualStop=false)
                 AssetCaptureRuntime.retireForSwitch()
                 NiuVehicleScope.invalidate()
                 // Do not copy or automatically re-arm local presence consent.

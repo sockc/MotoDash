@@ -131,4 +131,23 @@ class SmartHomeSceneTest {
         val closed=r.copy(evidence=proof.copy(chargeProof=ChargeProof(ChargePhase.COMPLETE)))
         assertNull(SmartHomeEvidence.chargeRecord(reconnect.copy(rows=listOf(closed))))
     }
+
+    @Test fun smartHomeUsesActualLinkNotStaleDiagnosticStageOrCollectorActivity(){
+        val old=Dashboard(active=true,pack="A",diagnostics=AntDiagnostics(stage="LIVE"))
+        fun capture(p:BmsLinkState)=SmartHomeEvidence.capture(HomeData(d=old.copy(bmsLink=p),pack="A"),2000,SmartHomePresence(),SmartHomeMotion.UNKNOWN)
+        val denied=capture(BmsLinkState.BLOCKED)
+        assertFalse(denied.bmsConnected);assertFalse(denied.bmsLive)
+        assertEquals("BMS_CONNECTION_BLOCKED",initial(denied).reason)
+        assertEquals(SmartHomeScene.UNKNOWN,initial(denied).scene)
+        assertFalse(capture(BmsLinkState.SCANNING).bmsConnected)
+        assertFalse(capture(BmsLinkState.SELECTING).bmsConnected)
+        assertFalse(capture(BmsLinkState.RETRY_WAIT).bmsConnected)
+        val subscribed=capture(BmsLinkState.SUBSCRIBED)
+        assertTrue(subscribed.bmsConnected);assertFalse(subscribed.bmsLive)
+        assertEquals(SmartHomeScene.PREPARING,initial(subscribed).scene)
+        assertEquals(SmartHomeScene.UNKNOWN,initial(capture(BmsLinkState.IDLE)).scene)
+        val wrongScope=SmartHomeEvidence.capture(HomeData(d=old.copy(bmsLink=BmsLinkState.SUBSCRIBED),pack="B"),2000,SmartHomePresence(),SmartHomeMotion.UNKNOWN)
+        assertFalse(wrongScope.monitorActive);assertFalse(wrongScope.bmsConnected)
+        assertEquals(SmartHomeScene.OFFLINE,initial(wrongScope).scene)
+    }
 }

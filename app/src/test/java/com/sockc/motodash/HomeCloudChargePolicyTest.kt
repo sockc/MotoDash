@@ -9,6 +9,10 @@ class HomeCloudChargePolicyTest{
         val now=2_000_000L
         val r=HomeCloudCharge(scope,true,true,now-8*60_000,now-10_000,false)
         assertTrue(HomeCloudChargePolicy.eligible(r,scope,now,false,false))
+        assertTrue(HomeCloudChargePolicy.afterRetreat(r,0L))
+        assertFalse(HomeCloudChargePolicy.afterRetreat(r,now-60_000L))
+        assertTrue(HomeCloudChargePolicy.afterRetreat(r.copy(vehicleReportedAt=now-60_000L),now-60_000L))
+        assertFalse(HomeCloudChargePolicy.afterRetreat(r.copy(vehicleReportedAt=null),now-60_000L))
         assertFalse(HomeCloudChargePolicy.eligible(r,scope.copy(witness="different"),now,false,false))
         assertFalse(HomeCloudChargePolicy.eligible(r,scope,now,true,false))
         assertFalse(HomeCloudChargePolicy.eligible(r,scope,now,false,true))

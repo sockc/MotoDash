@@ -218,7 +218,7 @@ class MainActivity:ComponentActivity(){
         if(!AssetControlledMigration.connectionBlocked(this))saveSettings(initial)
         AssetControlledMigration.refresh(this)
         val savedAddress=prefs.getString("address",null)
-        MonitorService.data.update{d->if(d.active)d else d.copy(chosen=savedAddress,antChannel=AntChannel.parse(savedAddress?.let{prefs.getString("ant_channel_"+SessionStore.pack(it),null)}),bmsFamily=BmsDeviceProfile.saved(this,savedAddress),bmsJkVariant=BmsDeviceProfile.savedVariant(this,savedAddress)?.name).withSavedJkIdentity(this,savedAddress)}
+        MonitorService.data.update{d->if(d.active)d else d.copy(chosen=savedAddress,antChannel=AntChannel.parse(savedAddress?.let{prefs.getString("ant_channel_"+SessionStore.pack(it),null)}),bmsFamily=BmsDeviceProfile.saved(this,savedAddress),bmsJkVariant=BmsDeviceProfile.savedVariant(this,savedAddress)?.name,bmsLink=if(d.bmsLink==BmsLinkState.SLEEPING||d.bmsLink==BmsLinkState.BLOCKED)d.bmsLink else BmsLinkState.IDLE,bmsRuntime=BmsRuntimeCounts()).withSavedJkIdentity(this,savedAddress)}
         setContent {
             var settings by remember{mutableStateOf(initial)}
             val d by MonitorService.data.collectAsState()
@@ -705,7 +705,9 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     LaunchedEffect(d.chosen,d.antChannel){selected=d.antChannel.name}
     val channel=AntChannel.parse(selected)
     val badge=DevicePresentation.bms(d,live)
-    val scanning=d.status.contains("扫描中")
+    val canStop=DevicePresentation.bmsCanStop(d)
+    val transportConnected=DevicePresentation.bmsTransportConnected(d,live)
+    val scanning=if(d.bmsLink==BmsLinkState.UNSPECIFIED)d.status.contains("扫描中") else d.bmsLink==BmsLinkState.SCANNING
     val savedName=d.devices.firstOrNull{it.address==d.chosen}?.name
     val deviceSummary=(if(d.chosen!=null)(savedName?:"已保存保护板") else "尚未选择保护板")+" · "+if(d.bmsFamily==BmsFamily.ANT)channel.title else d.bmsFamily.title
     var candidate by remember{mutableStateOf<Device?>(null)}
@@ -714,19 +716,19 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     DeviceCard("bms",if(d.chosen==null)"BMS 保护板" else if(d.bmsFamily==BmsFamily.ANT)"蚂蚁 BMS" else d.bmsFamily.title,badge,if(detail)deviceSummary else "",
         compactHeader=!detail,headerAction={
             when{
-                d.active->DeviceQuickAction("bms",if(live)"断开" else "停止",if(live)"断开监控" else "停止监控",false,onStop)
+                canStop->DeviceQuickAction("bms",if(transportConnected)"断开" else "停止",if(transportConnected)"断开监控" else "停止监控",false,onStop)
                 d.chosen!=null->DeviceQuickAction("bms","连接","连接上次设备",true){onConnect(d.chosen,channel,null,null)}
                 else->DeviceQuickAction("bms","扫描","进入保护板设置扫描设备",true,onDetails)
             }
         }){
         if(detail)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            if(d.active)OutlinedButton(onClick=onStop,modifier=Modifier.weight(1f)){Text(if(live)"断开监控" else "停止监控",fontSize=13.sp)}
+            if(canStop)OutlinedButton(onClick=onStop,modifier=Modifier.weight(1f)){Text(if(transportConnected)"断开监控" else "停止监控",fontSize=13.sp)}
             else if(d.chosen!=null)Button(onClick={onConnect(d.chosen,channel,null,null)},modifier=Modifier.weight(1f)){Text("连接上次设备",fontSize=13.sp)}
-            if(!d.active&&d.chosen==null)Button(onClick=onScan,modifier=Modifier.weight(1f)){Text("扫描设备",fontSize=13.sp)}
+            if(!canStop&&d.chosen==null)Button(onClick=onScan,modifier=Modifier.weight(1f)){Text("扫描设备",fontSize=13.sp)}
             else OutlinedButton(onClick=onScan,enabled=!scanning,modifier=Modifier.weight(1f)){Text(if(scanning)"扫描中…" else "扫描设备",fontSize=13.sp)}
         }
         if(!detail)DeviceDetailLink(deviceSummary,"BMS 设置","device-bms-settings",onDetails)
-        if(detail&&DevicePresentation.bmsScanResults(d.status)){
+        if(detail&&DevicePresentation.bmsScanResults(d)){
             d.devices.forEach{device->
                 OutlinedButton(onClick={candidate=device;choice=null;jkChoice=null},modifier=Modifier.fillMaxWidth()){
                     Text(device.name+" · "+(device.familyHint?.title?:"品牌待确认")+" · "+device.rssi+" dBm",fontSize=12.sp)}
@@ -753,7 +755,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
             if(channel==AntChannel.A)Text("停车且未使用蓝牙屏时选 A；可能影响蓝牙屏，不用于升级。",fontSize=11.sp,color=amber)
             UiHelp("A：FFF3 发送 / FFF4 接收。通道按电池记忆，备用 B 不使用，以免影响充电器通信。","通道说明")
             if(d.active)Text("当前监控通道："+d.antChannel.title,fontSize=12.sp,color=muted)
-            if(d.active&&d.chosen!=null&&(!live||channel!=d.antChannel))OutlinedButton(onClick={onConnect(d.chosen,channel,null,null)},modifier=Modifier.fillMaxWidth()){Text("按所选通道重新连接")}
+            if(canStop&&d.chosen!=null&&(!live||channel!=d.antChannel))OutlinedButton(onClick={onConnect(d.chosen,channel,null,null)},modifier=Modifier.fillMaxWidth()){Text("按所选通道重新连接")}
             Text("只读采集；首次连接请退出蚂蚁 App。",fontSize=11.sp,color=muted)
             }
         }
@@ -807,7 +809,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
             Text("已捕获 ${q.trace.size} 条",fontSize=12.sp)
         }
         OutlinedButton({
-            val clip=ClipData.newPlainText("MotoDash BMS 诊断",d.bmsFamily.title+" · "+(if(d.bmsFamilyVerified)"协议响应已核验" else "协议待核验")+"\n"+(if(d.bmsFamily==BmsFamily.JK)q.copy(trace=emptyList(),capture=false).report() else q.report()))
+            val clip=ClipData.newPlainText("MotoDash BMS 诊断",UnifiedConnectionDiagnostics.bms(d))
             if(Build.VERSION.SDK_INT>=33)clip.description.extras=PersistableBundle().apply{putBoolean(ClipDescription.EXTRA_IS_SENSITIVE,true)}
             context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
             Toast.makeText(context,"已复制，请检查隐私信息",Toast.LENGTH_SHORT).show()
@@ -902,8 +904,8 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         }
         OutlinedButton(onClick={action(VehicleProbeService.CLEAR,null)},modifier=Modifier.fillMaxWidth()){Text("清空监听数据")}
     }
-    OutlinedButton(onClick={copyDeviceReport(context,"MotoDash 本地车辆诊断",VehicleDiagnostics.report(v))},modifier=Modifier.fillMaxWidth()){Text("复制诊断报告")}
-    Text("只订阅通知，不发送车辆写指令。原始数据本机保存，复制前查隐私。",color=muted,fontSize=11.sp)
+    OutlinedButton(onClick={copyDeviceReport(context,"MotoDash 本地车辆诊断",UnifiedConnectionDiagnostics.vehicle(v))},modifier=Modifier.fillMaxWidth()){Text("复制诊断报告")}
+    Text("只订阅通知，不发送车辆写指令。原始数据仅在本机查看，复制报告不包含原始报文。",color=muted,fontSize=11.sp)
     }
 }
 
@@ -1013,16 +1015,9 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=panel),shape=RoundedCornerShape(14.dp)){
         Column(Modifier.fillMaxWidth().padding(horizontal=11.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
             LaunchedEffect(context){SurfaceProbeDiagnostics.load(context)}
-            Text("本机日志 · 复制前检查隐私",fontSize=11.sp,color=muted)
+            Text("脱敏状态快照 · 不包含原始报文和凭据",fontSize=11.sp,color=muted)
             OutlinedButton(onClick={
-                val reports=listOf(
-                    "BMS" to d.diagnostics.report(),
-                    "原车车辆" to VehicleDiagnostics.report(vehicle),
-                    "Smart BLE" to (NiuAutoSession.ui.value.report()+"\n"+vehicle.events.joinToString("\n")),
-                    "Android Auto" to (SurfaceProbeDiagnostics.state.value.report()+"\n\n"+SurfaceProbeDiagnostics.saved.value.report()),
-                    "自动唤醒" to deviceWakeReport(context)
-                )
-                copyDeviceReport(context,"MotoDash 全部诊断",reports.joinToString("\n\n"){(title,report)->"===== "+title+" =====\n"+report})
+                copyDeviceReport(context,"MotoDash 全部诊断",UnifiedConnectionDiagnostics.report(context))
             },modifier=Modifier.fillMaxWidth()){Text("复制全部诊断",fontSize=13.sp)}
             DeviceDisclosure("BMS 高级诊断",tag="diag-bms"){AntDiagnosticPanel(d,now)}
             DeviceDisclosure("原车高级诊断",tag="diag-vehicle"){VehicleAdvancedPanel(vehicle,onVehicle)}

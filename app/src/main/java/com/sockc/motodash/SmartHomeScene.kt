@@ -92,14 +92,15 @@ internal data class SmartHomeEvidence(
         fun capture(data:HomeData,now:Long,presence:SmartHomePresence,motion:SmartHomeMotion,
             assetKey:String?=data.pack,parkedEvidence:Boolean=false):SmartHomeEvidence {
             val d=data.d;val v=data.vehicle
-            val bmsLive=data.battery!=null&&d.active&&d.pack==data.pack&&LiveHistory.fresh(now,d.batteryAt)
+            val bmsLive=data.battery!=null&&UnifiedEnergy.live(d,data.pack,now)!=null
             val phase=liveCharge(data)?.evidence?.chargeProof?.phase
-            val stage=d.diagnostics.stage.takeIf{d.active&&(d.pack==null||d.pack==data.pack)}
+            val sameLinkScope=d.active&&(d.pack==null||d.pack==data.pack)
+            val stage=(if(d.bmsLink==BmsLinkState.UNSPECIFIED)d.diagnostics.stage else d.bmsLink.name).takeIf{sameLinkScope}
             val selectedSource=d.speedSource
             val speedMeasured=d.active&&!data.speedEstimated&&selectedSource!=null&&
                 d.speed?.let{SpeedReading(it,d.gpsAt,selectedSource).fresh(now)}==true
             val speedFresh=speedMeasured
-            return SmartHomeEvidence(now,assetKey,monitorActive=d.active,bmsLive=bmsLive,
+            return SmartHomeEvidence(now,assetKey,monitorActive=sameLinkScope,bmsLive=bmsLive,
                 vehicleConnected=v.connected,vehiclePreparing=v.discovering||v.pending||
                     (v.active&&!v.connected),vehicleRx=v.connected&&v.received>0,
                 vehicleSpeedFresh=v.connected&&v.subscriptions.isNotEmpty()&&v.candidate.fresh(now)!=null,
@@ -111,7 +112,7 @@ internal data class SmartHomeEvidence(
                 motion=motion,presence=presence.forNow(now),parkedEvidence=parkedEvidence,
                 speedSource=if(data.speedEstimated&&data.speed!=null)"ESTIMATED" else d.speedSource?.name?.takeIf{speedMeasured},
                 speedFresh=speedFresh,bmsAgeMs=d.batteryAt.takeIf{it>0&&now>=it}?.let{now-it},
-                bmsConnected=bmsLive||stage in setOf("MTU","DISCOVER","SUBSCRIBE","READ","LIVE"),
+                bmsConnected=bmsLive||sameLinkScope&&(if(d.bmsLink==BmsLinkState.UNSPECIFIED)stage in setOf("MTU","DISCOVER","SUBSCRIBE","READ","LIVE") else d.bmsLink.bleConnected),
                 speedAgeMs=d.gpsAt.takeIf{it>0&&now>=it}?.let{now-it},bmsStage=stage)
         }
     }
@@ -155,10 +156,11 @@ internal object SmartHomeScenePolicy {
         if(e.motion==SmartHomeMotion.MOVING||e.motion==SmartHomeMotion.POSSIBLE_MOVING)
             return Decision(SmartHomeScene.UNKNOWN,"MOTION_WITHOUT_ADMITTED_RIDE")
         val p=e.presence
+        val bmsCanPrepare=e.bmsStage !in setOf("IDLE","SELECTING","BLOCKED","SLEEPING")
         if(p.radioOn!=false&&p.bindingValid){
             if(p.confirmedNear&&!e.monitorActive&&!e.vehicleConnected&&!p.pending)
                 return Decision(SmartHomeScene.APPROACHING,"CURRENT_NEAR_CONFIRMED")
-            if(p.pending||p.confirmedNear&&(e.monitorActive||e.vehicleConnected)&&(!e.bmsLive||!e.vehicleSpeedFresh))
+            if(p.pending||p.confirmedNear&&(e.monitorActive||e.vehicleConnected)&&(bmsCanPrepare||e.vehiclePreparing)&&(!e.bmsLive||!e.vehicleSpeedFresh))
                 return Decision(SmartHomeScene.PREPARING,"CURRENT_VISIT_PREPARING")
         }
         // Archived parking evidence alone is not proof of the vehicle's current position;
@@ -168,7 +170,9 @@ internal object SmartHomeScenePolicy {
             return Decision(SmartHomeScene.PARKED,"CONFIRMED_PARK_OBSERVATION")
         if(p.radioOn==false&&!e.vehicleConnected&&!e.bmsLive)
             return Decision(if(e.aaConnected)SmartHomeScene.UNKNOWN else SmartHomeScene.OFFLINE,"RADIO_OFF")
-        if(e.vehiclePreparing||e.monitorActive&&!e.bmsLive)
+        if(e.bmsStage=="BLOCKED"&&!e.vehiclePreparing)
+            return Decision(SmartHomeScene.UNKNOWN,"BMS_CONNECTION_BLOCKED")
+        if(e.vehiclePreparing||e.monitorActive&&!e.bmsLive&&bmsCanPrepare)
             return Decision(SmartHomeScene.PREPARING,"COLLECTOR_OR_TRANSPORT_PREPARING")
         if(!e.monitorActive&&!e.bmsLive&&!e.vehicleConnected&&!e.aaConnected)
             return Decision(SmartHomeScene.OFFLINE,if(p.radioOn==false)"RADIO_OFF" else "NO_ACTIVE_COLLECTION")

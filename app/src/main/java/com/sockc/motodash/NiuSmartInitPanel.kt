@@ -83,7 +83,7 @@ import androidx.compose.ui.unit.sp
     val info by NiuAutoSession.ui.collectAsState()
     val report=info.report()+"\n"+v.events.joinToString("\n")
     Text(report,fontSize=11.sp)
-    OutlinedButton(onClick={copyDeviceReport(c,"Smart BLE 诊断",report)},modifier=Modifier.fillMaxWidth()){Text("复制自动初始化诊断")}
+    OutlinedButton(onClick={copyDeviceReport(c,"Smart BLE 诊断",UnifiedConnectionDiagnostics.smart(info))},modifier=Modifier.fillMaxWidth()){Text("复制自动初始化诊断")}
 }
 
 

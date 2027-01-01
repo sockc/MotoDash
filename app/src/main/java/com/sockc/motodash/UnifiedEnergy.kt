@@ -20,5 +20,8 @@ internal object UnifiedEnergy {
     fun overall(profile:RangeProfile?,rows:List<SessionRecord>,active:SessionRecord?,pack:String?)=
         DynamicRange.overall(profile,historical(rows,active,pack))
     fun pack(d:Dashboard)=AssetProjectionCache.currentPack(d)
-    fun live(d:Dashboard,pack:String?,now:Long)=d.battery?.takeIf{d.active&&d.pack==pack&&d.batteryAt>0&&now-d.batteryAt in 0L..2999L}
+    fun live(d:Dashboard,pack:String?,now:Long)=d.battery?.takeIf{
+        d.active&&d.pack==pack&&d.batteryAt>0&&now-d.batteryAt in 0L..2999L&&
+            (d.bmsLink==BmsLinkState.UNSPECIFIED||pack!=null)&&d.bmsLink.acceptsLive(it.family==d.bmsFamily,d.bmsFamilyVerified)
+    }
 }

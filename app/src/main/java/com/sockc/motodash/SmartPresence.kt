@@ -48,6 +48,11 @@ internal object SmartPresence {
     private const val REQUEST_CODE=8313
     const val VEHICLE_WINDOW_MS=180_000L
     data class Settings(val enabled:Boolean,val threshold:Int,val seconds:Int,val reboot:Boolean,val aa:Boolean)
+    data class SafeDiagnostic(val enabled:Boolean,val permission:Boolean,val radio:Boolean?,val registrationSaved:Boolean,val scanTokenPresent:Boolean?,
+        val observationRequested:Boolean,val associationActual:Boolean?,val observationRequestedThisGeneration:Boolean,
+        val threshold:Int,val confirmSeconds:Int,val near:Boolean,val signal:Boolean,val filteredRssi:Double?,val visit:String,val requests:Int,val lastReason:String)
+    @Volatile private var observedGeneration:String?=null
+    @Volatile private var associationKnown:Boolean?=null
     private fun prefs(c:Context)=c.applicationContext.getSharedPreferences(FILE,Context.MODE_PRIVATE)
     val status=MutableStateFlow("等待配置")
     private var policy:PresenceProximity?=null
@@ -90,8 +95,15 @@ internal object SmartPresence {
         if(AssetRuntimeCutover.status!=AssetRuntimeCutover.Phase.STARTING)vehicleBindingChanged(c)
         if(!enabled(c))return
         if(p.getBoolean(REGISTERED,false)){
-            if(!p.getBoolean(OBSERVING,false)&&associated(c)&&sameTarget(c,storedAddress(c)))observe(c)
-            return
+            if(sameTarget(c,storedAddress(c))&&scanTokenPresent(c)==false){
+                // Persisted registration alone is not a live OS registration.
+                // Repair a missing PendingIntent with the existing durable visit.
+                if(!p.edit().putBoolean(REGISTERED,false).putBoolean(OBSERVING,false).commit())return
+                stopObserve(c,storedAddress(c));event(c,"SCAN_TOKEN_MISSING · re-register same visit")
+            }else{
+                reconcileObservation(c)
+                return
+            }
         }
         val due=p.getLong("scan_retry_at",-1)
         if(due>=0){
@@ -153,6 +165,7 @@ internal object SmartPresence {
             !windowValid(c,generation(c))||!radioEnabled(c)||
             !PresenceVisitGate.sameBms(prefs(c).getString(BMS,null),bms))return
         val g=gate(c)
+        if(g.absent>=0&&!CompanionObservationPolicy.absenceUsable(associationState(c),prefs(c).getBoolean(OBSERVING,false)))return
         if(!g.rearmAfterAwaySleep(t))return
         if(!save(c,g)){event(c,"DEPARTURE_REARM_PERSIST_FAILED");return}
         confirmedDeparture(c,"DEPARTURE_REARM_SLEEP · CDM_ABSENT · 可以再次靠近唤醒")
@@ -163,7 +176,8 @@ internal object SmartPresence {
     @Synchronized fun departureEvidence(c:Context,gen:String,t:Long):String?{
         if(!windowValid(c,gen)||!radioEnabled(c)||diagnosticVisit.isEmpty())return null
         val g=gate(c)
-        if(g.state==PresenceVisitGate.State.COMPLETED&&g.returned<0&&g.absent>=0&&t-g.absent>=PresenceVisitGate.AWAY_MS)return "CDM_ABSENT"
+        if(g.state==PresenceVisitGate.State.COMPLETED&&g.returned<0&&g.absent>=0&&t-g.absent>=PresenceVisitGate.AWAY_MS&&
+            CompanionObservationPolicy.absenceUsable(associationState(c),prefs(c).getBoolean(OBSERVING,false)))return "CDM_ABSENT"
         if(g.state==PresenceVisitGate.State.ARMED&&confirmedDepartureVisit==diagnosticVisit&&confirmedDepartureAt>=0&&t>=confirmedDepartureAt)return "CONFIRMED_DEPARTURE"
         return null
     }
@@ -237,7 +251,13 @@ internal object SmartPresence {
         if(busy(c))return "资产操作或备份恢复中"
         return "无前置阻断"
     }
-    fun registrationSummary(c:Context)="扫描："+(if(prefs(c).getBoolean(REGISTERED,false))"已注册" else "未注册")+" · 伴侣观察："+(if(prefs(c).getBoolean(OBSERVING,false))"已申请" else "未申请")+" · "+registrationBlock(c)
+    fun registrationSummary(c:Context):String{
+        val p=prefs(c);val actual=associationState(c)
+        val scan=if(p.getBoolean(REGISTERED,false)&&scanTokenPresent(c)==true)"已提交注册" else "未核实注册"
+        val association=when(actual){true->"已关联";false->"无关联";null->"待核验"}
+        val observation=when{actual!=true->"不可确认";p.getBoolean(OBSERVING,false)&&observedGeneration==generation(c)->"本轮已申请";else->"待申请"}
+        return "扫描："+scan+" · 系统关联："+association+" · 伴侣观察："+observation+" · "+registrationBlock(c)
+    }
     fun latestStatus(c:Context)=prefs(c).getString("last_status",null)?:status.value
     /** Read-only Smart Home projection of the current valid visit. No registration,
      * dispatch, consent changes, or recovery operations can be triggered here. */
@@ -259,7 +279,7 @@ internal object SmartPresence {
         val timeline:Triple<Map<String,Long>,Map<String,Boolean>,Pair<Long?,Long?>> = if(valid&&currentMilestones)SmartHomePresence.milestones(milestones.report())
             else Triple(emptyMap(),emptyMap(),null to null)
         return SmartHomePresence(enabled=enabled,radioOn=radio,registered=p.getBoolean(REGISTERED,false)&&identity,
-            observing=p.getBoolean(OBSERVING,false)&&identity,bindingValid=identity,visit=if(valid)g.state.name else "UNCERTAIN",
+            observing=p.getBoolean(OBSERVING,false)&&identity&&associationKnown==true&&observedGeneration==generation(c),bindingValid=identity,visit=if(valid)g.state.name else "UNCERTAIN",
             confirmedNear=near,pending=pending,completed=valid&&g.state==PresenceVisitGate.State.COMPLETED,
             reusedService=timeline.second["service"],nearAt=nearAt,requestAt=requestAt,
             timeline=timeline.first,bmsLeadMs=timeline.third.first,speedLeadMs=timeline.third.second,
@@ -267,8 +287,19 @@ internal object SmartPresence {
     }
     fun report(c:Context):String{
         val p=prefs(c);val s=settings(c);val g=gate(c);val now=SystemClock.elapsedRealtime()
-        return "Smart Presence V${BuildConfig.VERSION_NAME} · bluetoothOn=${radioEnabled(c)} registered=${p.getBoolean(REGISTERED,false)} observing=${p.getBoolean(OBSERVING,false)} bmsMatch=${sameBms(c)} · enabled=${s.enabled} threshold=${s.threshold}dBm confirm=${s.seconds}s departure=30s reboot=${s.reboot} aa=${s.aa} companion=${associationState(c)} observationRequested=${p.getBoolean(OBSERVING,false)} visit=${g.state} requests=${g.requests} recoverySource=${g.recoverySource.ifEmpty{"—"}} recoveryOpen=${g.recoveryOpen(now)} recoveryRequests=${g.recoveryRequests} recoveryRemainingMs=${if(g.recoveryOpen(now))PresenceVisitGate.RECOVERY_MS-(now-g.recoveryAt) else -1}\n"+
+        return "Smart Presence V${BuildConfig.VERSION_NAME} · bluetoothOn=${radioEnabled(c)} registered=${p.getBoolean(REGISTERED,false)} observing=${p.getBoolean(OBSERVING,false)} bmsMatch=${sameBms(c)} scanToken=${scanTokenPresent(c)} observerThisGeneration=${observedGeneration==generation(c)} · enabled=${s.enabled} threshold=${s.threshold}dBm confirm=${s.seconds}s departure=30s reboot=${s.reboot} aa=${s.aa} companion=${associationState(c)} observationRequested=${p.getBoolean(OBSERVING,false)} visit=${g.state} requests=${g.requests} recoverySource=${g.recoverySource.ifEmpty{"—"}} recoveryOpen=${g.recoveryOpen(now)} recoveryRequests=${g.recoveryRequests} recoveryRemainingMs=${if(g.recoveryOpen(now))PresenceVisitGate.RECOVERY_MS-(now-g.recoveryAt) else -1}\n"+
             "registrationCheck="+registrationBlock(c)+"\n"+(p.getString("last_status",null)?:status.value)+"\n"+p.getString("events","").orEmpty()
+    }
+    /** Only fixed safe fields; no addresses, tokens, ownership IDs or raw events. */
+    @Synchronized fun diagnostic(c:Context):SafeDiagnostic{
+        val p=prefs(c);val s=settings(c);val now=SystemClock.elapsedRealtime();val g=gate(c)
+        val allowed=AutoWake.bluetoothPermission(c);val mac=storedAddress(c)
+        val signal=allowed&&phoneEvidence(c,mac,false,now)
+        val near=allowed&&phoneEvidence(c,mac,true,now)
+        val filtered=policy?.filtered?.takeIf{signal&&it.isFinite()}
+        return SafeDiagnostic(s.enabled,allowed,if(allowed)radioEnabled(c)else null,p.getBoolean(REGISTERED,false),scanTokenPresent(c),
+            p.getBoolean(OBSERVING,false),associationState(c),observedGeneration==generation(c),s.threshold,s.seconds,near,signal,filtered,
+            g.state.name,g.requests,registrationBlock(c))
     }
     private fun gate(c:Context):PresenceVisitGate{
         val p=prefs(c)
@@ -301,6 +332,15 @@ internal object SmartPresence {
         val i=Intent(c,SmartPresenceScanReceiver::class.java).setAction(ACTION).setData(Uri.parse("motodash-presence://scan/"+g))
         return PendingIntent.getBroadcast(c,REQUEST_CODE,i,PendingIntent.FLAG_MUTABLE or flags)
     }
+    private fun scanTokenPresent(c:Context):Boolean?{
+        val gen=generation(c)
+        if(gen.isEmpty())return false
+        return runCatching{pending(c,gen,PendingIntent.FLAG_NO_CREATE)!=null}.getOrNull()
+    }
+    /** Necessary evidence for using the existing background filtered scan; a
+     * PendingIntent token still cannot certify that frames are being delivered. */
+    @Synchronized fun phoneObservationRegistered(c:Context,mac:String):Boolean=
+        windowValid(c,generation(c))&&sameTarget(c,mac)&&scanTokenPresent(c)==true
     private fun stopScan(c:Context,g:String){
         runCatching{
             pending(c,g,PendingIntent.FLAG_NO_CREATE)?.let{pi->
@@ -309,6 +349,7 @@ internal object SmartPresence {
         }
     }
     private fun stopObserve(c:Context,address:String){
+        observedGeneration=null;associationKnown=null
         if(supported()&&address.isNotBlank())runCatching{c.getSystemService(CompanionDeviceManager::class.java)?.stopObservingDevicePresence(address)}
     }
     @Synchronized fun update(c:Context,threshold:Int,seconds:Int,reboot:Boolean,aa:Boolean){
@@ -354,26 +395,53 @@ internal object SmartPresence {
     private fun radioEnabled(c:Context)=runCatching{adapter(c)?.isEnabled==true}.getOrDefault(false)
     fun associated(c:Context):Boolean=associationState(c)==true
     private fun associationState(c:Context):Boolean?{
-        if(!supported())return false
-        // Association is a system grant, not the current radio state or observation request.
-        val mac=saved(c)?:return false
-        return runCatching{
-            val manager=c.getSystemService(CompanionDeviceManager::class.java)?:return null
+        if(!supported()){associationKnown=false;return false}
+        // Association is a system grant, not the current radio state or saved observation request.
+        val mac=saved(c)?:run{associationKnown=false;return false}
+        val actual=runCatching{
+            val manager=c.getSystemService(CompanionDeviceManager::class.java)?:return@runCatching null
             if(Build.VERSION.SDK_INT>=33)manager.myAssociations.any{it.deviceMacAddress?.toString()?.equals(mac,true)==true}
             else manager.associations.any{it.equals(mac,true)}
         }.getOrNull()
+        associationKnown=actual
+        return actual
+    }
+    private fun clearRevokedObservation(c:Context){
+        val p=prefs(c)
+        if(!p.getBoolean(OBSERVING,false)&&gate(c).absent<0)return
+        observedGeneration=null
+        val g=gate(c)
+        // A revoked/unknown association is not evidence that the vehicle left.
+        // Clear only CDM absence, never reset the visit/request budget.
+        g.clearAbsence()
+        if(!p.edit().putBoolean(OBSERVING,false).commit()||!save(c,g))event(c,"CDM_REVOKED_PERSIST_FAILED")
+        else event(c,"CDM_ASSOCIATION_REVOKED · scan visit preserved")
+        stopObserve(c,storedAddress(c));associationKnown=false
+    }
+    private fun reconcileObservation(c:Context){
+        if(!sameTarget(c,storedAddress(c)))return
+        val p=prefs(c);val actual=associationState(c)
+        when(CompanionObservationPolicy.reconcile(actual,p.getBoolean(OBSERVING,false),observedGeneration==generation(c))){
+            CompanionObservationAction.CLEAR_REVOKED->clearRevokedObservation(c)
+            CompanionObservationAction.REQUEST->observe(c)
+            CompanionObservationAction.NONE->if(actual==false&&gate(c).absent>=0)clearRevokedObservation(c)
+            else->Unit // Unknown does not claim an observer or manufacture departure.
+        }
     }
     @Synchronized fun observe(c:Context):Boolean{
-        val mac=storedAddress(c)
-        if(!sameTarget(c,mac)||!associated(c)||!prefs(c).getBoolean(REGISTERED,false)){prefs(c).edit().putBoolean(OBSERVING,false).apply();return false}
+        val mac=storedAddress(c);val actual=associationState(c)
+        if(actual==false){clearRevokedObservation(c);return false}
+        if(actual!=true||!sameTarget(c,mac)||!prefs(c).getBoolean(REGISTERED,false))return false
+        if(observedGeneration==generation(c)&&prefs(c).getBoolean(OBSERVING,false))return true
         return runCatching{
             val manager=c.getSystemService(CompanionDeviceManager::class.java)?:return false
             manager.startObservingDevicePresence(mac)
             val ok=prefs(c).edit().putBoolean(OBSERVING,true).commit()
             if(!ok)stopObserve(c,mac)
+            else {observedGeneration=generation(c);associationKnown=true}
             event(c,if(ok)"CDM_OBSERVE_REQUESTED" else "CDM_OBSERVE_NOT_PERSISTED")
             ok
-        }.getOrElse{prefs(c).edit().putBoolean(OBSERVING,false).apply();event(c,"CDM_OBSERVE_FAILED "+it.javaClass.simpleName);false}
+        }.getOrElse{observedGeneration=null;prefs(c).edit().putBoolean(OBSERVING,false).apply();event(c,"CDM_OBSERVE_FAILED "+it.javaClass.simpleName);false}
     }
     @Synchronized fun register(c:Context,reason:String){
         if(!enabled(c)||prefs(c).getBoolean("boot_suspended",false))return
@@ -405,6 +473,7 @@ internal object SmartPresence {
         if(retained)event(c,"DEPARTURE_EVIDENCE_RETAINED · awaiting fresh packet")
         if(!prefs(c).edit().putString(GENERATION,nextGen).putBoolean(REGISTERED,false).putBoolean(OBSERVING,false).commit()){report(c,"注册保存失败");return}
         stopScan(c,g);stopObserve(c,mac);policy=null;restartProximity=null;lastRadioLog=-1;lastMonitorState=""
+        AutoWake.releasePhoneBeaconForBackground(mac)
         val succeeded=runCatching{
             val pi=pending(c,nextGen,PendingIntent.FLAG_UPDATE_CURRENT)?:return@runCatching false
             val result=scanner.startScan(listOf(ScanFilter.Builder().setDeviceAddress(mac).build()),
@@ -421,7 +490,7 @@ internal object SmartPresence {
             visit.openRecovery(SystemClock.elapsedRealtime())
             if(wasWaiting&&save(c,visit))event(c,"RECOVERY_WINDOW source=${visit.recoverySource} durationMs="+PresenceVisitGate.RECOVERY_MS)
         }
-        if(succeeded&&associated(c))observe(c)
+        if(succeeded)reconcileObservation(c)
     }
     /** Reboot invalidates all old elapsedRealtime evidence. Only a completed visit
      * with a nonempty receipt can receive one fresh restart opportunity. */
@@ -525,6 +594,10 @@ internal object SmartPresence {
         if(policy!=null&&policyGeneration==generation&&policy!!.last>=at)return
         if(g.expire(now)){if(!save(c,g))return;report(c,"唤醒回执未确认 · 本次靠近不重复请求")}
         if(g.expireRecovery(now)){restartProximity=null;if(!save(c,g))return;event(c,"RECOVERY_WINDOW_EXPIRED")}
+        if(g.absent>=0&&!CompanionObservationPolicy.absenceUsable(associationState(c),prefs(c).getBoolean(OBSERVING,false))){
+            g.clearAbsence();if(!save(c,g))return
+            event(c,"CDM_ABSENCE_UNVERIFIED · ignored")
+        }
         if(g.absent>=0){
             if(at<g.absent)return
             val rearmed=g.present(at)
@@ -582,13 +655,19 @@ internal object SmartPresence {
         }
     }
     @Synchronized fun appeared(c:Context,address:String){
-        if(!sameTarget(c,address)||!associated(c)||!prefs(c).getBoolean(OBSERVING,false)||prefs(c).getBoolean("boot_suspended",false))return
+        if(!sameTarget(c,address)||prefs(c).getBoolean("boot_suspended",false))return
+        val actual=associationState(c)
+        if(actual==false){clearRevokedObservation(c);return}
+        if(!CompanionObservationPolicy.absenceUsable(actual,prefs(c).getBoolean(OBSERVING,false)))return
         val g=gate(c);val now=SystemClock.elapsedRealtime()
         val expired=g.expire(now);val changed=g.appeared(now)
         if((changed||expired)&&save(c,g))event(c,"CDM_APPEARED awaitFreshPacket=${g.returned>=0}")
     }
     @Synchronized fun disappeared(c:Context,address:String){
-        if(!sameTarget(c,address)||!associated(c)||!prefs(c).getBoolean(OBSERVING,false)||prefs(c).getBoolean("boot_suspended",false))return
+        if(!sameTarget(c,address)||prefs(c).getBoolean("boot_suspended",false))return
+        val actual=associationState(c)
+        if(actual==false){clearRevokedObservation(c);return}
+        if(!CompanionObservationPolicy.absenceUsable(actual,prefs(c).getBoolean(OBSERVING,false)))return
         val g=gate(c)
         if(g.absent<0||g.returned>=0){g.absent(SystemClock.elapsedRealtime());if(save(c,g))event(c,"CDM_DISAPPEARED pending")}
     }

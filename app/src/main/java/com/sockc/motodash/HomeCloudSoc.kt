@@ -1,5 +1,8 @@
 package com.sockc.motodash
 
+import androidx.compose.runtime.*
+import kotlinx.coroutines.delay
+
 /** Presentation-only cloud SOC. RC6 read bridge does not expose control commands.
  * Cloud values cannot enter collection, battery engine, statistics, or Android Auto. */
 internal data class HomeCloudSoc(
@@ -11,13 +14,14 @@ internal data class HomeHudSoc(val percent:Int?,val source:HomeHudSocSource,val 
     /** Freshness is about the measurement/report, never the cloud query. */
     fun stale(now:Long):Boolean=when(source){
         HomeHudSocSource.BMS->false // caller supplies only fresh BMS frames
-        HomeHudSocSource.CLOUD->cached||at==null||at<=0||at>now||now-at>=2L*60*60*1000
+        HomeHudSocSource.CLOUD->cached||at==null||at<=0||at>now||now-at>=HomeHudSocPolicy.FRESH_MS
         HomeHudSocSource.HISTORY->true
         HomeHudSocSource.NONE->true
     }
 }
 
 internal object HomeHudSocPolicy {
+    const val FRESH_MS=2L*60*60*1000L
     /** Cloud client may ask only while the home is visible and BLE is genuinely offline.
      * Connected/connecting paths never schedule a cloud SOC request. */
     fun mayQuery(homeVisible:Boolean,bmsConnectedOrConnecting:Boolean,offlineMs:Long,firstOfflineOpen:Boolean)=
@@ -49,9 +53,26 @@ internal data class HomeCloudPresentation(val soc:HomeCloudSoc?,val charge:HomeC
 internal object HomeCloudChargePolicy{
     // Short display window: unlike SOC, charging state can change suddenly.
     const val FRESH_MS=10*60*1000L
+    fun afterRetreat(r:HomeCloudCharge,retreatWall:Long)=retreatWall<=0L||r.vehicleReportedAt?.let{it>=retreatWall}==true
     fun eligible(r:HomeCloudCharge?,scope:NiuCloudScope?,now:Long,bmsBlocked:Boolean,conflict:Boolean):Boolean{
         if(r==null||scope==null||r.scope!=scope||r.cached||r.charging!=true||r.online!=true||bmsBlocked||conflict)return false
         val report=r.vehicleReportedAt?:return false
         return r.queriedAt in 1L..now&&report in 1L..r.queriedAt&&now-report in 0L until FRESH_MS
     }
 }
+
+/** One bounded local expiry, not a polling loop/network refresh. Stable Compose
+ * subtrees must still turn gray at the actual report-age boundary. */
+@Composable internal fun rememberCloudTimestampStale(at:Long?,ttl:Long,cached:Boolean=false):Boolean{
+    fun stale(now:Long)=cached||at==null||at<=0L||at>now||now-at>=ttl
+    var expired by remember(at,ttl,cached){mutableStateOf(stale(System.currentTimeMillis()))}
+    LaunchedEffect(at,ttl,cached){
+        val stamp=at?:return@LaunchedEffect
+        val now=System.currentTimeMillis()
+        if(!stale(now)){delay((ttl-(now-stamp)).coerceAtLeast(0L));expired=true}else expired=true
+    }
+    return expired||stale(System.currentTimeMillis())
+}
+@Composable internal fun rememberHudSocStale(soc:HomeHudSoc):Boolean=
+    if(soc.source==HomeHudSocSource.CLOUD)rememberCloudTimestampStale(soc.at,HomeHudSocPolicy.FRESH_MS,soc.cached)
+    else soc.stale(System.currentTimeMillis())

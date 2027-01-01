@@ -10,6 +10,38 @@ class NiuCloudPolicyTest{
         assertFalse(NiuCloudPolicy.blocks(Dashboard(active=false),false))
         assertFalse(NiuCloudPolicy.blocks(Dashboard(active=true,status="离车休眠"),false))
     }
+    @Test fun explicitBmsTransportGatesOnlyActiveConnectionAndRecovery(){
+        for(link in listOf(BmsLinkState.CONNECTING,BmsLinkState.BLE_CONNECTED,BmsLinkState.DISCOVERING,
+            BmsLinkState.SUBSCRIBING,BmsLinkState.SUBSCRIBED,BmsLinkState.DATA_READY,BmsLinkState.RETRY_WAIT)){
+            assertTrue(NiuCloudPolicy.blocks(Dashboard(active=true,bmsLink=link),false,false))
+        }
+        for(link in listOf(BmsLinkState.IDLE,BmsLinkState.SCANNING,BmsLinkState.SELECTING,BmsLinkState.BLOCKED,BmsLinkState.SLEEPING)){
+            assertFalse(NiuCloudPolicy.blocks(Dashboard(active=true,bmsLink=link),false,true))
+            assertTrue(NiuCloudPolicy.blocks(Dashboard(active=true,bmsLink=link),true,true))
+        }
+        assertTrue(NiuCloudPolicy.blocks(Dashboard(active=false),false,true))
+    }
+    @Test fun retryHeaderAndRestartHoldAreBounded(){
+        val wall=java.time.Instant.parse("2015-10-21T07:27:00Z").toEpochMilli()
+        assertEquals(60,NiuCloudPolicy.retryAfter("Wed, 21 Oct 2015 07:28:00 GMT",wall))
+        assertEquals(120,NiuCloudPolicy.retryAfter("120",wall))
+        assertEquals(3600,NiuCloudPolicy.retryAfter("999999",wall))
+        assertNull(NiuCloudPolicy.retryAfter("bad",wall))
+        assertEquals(119_000L,NiuCloudPolicy.restoredDelayMs(wall,120_000L,wall+1000L))
+        assertEquals(120_000L,NiuCloudPolicy.restoredDelayMs(wall,120_000L,wall-500L))
+        assertEquals(0L,NiuCloudPolicy.restoredDelayMs(wall,120_000L,wall+120_000L))
+    }
+    @Test fun exactTwoHourSocAgeDoesNotUseQueryAsReport(){
+        val now=9_000_000L
+        val c=HomeCloudSoc(null,null,88,now-HomeHudSocPolicy.FRESH_MS,now,"w")
+        val selected=HomeHudSocPolicy.select(null,false,null,null,c,50,1,now,"w")
+        assertEquals(HomeHudSocSource.CLOUD,selected.source)
+        assertTrue(selected.stale(now))
+        assertFalse(selected.copy(at=selected.at!!+1).stale(now))
+        assertTrue(selected.copy(at=null).stale(now))
+        assertTrue(selected.copy(at=now,cached=true).stale(now))
+        assertEquals(HomeHudSocSource.HISTORY,HomeHudSocPolicy.select(null,true,null,null,c,50,1,now,"w").source)
+    }
     @Test fun httpsOnlyAndFixedPath(){
         assertEquals("https://example.com/motodash/v1/status",NiuCloudPolicy.validEndpoint("https://example.com"))
         assertNull(NiuCloudPolicy.validEndpoint("http://example.com"))

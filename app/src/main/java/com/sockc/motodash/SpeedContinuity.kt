@@ -33,8 +33,10 @@ internal class SpeedContinuity {
     private var maximum=0L
     private var source:String?=null
     private var sourceKnown=false
+    private var sourceObserved=false
     private var switches=0L
-    fun reset(){seen=false;gapAt=-1;lastAt=-1;count=0;total=0;maximum=0;source=null;sourceKnown=false;switches=0}
+    val sourceChanges:Long? get()=switches.takeIf{sourceObserved}
+    fun reset(){seen=false;gapAt=-1;lastAt=-1;count=0;total=0;maximum=0;source=null;sourceKnown=false;sourceObserved=false;switches=0}
     fun observe(t:Long,expected:Boolean,fresh:Boolean,selected:String?):String?{
         if(t<0||t<lastAt){reset();return null}
         lastAt=t
@@ -43,8 +45,12 @@ internal class SpeedContinuity {
             seen=false;sourceKnown=false;source=null
             return result
         }
-        if(sourceKnown&&source!=selected)switches++
-        sourceKnown=true;source=selected
+        // Missing speed is not a source and is never a fabricated zero or
+        // a source handoff. Preserve the last measured source across a gap.
+        if(selected=="VEHICLE"||selected=="GPS"||selected=="FUSED"){
+            if(sourceKnown&&source!=selected)switches++
+            sourceKnown=true;sourceObserved=true;source=selected
+        }
         if(fresh){seen=true;return close(t,"RESTORED")}
         if(seen&&gapAt<0){gapAt=t;count++;return "SPEED_GAP_BEGIN source=${selected?:"NONE"}"}
         return null
@@ -57,7 +63,7 @@ internal class SpeedContinuity {
     }
     fun report(t:Long):String{
         val open=if(gapAt>=0)(t-gapAt).coerceAtLeast(0)else 0L
-        return "SPEED_CONTINUITY losses=$count totalObservedMs=${total+open} maxObservedMs=${maxOf(maximum,open)} openMs=$open sourceChanges=$switches"
+        return "SPEED_CONTINUITY losses=$count totalObservedMs=${total+open} maxObservedMs=${maxOf(maximum,open)} openMs=$open sourceChanges=${sourceChanges?:"UNKNOWN"}"
     }
 }
 

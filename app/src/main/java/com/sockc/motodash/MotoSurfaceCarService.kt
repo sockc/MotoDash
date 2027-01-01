@@ -127,6 +127,8 @@ object SurfaceProbeDiagnostics{
     private var loaded=false
     private val lastKeys=mutableMapOf<String,String>()
     private val lastTimes=mutableMapOf<String,Long>()
+    private val animationObservation=SurfaceAnimationObservedCounter()
+    @Synchronized fun animationCounts():Pair<Long,Long> = animationObservation.counts()
     @Synchronized fun load(context:Context){
         if(loaded)return
         val p=context.getSharedPreferences("motodash_aa_diagnostics",Context.MODE_PRIVATE)
@@ -134,6 +136,7 @@ object SurfaceProbeDiagnostics{
         loaded=true
     }
     @Synchronized fun capture(context:Context,d:SurfaceProbeDiagnostic,now:Long){
+        animationObservation.observe(d.trace)
         if(d.layout !in listOf("wide","compact")||d.stage!="绘制中"||d.frames<=0||d.trace.normalFirstAt==null||d.visible=="—"||d.stable=="—")return
         load(context)
         saved.value=saved.value.withReport(d.layout,d.report())
@@ -144,6 +147,7 @@ object SurfaceProbeDiagnostics{
         }
     }
     @Synchronized fun captureFailure(context:Context,d:SurfaceProbeDiagnostic){
+        animationObservation.observe(d.trace)
         load(context)
         val key=when(d.layout){"wide"->"wide_failure";"compact"->"compact_failure";else->"unknown_failure"}
         saved.value=saved.value.withFailure(d.layout,d.report())
