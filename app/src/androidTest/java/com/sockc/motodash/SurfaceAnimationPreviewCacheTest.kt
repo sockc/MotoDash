@@ -28,6 +28,24 @@ class SurfaceAnimationPreviewCacheTest{
         assertTrue(after.spriteBytes in 1L..6L*1024*1024)
         assertNull(assets.sprite(context,ProbeRect(0,0,1025,500)))
     }
+    @Test fun differentActualHostBoundsProduceDifferentApprovedCrops()=runBlocking{
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        val cache=SurfaceAnimationThumbnailCache()
+        val a=SurfaceGeometry(1600,1000,320,ProbeRect(20,90,1580,960),ProbeRect(50,160,1550,940),
+            hostApi=7,nativeTabs=true,calibrated=false)
+        val b=a.copy(visible=ProbeRect(350,180,1240,970),stable=ProbeRect(370,240,1200,950))
+        suspend fun tile(g:SurfaceGeometry):Bitmap{
+            val viewport=checkNotNull(SurfaceAnimationPreviewBudget.sourceRaster(g)).viewport
+            val (w,h)=SurfaceAnimationPreviewBudget.thumbSize(viewport.crop.width,viewport.crop.height)
+            val bitmap=checkNotNull(cache.render(c,g,SurfaceAnimationScene.STANDBY,false,SurfaceAnimationOptions(),
+                SurfaceOptions(),null,0L,1767168000000L))
+            assertEquals(w,bitmap.width);assertEquals(h,bitmap.height)
+            return bitmap
+        }
+        val first=tile(a);val second=tile(b)
+        assertNotSame(first,second)
+        assertTrue(first.width!=second.width||first.height!=second.height)
+    }
     @Test fun sameStaticTileIsReusedAndWallOrSceneChangesInvalidateIt()=runBlocking{
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val assets=SurfaceAnimationPreviewAssets()

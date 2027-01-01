@@ -16,6 +16,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /** Aggregate, local-only preview counters. No device, user, wallpaper or vehicle identifiers. */
 internal data class SurfaceAnimationPreviewStats(
@@ -85,13 +86,7 @@ internal object SurfaceAnimationPreviewBudget{
         val scale=minOf(1f,THUMB_WIDTH.toFloat()/width,THUMB_HEIGHT.toFloat()/height)
         return (width*scale).roundToInt().coerceAtLeast(1) to (height*scale).roundToInt().coerceAtLeast(1)
     }
-    fun sourceGeometry(g:SurfaceGeometry):SurfaceGeometry?{
-        val vp=g.viewport()?:return null
-        if(g.width in 1..1280&&g.height in 1..720&&g.width.toLong()*g.height<=THUMB_SOURCE_PIXELS)return g
-        // Thumbnails are static representative layouts, not the large selected
-        // real-host preview. Preserve layout mode and native tab preference.
-        return SurfaceGeometry.sample(vp.wide).copy(nativeTabs=vp.nativeTabs,hostApi=g.hostApi,calibrated=g.calibrated)
-    }
+    fun sourceRaster(g:SurfaceGeometry):SurfaceAnimationThumbnailRaster?=SurfaceAnimationThumbnailRaster.from(g)
     fun spriteBytes(w:Int,h:Int):Long?=if(w in 1..MAX_SPRITE_EDGE&&h in 1..MAX_SPRITE_EDGE)w.toLong()*h*4 else null
     fun staticOptions(scene:SurfaceAnimationScene,o:SurfaceAnimationOptions):SurfaceAnimationOptions{
         val charged=scene!=SurfaceAnimationScene.STANDBY&&scene!=SurfaceAnimationScene.BOOT
@@ -100,6 +95,30 @@ internal object SurfaceAnimationPreviewBudget{
         // but not a static forced-scene tile.
         return SurfaceAnimationOptions(standbyTheme=if(charged)StandbyAnimationTheme.HALO else o.standbyTheme,
             chargeTheme=if(charged)o.chargeTheme else ChargeAnimationTheme.LIQUID,rate=SurfaceAnimationRate.STATIC,wallpaper=o.wallpaper,random=false)
+    }
+}
+
+/** Scale an already-approved host viewport exactly once. Never feed a
+ * scaled viewport back into SurfaceGeometry/SurfaceExpansion: that would
+ * recalculate calibration and could turn a split layout into a wide layout. */
+internal data class SurfaceAnimationThumbnailRaster(val width:Int,val height:Int,val viewport:SurfaceViewport){
+    companion object{
+        fun from(g:SurfaceGeometry):SurfaceAnimationThumbnailRaster?{
+            if(g.width<=0||g.height<=0)return null
+            val v=g.viewport()?:return null
+            val scale=minOf(1.0,1280.0/g.width,720.0/g.height,
+                sqrt(SurfaceAnimationPreviewBudget.THUMB_SOURCE_PIXELS.toDouble()/(g.width.toDouble()*g.height)))
+            val w=(g.width*scale).toInt().coerceAtLeast(1)
+            val h=(g.height*scale).toInt().coerceAtLeast(1)
+            fun x(p:Int)=(p.toDouble()*w/g.width).roundToInt().coerceIn(0,w)
+            fun y(p:Int)=(p.toDouble()*h/g.height).roundToInt().coerceIn(0,h)
+            fun rect(r:ProbeRect)=ProbeRect(x(r.left),y(r.top),x(r.right),y(r.bottom))
+            val safe=rect(v.safe).takeIf{it.usable}?:return null
+            val body=rect(v.body).takeIf{it.usable}?:return null
+            val status=v.statusBand?.let(::rect)?.takeIf{it.usable}
+            val dpi=(v.dpi*scale).roundToInt().coerceAtLeast(1)
+            return SurfaceAnimationThumbnailRaster(w,h,SurfaceViewport(safe,body,status,v.wide,dpi,v.nativeTabs,v.mode))
+        }
     }
 }
 
@@ -194,11 +213,11 @@ internal class SurfaceAnimationPreviewAssets{
 
 /** Small static thumbnails only. No animation timer, no capture, no DB query.
  * One private software scratch; serial cache misses cannot fan out into
- * multiple 640x410 full-size software buffers. */
+ * multiple full-size software buffers (one 640×410-equivalent pixel budget). */
 internal class SurfaceAnimationThumbnailCache(
     private val maxBytes:Int=2*1024*1024,private val assets:SurfaceAnimationPreviewAssets=SurfaceAnimationPreviewAssets()
 ){
-    private data class Key(val geometry:SurfaceGeometry,val scene:SurfaceAnimationScene,val day:Boolean,
+    private data class Key(val raster:SurfaceAnimationThumbnailRaster,val scene:SurfaceAnimationScene,val day:Boolean,
         val art:SurfaceAnimationOptions,val dashboard:SurfaceOptions,val wallpaperRevision:Long,val wallpaperIdentity:Int,val wall:Long)
     private val lock=Mutex()
     private val cache=LinkedHashMap<Key,Bitmap>(8,.75f,true)
@@ -209,8 +228,8 @@ internal class SurfaceAnimationThumbnailCache(
                        options:SurfaceAnimationOptions,dashboard:SurfaceOptions,wallpaper:Bitmap?,wallpaperRevision:Long,wall:Long):Bitmap?=SurfaceAnimationPreviewDiagnostics.operation{withContext(Dispatchers.Default){
         lock.withLock{
             coroutineContext.ensureActive()
-            val g=SurfaceAnimationPreviewBudget.sourceGeometry(geometry)?:return@withLock null
-            val vp=g.viewport()?:return@withLock null
+            val g=SurfaceAnimationPreviewBudget.sourceRaster(geometry)?:return@withLock null
+            val vp=g.viewport
             val crop=vp.crop.takeIf{it.usable}?:return@withLock null
             val o=SurfaceAnimationPreviewBudget.staticOptions(scene,options)
             val back=wallpaper?.takeIf{o.wallpaper&&!it.isRecycled}
