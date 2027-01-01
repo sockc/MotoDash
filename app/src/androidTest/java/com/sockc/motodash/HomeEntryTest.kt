@@ -68,7 +68,7 @@ class HomeEntryTest{
             compose.runOnUiThread{compose.activity.requestedOrientation=initial}
         }
     }
-    @Test fun realStatsAndChargeHeadersUseIndependentCalendarScopes(){
+    @Test fun realStatsCalendarRemainsIndependentOfBatteryChargeHistory(){
         val today=java.time.LocalDate.now()
         val month=java.time.YearMonth.from(today)
         compose.onNodeWithText("统计").performClick()
@@ -81,16 +81,14 @@ class HomeEntryTest{
         compose.onNodeWithTag("history-date").assertTextEquals(month.toString())
         compose.onNodeWithText("电池").performClick()
         compose.onNodeWithTag("battery-tab-1").performTouchInput{click()}
-        compose.waitUntil(10000){runCatching{compose.onNodeWithTag("history-date").assertIsEnabled()}.isSuccess}
-        compose.onNodeWithTag("history-date").assertTextEquals(today.toString()).performClick()
-        compose.onNodeWithTag("calendar-mode-all").performClick()
-        compose.onNodeWithText("完成").performClick()
-        compose.onNodeWithTag("history-date").assertTextEquals("全部日期")
-        compose.onNodeWithTag("history-date-prev").assertIsNotEnabled()
-        compose.onNodeWithTag("history-date-next").assertIsNotEnabled()
+        compose.onNodeWithTag("battery-tab-1").assertIsSelected()
+        compose.onNodeWithTag("battery-page-1").assertExists()
+        compose.onNodeWithTag("history-date").assertDoesNotExist()
+        compose.onNodeWithTag("history-filter").assertDoesNotExist()
         compose.onNodeWithText("统计").performClick()
         compose.onNodeWithTag("history-date").assertTextEquals(month.toString())
         compose.onNodeWithText("电池").performClick()
-        compose.onNodeWithTag("history-date").assertTextEquals("全部日期")
+        compose.onNodeWithTag("battery-tab-1").assertIsSelected()
+        compose.onNodeWithTag("history-date").assertDoesNotExist()
     }
 }

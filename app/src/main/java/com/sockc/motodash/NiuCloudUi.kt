@@ -90,10 +90,17 @@ internal fun cloudRawMetric(raw:Double?,km:Double?=null):String{
     fun clean(n:Double)=java.math.BigDecimal.valueOf(n).stripTrailingZeros().toPlainString()
     return when{km!=null->clean(km)+" km";raw!=null->clean(raw)+"（单位待核对）";else->"—"}
 }
+internal fun cloudKm(value:Double?):String=value?.takeIf{it.isFinite()&&it>=0}?.let{
+    java.math.BigDecimal.valueOf(it).setScale(2,java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()+" km"
+}?:"—"
+internal fun cloudRideTime(seconds:Long?):String=seconds?.takeIf{it>=0}?.let{
+    if(it>=3600) "${it/3600}小时${it%3600/60}分${it%60}秒" else "${it/60}分${it%60}秒"
+}?:"—"
+internal fun cloudTotalKm(read:NiuCloudRead?)=read?.mileageTotalKm?:read?.mileageTotalRaw?.takeIf{read.mileageProvenance=="ride_stats_raw"}?.div(1000.0)
 @Composable private fun CloudSection(title:String,content:@Composable ColumnScope.()->Unit){
     Card(Modifier.fillMaxWidth(),shape=MaterialTheme.shapes.large,
         colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceVariant.copy(alpha=.72f))){
-        Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+        Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
             Text(title,style=MaterialTheme.typography.titleSmall)
             content()
         }
@@ -143,7 +150,7 @@ internal fun cloudRawMetric(raw:Double?,km:Double?=null):String{
                 }
                 Column(Modifier.weight(1f)){
                     Text("云端预计续航",style=MaterialTheme.typography.labelMedium,color=muted)
-                    Text(cloudRawMetric(read?.rangeRaw),style=MaterialTheme.typography.titleMedium,color=color)
+                    Text(cloudKm(read?.rangeRaw),style=MaterialTheme.typography.titleMedium,color=color)
                 }
             }
             LinearProgressIndicator(progress={(soc?:0).coerceIn(0,100)/100f},modifier=Modifier.fillMaxWidth(),color=socTone,trackColor=MaterialTheme.colorScheme.surface)
@@ -154,15 +161,25 @@ internal fun cloudRawMetric(raw:Double?,km:Double?=null):String{
             },color)
         }
         CloudSection("车辆状态"){
-            CloudMetricGrid(listOf("车辆在线" to cloudFlag(read?.online,"在线","离线"),
-                "车锁" to cloudFlag(read?.locked,"已锁定","未锁定"),
-                "充电" to cloudFlag(read?.charging,"充电中","未充电"),
-                "车辆状态" to runTitle,
-                "前胎压原值" to cloudRawMetric(read?.frontRaw),"后胎压原值" to cloudRawMetric(read?.rearRaw)),color)
+            CloudMetricGrid(buildList{
+                add("车辆在线" to cloudFlag(read?.online,"在线","离线"))
+                add("车锁" to cloudFlag(read?.locked,"已锁定","未锁定"))
+                add("充电" to cloudFlag(read?.charging,"充电中","未充电"))
+                add("车辆状态" to runTitle)
+                read?.frontRaw?.let{add("前胎压原值" to cloudRawMetric(it))}
+                read?.rearRaw?.let{add("后胎压原值" to cloudRawMetric(it))}
+            },color)
         }
-        CloudSection("里程"){
-            CloudMetricGrid(listOf("累计里程" to cloudRawMetric(read?.mileageTotalRaw,read?.mileageTotalKm),
-                "今日里程" to cloudRawMetric(read?.mileageTodayRaw,read?.mileageTodayKm)),color)
+        CloudSection("云端骑行统计"){
+            val rideStamp=read?.mileageQueriedAt
+            val rideColor=if(rideStamp==null||now-rideStamp !in 0L..7_200_000L)muted else MaterialTheme.colorScheme.onSurface
+            CloudMetricGrid(buildList{
+                add("累计里程" to cloudKm(cloudTotalKm(read)))
+                add("最近骑行距离" to cloudKm(read?.lastRideDistanceM?.div(1000.0)))
+                add("最近骑行耗时" to cloudRideTime(read?.lastRideDurationSeconds))
+                read?.mileageTodayKm?.let{add("今日里程" to cloudKm(it))}
+            },rideColor)
+            Text(rideStamp?.let{"查询："+cloudClock(it)+" · 云端历史统计"}?:"暂无骑行统计 · 可在 Telegram 查询骑行统计后刷新车况",style=MaterialTheme.typography.bodySmall,color=muted)
         }
         if(read!=null)CloudSection("数据来源与时间"){
             Text("NIU-Monitor · "+if(cached)"本机历史缓存" else if(read.serverCacheHit==true)"服务器缓存" else "云端快照",style=MaterialTheme.typography.bodySmall,color=muted)

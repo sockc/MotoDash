@@ -87,7 +87,8 @@ internal data class NiuCloudRead(val cloudVehicle:String,val model:String,val re
     val serverCachedAt:Long?=null,val serverCacheHit:Boolean?=null,val serverRefreshing:Boolean?=null,val serverRefreshError:String?=null,
     val clientResponseMs:Long?=null,val responseRetryAfter:Int?=null,
     val mileageTotalRaw:Double?=null,val mileageTodayRaw:Double?=null,val mileageTotalKm:Double?=null,val mileageTodayKm:Double?=null,
-    val mileageReportedAt:Long?=null,val mileageProvenance:String?=null,val mileageQueriedAt:Long?=null){
+    val mileageReportedAt:Long?=null,val mileageProvenance:String?=null,val mileageQueriedAt:Long?=null,
+    val lastRideDistanceM:Double?=null,val lastRideDurationSeconds:Long?=null){
     fun compartment(slot:String)=if(slot=="A")a else if(slot=="B")b else null
     fun snapshotSocAt(slot:String)=compartment(slot)?.reportedAt?:reportAt
     fun encode():JSONObject{
@@ -98,6 +99,7 @@ internal data class NiuCloudRead(val cloudVehicle:String,val model:String,val re
             .put("rangeRaw",rangeRaw?:JSONObject.NULL).put("frontPressureRaw",frontRaw?:JSONObject.NULL).put("rearPressureRaw",rearRaw?:JSONObject.NULL)
             .put("mileageTotalRaw",mileageTotalRaw?:JSONObject.NULL).put("mileageTodayRaw",mileageTodayRaw?:JSONObject.NULL)
             .put("mileageTotalKm",mileageTotalKm?:JSONObject.NULL).put("mileageTodayKm",mileageTodayKm?:JSONObject.NULL)
+            .put("lastRideDistanceM",lastRideDistanceM?:JSONObject.NULL).put("lastRideDurationSeconds",lastRideDurationSeconds?:JSONObject.NULL)
             .put("mileageQueriedAt",mileageQueriedAt?:JSONObject.NULL).put("mileageReportedAt",mileageReportedAt?:JSONObject.NULL).put("mileageProvenance",mileageProvenance?:JSONObject.NULL)
             .put("cachedAt",serverCachedAt?:JSONObject.NULL).put("cacheHit",serverCacheHit?:JSONObject.NULL).put("refreshing",serverRefreshing?:JSONObject.NULL).put("refreshError",serverRefreshError?:JSONObject.NULL)
     }
@@ -121,7 +123,9 @@ internal data class NiuCloudRead(val cloudVehicle:String,val model:String,val re
                 mileageTotalRaw=num(j,"mileageTotalRaw"),mileageTodayRaw=num(j,"mileageTodayRaw"),
                 mileageTotalKm=num(j,"mileageTotalKm"),mileageTodayKm=num(j,"mileageTodayKm"),
                 mileageReportedAt=stamp("mileageReportedAt")?.takeIf{it<=q},
-                mileageProvenance=(j.opt("mileageProvenance") as? String)?.takeIf{it in setOf("ride_stats_raw","vehicle_snapshot")},mileageQueriedAt=stamp("mileageQueriedAt")?.takeIf{it<=now})
+                mileageProvenance=(j.opt("mileageProvenance") as? String)?.takeIf{it in setOf("ride_stats_raw","vehicle_snapshot")},mileageQueriedAt=stamp("mileageQueriedAt")?.takeIf{it<=now},
+                lastRideDistanceM=num(j,"lastRideDistanceM",0.0,1e9),
+                lastRideDurationSeconds=num(j,"lastRideDurationSeconds",0.0,31536000.0)?.takeIf{it%1.0==0.0}?.toLong())
         }
     }
 }

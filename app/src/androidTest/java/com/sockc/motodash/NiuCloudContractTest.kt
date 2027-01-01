@@ -48,4 +48,16 @@ class NiuCloudContractTest{
         assertEquals(r,NiuCloudRead.parse(r.encode().toString(),3000))
         assertNull(NiuCloudRead.parse(raw.replace("\"mileageReportedAt\":1000","\"mileageReportedAt\":4000"),3000).mileageReportedAt)
     }
+    @Test fun confirmedLastRideUnitsAndCacheRoundTrip(){
+        val raw="""{"schema":1,"vehicle":"${"a".repeat(64)}","queriedAt":3000,"rangeRaw":93,"mileageTotalRaw":4687908,"mileageProvenance":"ride_stats_raw","mileageQueriedAt":2000,"lastRideDistanceM":1516,"lastRideDurationSeconds":264}"""
+        val r=NiuCloudRead.parse(raw,3000)
+        assertEquals("4687.91 km",cloudKm(cloudTotalKm(r)))
+        assertEquals("1.52 km",cloudKm(r.lastRideDistanceM?.div(1000.0)))
+        assertEquals("4分24秒",cloudRideTime(r.lastRideDurationSeconds))
+        assertEquals("93 km",cloudKm(r.rangeRaw))
+        assertNull(r.mileageTodayKm)
+        assertEquals(r,NiuCloudRead.parse(r.encode().toString(),3000))
+        assertNull(NiuCloudRead.parse(raw.replace("264","-1"),3000).lastRideDurationSeconds)
+        assertNull(cloudTotalKm(r.copy(mileageProvenance="vehicle_snapshot")))
+    }
 }

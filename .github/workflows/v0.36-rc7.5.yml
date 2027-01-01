@@ -1,4 +1,4 @@
-name: MotoDash V0.36 RC7.5 battery and home UI verification
+name: MotoDash V0.36 RC7.5.1 battery and cloud statistics verification
 on:
   push:
     branches: [verify/v0.36-rc7.5]
@@ -49,7 +49,7 @@ jobs:
           from pathlib import Path
           base="8d9d0dbca72438f0dab303c329bf460686694702"
           changed=set(subprocess.check_output(["git","diff","--name-only",base,"HEAD"],text=True).splitlines())
-          allowed=set(["app/src/main/java/com/sockc/motodash/MainActivity.kt","app/src/main/java/com/sockc/motodash/AssetHistoryUi.kt","app/src/main/java/com/sockc/motodash/HomeOverview.kt","app/src/main/java/com/sockc/motodash/BatteryHealth.kt","app/src/main/java/com/sockc/motodash/BmsArchiveStore.kt","app/src/test/java/com/sockc/motodash/BatteryHealthTest.kt","app/build.gradle.kts","docs/v0.36-rc7.5.md",".github/workflows/v0.36-rc7.5.yml"])
+          allowed=set(["app/src/main/java/com/sockc/motodash/MainActivity.kt","app/src/main/java/com/sockc/motodash/AssetHistoryUi.kt","app/src/main/java/com/sockc/motodash/HomeOverview.kt","app/src/main/java/com/sockc/motodash/BatteryHealth.kt","app/src/main/java/com/sockc/motodash/BmsArchiveStore.kt","app/src/test/java/com/sockc/motodash/BatteryHealthTest.kt","app/build.gradle.kts","docs/v0.36-rc7.5.md",".github/workflows/v0.36-rc7.5.yml","app/src/main/java/com/sockc/motodash/NiuCloudRead.kt","app/src/main/java/com/sockc/motodash/NiuCloudUi.kt","app/src/androidTest/java/com/sockc/motodash/HomeEntryTest.kt","app/src/androidTest/java/com/sockc/motodash/NiuCloudContractTest.kt","app/src/androidTest/java/com/sockc/motodash/NiuCloudUiTest.kt"])
           assert changed==allowed,(changed-allowed,allowed-changed)
           path=Path("app/src/main/java/com/sockc/motodash")
           assert "val ENABLED get()=AssetRuntimeCutover.usesAssetPaths" in (path/"AssetCaptureRuntime.kt").read_text()
@@ -101,14 +101,14 @@ jobs:
           [[ "$actual" == "$EXPECTED" ]]
           [[ "$actual" == "28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33" ]]
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > dist/badging.txt
-          grep -F "package: name='com.sockc.motodash' versionCode='154' versionName='0.36-rc7.5'" dist/badging.txt
-          cp "$apk" dist/MotoDash-v0.36-rc7.5.apk
-          (cd dist && sha256sum MotoDash-v0.36-rc7.5.apk > SHA256SUMS)
+          grep -F "package: name='com.sockc.motodash' versionCode='155' versionName='0.36-rc7.5.1'" dist/badging.txt
+          cp "$apk" dist/MotoDash-v0.36-rc7.5.1.apk
+          (cd dist && sha256sum MotoDash-v0.36-rc7.5.1.apk > SHA256SUMS)
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: steps.signed.outputs.signed == 'true'
         with:
-          name: MotoDash-v0.36-rc7.5-fixed-signed
+          name: MotoDash-v0.36-rc7.5.1-fixed-signed
           path: dist/
           if-no-files-found: error
   navigation:
@@ -180,7 +180,7 @@ jobs:
             adb shell run-as com.sockc.motodash sha256sum files/asset-runtime-cutover-v1.json > "$RUNNER_TEMP/active-receipt.rc3"
             diff "$RUNNER_TEMP/active-receipt.before" "$RUNNER_TEMP/active-receipt.rc3"
             adb install -r app/build/outputs/apk/debug/app-debug.apk
-            adb shell dumpsys package com.sockc.motodash | grep 'versionCode=154'
+            adb shell dumpsys package com.sockc.motodash | grep 'versionCode=155'
             adb shell run-as com.sockc.motodash cat files/asset_rc8_review_upgrade_marker | grep v034-existing-appdata
             gradle --no-daemon :app:assembleDebugAndroidTest
             adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
@@ -209,12 +209,12 @@ jobs:
             for scene in OFFLINE APPROACHING PREPARING RIDING TEMPORARY_STOP PARKED CHARGING CHARGE_PAUSED UNKNOWN light-riding narrow-largefont short-viewport RIDING-detail PARKED-detail CHARGING-detail; do f="RC830-$scene.png"; adb pull "/sdcard/Download/MotoDashV182/$f" "theme-render/$f"; test -s "theme-render/$f"; done
       - uses: actions/upload-artifact@v4
         with:
-          name: v0.36-rc7.5-real-render
+          name: v0.36-rc7.5.1-real-render
           path: theme-render/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: v0.36-rc7.5-regression-test-report
+          name: v0.36-rc7.5.1-regression-test-report
           path: app/build/reports/androidTests/connected/
           if-no-files-found: warn

@@ -40,4 +40,17 @@ class NiuCloudUiTest{
             compose.onNodeWithTag("cloud-bind").assertIsNotEnabled()
         }finally{MonitorService.phoneVisible.value=old;MonitorService.hasConnectionTarget.value=oldTarget}
     }
+    @Test fun confirmedRideStatisticsShowUnitsAndHideAbsentPressure(){
+        val now=System.currentTimeMillis()
+        val read=NiuCloudRead.parse("""{"schema":1,"vehicle":"${"a".repeat(64)}","queriedAt":$now,"reportedAt":$now,"rangeRaw":93,"mileageTotalRaw":4687908,"mileageProvenance":"ride_stats_raw","mileageQueriedAt":$now,"lastRideDistanceM":1516,"lastRideDurationSeconds":264}""",now)
+        compose.setContent{MaterialTheme{Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())){
+            NiuCloudVehicleSummary(read,false,"A",78,"云端",true)
+        }}}
+        for(value in listOf("93 km","4687.91 km","1.52 km","4分24秒"))
+            compose.onNodeWithText(value).assertExists()
+        compose.onNodeWithText("单位待核对",substring=true).assertDoesNotExist()
+        compose.onNodeWithText("今日里程").assertDoesNotExist()
+        compose.onNodeWithText("前胎压原值").assertDoesNotExist()
+        compose.onNodeWithText("后胎压原值").assertDoesNotExist()
+    }
 }
