@@ -1,0 +1,260 @@
+package com.sockc.motodash
+
+import android.graphics.Rect
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.SystemClock
+import android.view.FrameMetrics
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.Window
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.File
+import java.util.Locale
+import kotlin.math.ceil
+
+/**
+ * Cross-version benchmark deliberately does not use ComposeTestRule/mainClock:
+ * every touch, delay, Choreographer frame and Window FrameMetrics sample is real
+ * emulator wall time. This same file compiles unchanged against exact RC4.
+ * The selected preview uses the application's ordinary synthetic preview fixture.
+ */
+class AnimationSettingsPerformanceTest {
+    private val inst=InstrumentationRegistry.getInstrumentation()
+    private val context get()=inst.targetContext
+    private val automation get()=inst.uiAutomation
+    private data class Node(val labels:List<String>,val state:String?,val rect:Rect,val selected:Boolean)
+    private data class Frame(val vsync:Long,val receipt:Long,val total:Long,val draw:Long,val layout:Long,val droppedReports:Int,val first:Boolean)
+    private data class Phase(val label:String,val start:Long,val end:Long,val swipes:Int,val proof:String?)
+    private data class PreviewProof(val scan:String,val bounds:Rect)
+    private val frames=mutableListOf<Frame>()
+    private val phases=mutableListOf<Phase>()
+    private val previewEvidence=JSONArray()
+    private var swipes=0
+
+    private fun nodes():Pair<Rect,List<Node>> {
+        val root=automation.rootInActiveWindow?:return Rect() to emptyList()
+        val out=mutableListOf<Node>()
+        val screen=Rect().also{root.getBoundsInScreen(it)}
+        fun visit(n:AccessibilityNodeInfo){
+            val r=Rect().also{n.getBoundsInScreen(it)}
+            if(n.isVisibleToUser&&r.width()>0&&r.height()>0){
+                val labels=listOfNotNull(n.text?.toString(),n.contentDescription?.toString())
+                    .flatMap{it.split("\n")}.map{it.trim()}.filter{it.isNotEmpty()}
+                out+=Node(labels,n.stateDescription?.toString(),r,n.isSelected)
+            }
+            for(i in 0 until n.childCount)n.getChild(i)?.let{child->
+                try{visit(child)}finally{child.recycle()}
+            }
+        }
+        try{visit(root)}finally{root.recycle()}
+        return screen to out
+    }
+    private fun node(label:String,list:List<Node> = nodes().second):Node?=
+        list.filter{label in it.labels}.minByOrNull{it.rect.width().toLong()*it.rect.height()}
+    private fun <T:Any> await(name:String,timeout:Long=12_000L,check:()->T?):T{
+        val end=SystemClock.elapsedRealtime()+timeout
+        while(SystemClock.elapsedRealtime()<end){
+            runCatching{check()}.getOrNull()?.let{return it}
+            SystemClock.sleep(40L)
+        }
+        throw AssertionError("Timeout: "+name+"; visible="+runCatching{nodes().second.flatMap{it.labels}.take(35)}.getOrNull())
+    }
+    private fun event(down:Long,action:Int,x:Float,y:Float){
+        val e=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,x,y,0)
+        try{e.source=InputDevice.SOURCE_TOUCHSCREEN;assertTrue("Touch injection",automation.injectInputEvent(e,true))}
+        finally{e.recycle()}
+    }
+    private fun tap(r:Rect){
+        val x=r.exactCenterX();val y=r.exactCenterY();val down=SystemClock.uptimeMillis()
+        event(down,MotionEvent.ACTION_DOWN,x,y)
+        SystemClock.sleep(45L)
+        event(down,MotionEvent.ACTION_UP,x,y)
+    }
+    private fun swipe(forward:Boolean){
+        val screen=await("activity root"){nodes().first.takeIf{it.width()>100&&it.height()>200}}
+        val x=screen.exactCenterX()
+        val start=screen.top+screen.height()*(if(forward).76f else .34f)
+        val end=screen.top+screen.height()*(if(forward).34f else .76f)
+        val down=SystemClock.uptimeMillis()
+        event(down,MotionEvent.ACTION_DOWN,x,start)
+        for(i in 1..16){
+            SystemClock.sleep(16)
+            event(down,MotionEvent.ACTION_MOVE,x,start+(end-start)*i/16f)
+        }
+        event(down,MotionEvent.ACTION_UP,x,end)
+        swipes++
+        SystemClock.sleep(280L)
+    }
+    private fun seek(label:String,forward:Boolean=true):Node{
+        repeat(9){
+            node(label)?.let{return it}
+            swipe(forward)
+        }
+        return await(label,3000){node(label)}
+    }
+    private fun click(label:String,forward:Boolean=true){tap(seek(label,forward).rect)}
+    private fun visible(label:String)=await(label){node(label)}
+    private fun selected(label:String)=await("selected "+label){nodes().second.firstOrNull{label in it.labels&&(it.selected||it.state?.lowercase(Locale.ROOT) in setOf("selected","已选择","已选中"))}}
+    private fun preview(scene:String):PreviewProof{
+        // The real preview Canvas publishes the selected scene as stateDescription.
+        // Some accessibility builds suppress non-clickable Canvas nodes, so a
+        // geometrically bounded scene-controls/next-section anchor is accepted too.
+        val minHeight=(context.resources.displayMetrics.density*70).toInt()
+        repeat(10){
+            val (screen,list)=nodes()
+            val canvas=list.filter{it.state==scene&&it.rect.height()>=minHeight&&it.rect.width()>=screen.width()/4}
+                .maxByOrNull{it.rect.width().toLong()*it.rect.height()}
+            if(canvas!=null)return PreviewProof("canvas_state_description",canvas.rect)
+            val title=node("实时预览 · 演示数据",list)
+            val selected=node(scene,list)
+            val below=node("动画效果等级",list)
+            if(title!=null&&selected!=null&&selected.rect.top>=title.rect.top){
+                val bottom=below?.rect?.top?: (screen.bottom-screen.height()/9)
+                val estimated=Rect(screen.left+screen.width()/10,selected.rect.bottom,screen.right-screen.width()/10,bottom)
+                if(estimated.height()>=minHeight)return PreviewProof("preview_title_scene_anchor",estimated)
+            }
+            if(selected!=null&&below!=null&&below.rect.top-selected.rect.bottom>=minHeight){
+                return PreviewProof("scene_to_next_section_anchor",Rect(screen.left+screen.width()/10,selected.rect.bottom,screen.right-screen.width()/10,below.rect.top))
+            }
+            swipe(true)
+        }
+        throw AssertionError("Actual preview not visible for "+scene+"; visible="+nodes().second.flatMap{it.labels}.take(35))
+    }
+    private fun phase(label:String,proof:String?=null,action:()->Unit){
+        val start=System.nanoTime();val before=swipes
+        action()
+        phases+=Phase(label,start,System.nanoTime(),swipes-before,proof)
+    }
+    private fun captureSoftware():android.graphics.Bitmap{
+        val shot=checkNotNull(automation.takeScreenshot()){"Preview screenshot unavailable"}
+        if(shot.config==android.graphics.Bitmap.Config.ARGB_8888)return shot
+        return try{checkNotNull(shot.copy(android.graphics.Bitmap.Config.ARGB_8888,false))}finally{shot.recycle()}
+    }
+    private fun visiblePhase(label:String,scene:String){
+        val start=System.nanoTime();val before=swipes
+        val proof=preview(scene)
+        phases+=Phase(label+"_scroll",start,System.nanoTime(),swipes-before,proof.scan+":"+proof.bounds.flattenToString())
+        // No test-clock stepping, polling or screenshots during the measured window.
+        phase(label+"_steady",proof.scan){SystemClock.sleep(2400L)}
+        val image=captureSoftware()
+        try{
+            File(context.filesDir,"rc41-perf-"+label+".png").outputStream().use{assertTrue(image.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))}
+            SystemClock.sleep(430L)
+            val next=captureSoftware()
+            try{
+                val r=Rect(proof.bounds);var tested=0;var changed=0
+                if(r.intersect(0,0,minOf(image.width,next.width),minOf(image.height,next.height))){
+                    for(y in r.top until r.bottom step 5)for(x in r.left until r.right step 5){tested++;if(image.getPixel(x,y)!=next.getPixel(x,y))changed++}
+                }
+                previewEvidence.put(JSONObject().put("preview",label).put("visibilityProof",proof.scan).put("bounds",r.flattenToString())
+                    .put("sampledPixels",tested).put("changedPixels",changed).put("comparisonIntervalMsNominal",430))
+            }finally{next.recycle()}
+        }finally{image.recycle()}
+    }
+    private fun json(status:String,error:String?,refresh:Float?):JSONObject{
+        val raw=synchronized(frames){frames.toList()}
+        fun ms(ns:Long)=if(ns>=0)ns/1_000_000.0 else JSONObject.NULL
+        fun percentile(values:List<Long>,p:Double):Any{
+            val sorted=values.filter{it>=0}.sorted()
+            return if(sorted.isEmpty())JSONObject.NULL else ms(sorted[(ceil(sorted.size*p).toInt()-1).coerceIn(0,sorted.lastIndex)])
+        }
+        val measurements=JSONArray()
+        for(p in phases){
+            // FrameMetrics.INTENDED_VSYNC_TIMESTAMP is monotonic nanoseconds. Use
+            // it (not callback delivery time) to group frames by attempted UI phase.
+            val xs=raw.filter{it.vsync in p.start until p.end}
+            val durations=xs.map{it.total}
+            val duration=(p.end-p.start)/1_000_000.0
+            val samples=JSONArray()
+            xs.forEach{
+                samples.put(JSONObject().put("vsyncOffsetMs",ms(it.vsync-p.start)).put("callbackDelayMs",ms(it.receipt-it.vsync))
+                    .put("totalMs",ms(it.total)).put("drawMs",ms(it.draw)).put("layoutMeasureMs",ms(it.layout))
+                    .put("droppedMetricReports",it.droppedReports).put("firstDrawFrame",it.first))
+            }
+            measurements.put(JSONObject().put("phase",p.label).put("elapsedMs",duration).put("swipes",p.swipes)
+                .put("visibleProof",p.proof?:JSONObject.NULL).put("frameCount",xs.size)
+                .put("framesPerWindowSecond",xs.size*1000.0/duration.coerceAtLeast(1.0))
+                .put("totalMedianMs",percentile(durations,.5)).put("totalP95Ms",percentile(durations,.95))
+                .put("drawMedianMs",percentile(xs.map{it.draw},.5)).put("drawP95Ms",percentile(xs.map{it.draw},.95))
+                .put("layoutMeasureP95Ms",percentile(xs.map{it.layout},.95))
+                .put("totalOver16_67ms",durations.count{it>16_670_000L}).put("totalOver33_33ms",durations.count{it>33_330_000L})
+                .put("droppedMetricReports",xs.sumOf{it.droppedReports}).put("samples",samples))
+        }
+        val metrics=context.resources.displayMetrics
+        return JSONObject().put("schema","MotoDashAnimationPreviewPerfV1").put("status",status).put("error",error?:JSONObject.NULL)
+            .put("versionName",BuildConfig.VERSION_NAME).put("versionCode",BuildConfig.VERSION_CODE)
+            .put("sdk",android.os.Build.VERSION.SDK_INT).put("device",android.os.Build.MODEL)
+            .put("screenWidth",metrics.widthPixels).put("screenHeight",metrics.heightPixels).put("densityDpi",metrics.densityDpi)
+            .put("refreshHz",refresh?:JSONObject.NULL).put("fixture","actual phone settings UI; selected FX standby + RING charge; STANDARD; no wallpaper; no AA host")
+            .put("allWindowFrameMetrics",raw.size).put("phaseMeasurements",measurements).put("realScreenshotMotionEvidence",previewEvidence)
+    }
+    @Test fun actualSettingsInteractivePreviewBenchmark(){
+        assertTrue("FrameMetrics and stateDescription need API30+",android.os.Build.VERSION.SDK_INT>=30)
+        val before=SurfaceAnimationOptions.read(context)
+        val thread=HandlerThread("MotoDashPerfMetrics").apply{start()}
+        val listener=Window.OnFrameMetricsAvailableListener{_,m,drops->
+            val f=Frame(m.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP),System.nanoTime(),
+                m.getMetric(FrameMetrics.TOTAL_DURATION),m.getMetric(FrameMetrics.DRAW_DURATION),
+                m.getMetric(FrameMetrics.LAYOUT_MEASURE_DURATION),drops,m.getMetric(FrameMetrics.FIRST_DRAW_FRAME)==1L)
+            synchronized(frames){frames+=f}
+        }
+        var activity:ActivityScenario<MainActivity>?=null
+        var refresh:Float?=null;var status="FAIL";var failure:String?=null
+        try{
+            before.copy(boot=true,standby=true,charge=true,rate=SurfaceAnimationRate.STANDARD,
+                standbyTheme=StandbyAnimationTheme.FX,chargeTheme=ChargeAnimationTheme.RING,random=false,wallpaper=false).save(context)
+            val scenario=ActivityScenario.launch(MainActivity::class.java)
+            activity=scenario
+            scenario.onActivity{
+                refresh=it.window.decorView.display?.refreshRate
+                it.window.addOnFrameMetricsAvailableListener(listener,Handler(thread.looper))
+            }
+            visible("设置")
+            assertFalse("Synthetic benchmark requires no actual AA projection",MonitorService.data.value.aaConnected)
+            assertEquals(StandbyAnimationTheme.FX,SurfaceAnimationOptions.read(context).standbyTheme)
+            assertEquals(SurfaceAnimationRate.STANDARD,SurfaceAnimationOptions.read(context).rate)
+            phase("navigate_settings"){click("设置");visible("常规");seek("Android Auto")}
+            phase("navigate_android_auto"){click("Android Auto");visible("动画配置")}
+            phase("cold_animation_entry"){click("动画配置");visible("车机动画主题");visible("开机与待骑行")}
+            visiblePhase("fx_wide","待骑行")
+            phase("return_to_charge_control"){seek("充电动画",false)}
+            phase("switch_charge"){click("充电动画",false);selected("充电动画")}
+            visiblePhase("charge_wide","充电")
+            phase("return_to_layout_control"){seek("分屏",false)}
+            phase("switch_split"){
+                click("分屏",false)
+                // Both baselines expose a selected FilterChip; don't mistake the
+                // already-visible label for completed selection.
+                selected("分屏")
+            }
+            visiblePhase("charge_split","充电")
+            phase("return_to_instrument_control"){seek("仪表配置",false)}
+            phase("leave_animation"){click("仪表配置",false);visible("车机连接与显示")}
+            phase("warm_animation_entry"){
+                click("动画配置",false)
+                await("animation content restored"){listOf("车机动画主题","实时预览 · 演示数据","动画效果等级","深色预览","充满").firstNotNullOfOrNull{node(it)}}
+            }
+            SystemClock.sleep(500L)
+            // No timing threshold. A metrics-less emulator cannot support a
+            // measured comparison; report the test as unverified instead.
+            assertTrue("No real Window FrameMetrics observed",synchronized(frames){frames.any{it.total>0&&it.vsync>0}})
+            assertTrue("No visible steady-preview Window frames",synchronized(frames){phases.filter{it.label.endsWith("_steady")}.any{p->frames.any{it.vsync in p.start until p.end&&it.total>0}}})
+            status="PASS"
+        }catch(t:Throwable){failure=t.javaClass.simpleName+": "+t.message;throw t}
+        finally{
+            runCatching{activity?.onActivity{it.window.removeOnFrameMetricsAvailableListener(listener)}}
+            thread.quitSafely()
+            thread.join(3000)
+            File(context.filesDir,"rc41-preview-performance.json").writeText(json(status,failure,refresh).toString(2))
+            activity?.close()
+            before.save(context)
+        }
+    }
+}
