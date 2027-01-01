@@ -362,7 +362,7 @@ class MonitorService:Service(){
             handler.postDelayed(this,1000L)
         }
     }
-    private val assembler=AntAssembler()
+    private val bmsDriver=checkNotNull(BmsReadDrivers.open(BmsFamily.ANT))
     private var logIndex:Int?=null;private var logSentAt=0L;private var lastWriteWasLog=false
     private val prefs get()=getSharedPreferences("motodash",MODE_PRIVATE)
     private fun now()=SystemClock.elapsedRealtime()
@@ -506,7 +506,7 @@ class MonitorService:Service(){
             override fun onScanResult(type:Int,r:ScanResult){handler.post{
                 if(scanSession!==this)return@post
                 val name=r.scanRecord?.deviceName ?: runCatching { r.device.name }.getOrNull() ?: return@post
-                if(!name.startsWith("ANT@BLE",true)&&!name.startsWith("ANT-BLE",true))return@post
+                if(!bmsDriver.matchesAdvertisement(name))return@post
                 val d=Device(name.trim(),r.device.address,r.rssi)
                 data.update{it.copy(devices=(it.devices.filterNot{old->old.address==d.address}+d).sortedByDescending{v->v.rssi})}
             }}
@@ -538,7 +538,7 @@ class MonitorService:Service(){
             lastEnergy=null;RangeLearningStore.step(this,null,System.currentTimeMillis());reminders.reset()
             data.update{it.copy(session=tracker.active,tripLive=tracker.liveRide,reminders=emptySet())}
         }else finishSession(if(allowRideResume)"连接中断" else "监控停止或切换设备")
-        stopLogs("连接断开，保留已读取记录");ready=false;pending=false;lastWriteWasLog=false;characteristic=null;assembler.clear();lastBattery=null;lastBatteryAt=0;lastPhysicalSpeed=null;lastPhysicalWall=0L;lastPhysicalClockConflict=false;lastPhysicalChargeObservation=null
+        stopLogs("连接断开，保留已读取记录");ready=false;pending=false;lastWriteWasLog=false;characteristic=null;bmsDriver.clear();lastBattery=null;lastBatteryAt=0;lastPhysicalSpeed=null;lastPhysicalWall=0L;lastPhysicalClockConflict=false;lastPhysicalChargeObservation=null
         AssetCaptureRuntime.close(assetBms);assetBms=null
         val old=gatt;gatt=null;runCatching{old?.disconnect();old?.close()};data.update{it.copy(battery=null,batteryAt=0)}
     }
@@ -670,7 +670,8 @@ class MonitorService:Service(){
             val useInfo=infoPending
             infoPending=false
             val useLog=!useInfo&&page.running&&logIndex==null&&!lastWriteWasLog&&lastBatteryAt>0&&t-lastBatteryAt in 0..2000
-            val req=when{useInfo->AntProtocol.deviceInfoRequest();useLog->AntLogProtocol.request(page.next);else->AntProtocol.request(mode.full)}
+            val operation=when{useInfo->BmsReadOperation.DeviceInfo;useLog->BmsReadOperation.History(page.next);else->BmsReadOperation.Live(mode.full)}
+            val req=bmsDriver.request(operation)?:run{fail("当前保护板不支持该读取操作");return}
             if(useLog){logIndex=page.next;logSentAt=t}
             lastWriteWasLog=useLog
             pending=true;pendingAt=t
@@ -684,18 +685,19 @@ class MonitorService:Service(){
         if(gatt!==g||c.uuid!=notifyCharacteristic?.uuid)return@post
         if(!AssetCaptureRuntime.accepts(assetBms,System.currentTimeMillis()))return@post
         linkRx++;diag{it.packet(now(),"RX "+route?.rx?.toString(16).orEmpty(),value).copy(notifications=it.notifications+1,linkNotifications=linkRx)}
-        for(frame in assembler.feedFrames(value)){
-            if(AntProtocol.u(frame,2)==0x13){
-                val log=AntLogProtocol.decode(frame)
+        for(message in bmsDriver.receive(value)){
+            if(message is BmsReadFrame.AntHistory){
+                val log=message.log
                 if(log!=null&&log.index==logIndex&&data.value.logs.running){
                     packKey?.let{BmsArchiveStore.saveLog(this,it,log,System.currentTimeMillis())}
                     data.update{it.copy(logs=it.logs.accept(log))};logIndex=null;logSentAt=0
                 }
                 continue
             }
-            val b=AntProtocol.decode(frame)?:run{diag{it.copy(rejected=it.rejected+1)};null}?:continue
+            val live=message as? BmsReadFrame.Live?:continue
+            val b=live.battery?:run{diag{it.copy(rejected=it.rejected+1)};null}?:continue
             val t=now()
-            admission.offer(t,PhysicalFrame(b,frame.copyOf(),System.currentTimeMillis(),selectedSpeed(t)?.takeIf{abs(it.at-t)<=1500}))
+            admission.offer(t,PhysicalFrame(b,live.raw.copyOf(),System.currentTimeMillis(),selectedSpeed(t)?.takeIf{abs(it.at-t)<=1500}))
             handler.removeCallbacks(flushAdmission)
             handler.postDelayed(flushAdmission,1L)
         }

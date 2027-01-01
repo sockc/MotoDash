@@ -51,4 +51,15 @@ class AntLogProtocolTest {
         val p=AntLogPage().begin(1).accept(AntLogProtocol.decode(frame())!!).stop("timeout")
         assertFalse(p.running);assertEquals(1,p.rows.size);assertEquals(2,p.next);assertEquals("timeout",p.status)
     }
+
+    @Test fun readDriverPreservesHistorySeparation(){
+        val a=frame(12);val b=frame(13)
+        val d=AntReadDriver()
+        assertTrue(d.receive(a.copyOfRange(0,9)).isEmpty())
+        val rows=d.receive(a.copyOfRange(9,a.size)+b)
+        assertEquals(listOf(AntLogProtocol.decode(a),AntLogProtocol.decode(b)),rows.map{(it as BmsReadFrame.AntHistory).log})
+        assertTrue(rows.none{it is BmsReadFrame.Live})
+        val malformed=frame(0)
+        assertNull((d.receive(malformed).single() as BmsReadFrame.AntHistory).log)
+    }
 }

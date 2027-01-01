@@ -37,4 +37,52 @@ class AntProtocolTest {
         assertEquals(3987,b.power);assertNull(b.counters.chargeAh);assertNull(b.counters.dischargeSeconds)
     }
     @Test fun multiple(){assertEquals(2,AntAssembler().feed(frame()+frame()).size)}
+
+    @Test fun readDriverPreservesAntRequestsAndScanBoundary(){
+        val d=checkNotNull(BmsReadDrivers.open(BmsFamily.ANT))
+        assertEquals(BmsFamily.ANT,d.family)
+        for(full in listOf(false,true))assertArrayEquals(AntProtocol.request(full),d.request(BmsReadOperation.Live(full)))
+        assertArrayEquals(AntProtocol.deviceInfoRequest(),d.request(BmsReadOperation.DeviceInfo))
+        for(index in listOf(1,256,65535))assertArrayEquals(AntLogProtocol.request(index),d.request(BmsReadOperation.History(index)))
+        assertNull(d.request(BmsReadOperation.History(0)))
+        assertNull(d.request(BmsReadOperation.History(65536)))
+        assertTrue(d.matchesAdvertisement("ant-ble123"))
+        assertTrue(d.matchesAdvertisement("ANT@BLE123"))
+        assertFalse(d.matchesAdvertisement("JBD-BLE"))
+        assertFalse(d.matchesAdvertisement("JK-BMS"))
+        assertNull(BmsReadDrivers.open(BmsFamily.JBD))
+        assertNull(BmsReadDrivers.open(BmsFamily.JK))
+    }
+    @Test fun readDriverPreservesFrameAndBatteryAcrossFragments(){
+        val bytes=frame(true)
+        val d=AntReadDriver()
+        val items=bytes.asList().chunked(20).flatMap{d.receive(it.toByteArray())}
+        val live=items.single() as BmsReadFrame.Live
+        assertEquals(AntProtocol.decode(bytes),live.battery)
+        assertArrayEquals(bytes,live.raw)
+        assertEquals(2,d.receive(bytes+bytes).size)
+    }
+    @Test fun readDriverSessionBuffersDoNotCrossOrSurviveClear(){
+        val bytes=frame()
+        val first=AntReadDriver();val second=AntReadDriver()
+        assertTrue(first.receive(bytes.copyOfRange(0,20)).isEmpty())
+        assertTrue(second.receive(bytes.copyOfRange(20,bytes.size)).isEmpty())
+        first.clear()
+        assertTrue(first.receive(bytes.copyOfRange(20,bytes.size)).isEmpty())
+        assertEquals(1,first.receive(bytes).size)
+        assertEquals(1,second.receive(bytes).size)
+    }
+    @Test fun readDriverPreservesRejectedPayloadAndCrcHandling(){
+        val d=AntReadDriver()
+        assertTrue(d.receive(frame().apply{this[40]=0}).isEmpty())
+        val invalid=frame().apply{
+            this[9]=0
+            val end=6+AntProtocol.u(this,5)
+            val crc=AntProtocol.crc(this,1,end)
+            this[end]=crc.toByte();this[end+1]=(crc shr 8).toByte()
+        }
+        val live=d.receive(invalid).single() as BmsReadFrame.Live
+        assertNull(live.battery)
+        assertArrayEquals(invalid,live.raw)
+    }
 }
