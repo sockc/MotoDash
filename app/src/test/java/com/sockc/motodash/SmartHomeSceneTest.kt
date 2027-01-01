@@ -146,5 +146,8 @@ class SmartHomeSceneTest {
         assertTrue(subscribed.bmsConnected);assertFalse(subscribed.bmsLive)
         assertEquals(SmartHomeScene.PREPARING,initial(subscribed).scene)
         assertEquals(SmartHomeScene.UNKNOWN,initial(capture(BmsLinkState.IDLE)).scene)
+        val wrongScope=SmartHomeEvidence.capture(HomeData(d=old.copy(bmsLink=BmsLinkState.SUBSCRIBED),pack="B"),2000,SmartHomePresence(),SmartHomeMotion.UNKNOWN)
+        assertFalse(wrongScope.monitorActive);assertFalse(wrongScope.bmsConnected)
+        assertEquals(SmartHomeScene.OFFLINE,initial(wrongScope).scene)
     }
 }

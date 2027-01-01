@@ -100,7 +100,7 @@ internal data class SmartHomeEvidence(
             val speedMeasured=d.active&&!data.speedEstimated&&selectedSource!=null&&
                 d.speed?.let{SpeedReading(it,d.gpsAt,selectedSource).fresh(now)}==true
             val speedFresh=speedMeasured
-            return SmartHomeEvidence(now,assetKey,monitorActive=d.active,bmsLive=bmsLive,
+            return SmartHomeEvidence(now,assetKey,monitorActive=sameLinkScope,bmsLive=bmsLive,
                 vehicleConnected=v.connected,vehiclePreparing=v.discovering||v.pending||
                     (v.active&&!v.connected),vehicleRx=v.connected&&v.received>0,
                 vehicleSpeedFresh=v.connected&&v.subscriptions.isNotEmpty()&&v.candidate.fresh(now)!=null,

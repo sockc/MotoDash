@@ -95,6 +95,7 @@ internal object DevicePresentation {
         else vehicle(v.status,v.connected,v.discovering,v.pending)
     fun aa(connected:Boolean)=DeviceBadge(if(connected)"已连接" else "未连接",if(connected)DeviceTone.ONLINE else DeviceTone.IDLE)
     fun bmsScanResults(status:String)=status.contains("扫描中")||status.contains("请选择保护板")
+    fun bmsScanResults(d:Dashboard)=if(d.bmsLink==BmsLinkState.UNSPECIFIED)bmsScanResults(d.status) else d.bmsLink==BmsLinkState.SCANNING||d.bmsLink==BmsLinkState.SELECTING
     fun vehicleScanResults(status:String)=status.contains("扫描小牛蓝牙")||status.contains("请选择自己的小牛车辆")
 }
 

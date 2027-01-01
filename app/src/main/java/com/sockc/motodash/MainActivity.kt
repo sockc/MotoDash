@@ -707,7 +707,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     val badge=DevicePresentation.bms(d,live)
     val canStop=DevicePresentation.bmsCanStop(d)
     val transportConnected=DevicePresentation.bmsTransportConnected(d,live)
-    val scanning=d.status.contains("扫描中")
+    val scanning=if(d.bmsLink==BmsLinkState.UNSPECIFIED)d.status.contains("扫描中") else d.bmsLink==BmsLinkState.SCANNING
     val savedName=d.devices.firstOrNull{it.address==d.chosen}?.name
     val deviceSummary=(if(d.chosen!=null)(savedName?:"已保存保护板") else "尚未选择保护板")+" · "+if(d.bmsFamily==BmsFamily.ANT)channel.title else d.bmsFamily.title
     var candidate by remember{mutableStateOf<Device?>(null)}
@@ -728,7 +728,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
             else OutlinedButton(onClick=onScan,enabled=!scanning,modifier=Modifier.weight(1f)){Text(if(scanning)"扫描中…" else "扫描设备",fontSize=13.sp)}
         }
         if(!detail)DeviceDetailLink(deviceSummary,"BMS 设置","device-bms-settings",onDetails)
-        if(detail&&DevicePresentation.bmsScanResults(d.status)){
+        if(detail&&DevicePresentation.bmsScanResults(d)){
             d.devices.forEach{device->
                 OutlinedButton(onClick={candidate=device;choice=null;jkChoice=null},modifier=Modifier.fillMaxWidth()){
                     Text(device.name+" · "+(device.familyHint?.title?:"品牌待确认")+" · "+device.rssi+" dBm",fontSize=12.sp)}

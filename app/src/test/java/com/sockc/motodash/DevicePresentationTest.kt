@@ -69,6 +69,9 @@ class DevicePresentationTest{
         assertTrue(DevicePresentation.bmsCanStop(subscribed))
         assertFalse(DevicePresentation.bmsCanStop(d.copy(bmsLink=BmsLinkState.SELECTING)))
         assertFalse(DevicePresentation.bmsCanStop(d.copy(bmsLink=BmsLinkState.IDLE)))
+        assertTrue(DevicePresentation.bmsScanResults(d.copy(bmsLink=BmsLinkState.SCANNING)))
+        assertTrue(DevicePresentation.bmsScanResults(d.copy(bmsLink=BmsLinkState.SELECTING)))
+        assertFalse(DevicePresentation.bmsScanResults(blocked))
     }
     @Test fun setupCallbacksAndOwnerCountsAreBoundedAndPhaseFenced(){
         assertTrue(BmsLinkState.CONNECTING.acceptsConnectedCallback)
