@@ -57,4 +57,20 @@ class JbdReadDriverTest {
         assertEquals(BmsFamily.ANT,BmsDeviceProfile.family("ANT_LEGACY"))
         assertNull(BmsReadDrivers.open(BmsFamily.JK))
     }
+    @Test fun sourceFamilyLockNeverReinterpretsVerifiedHistory(){
+        assertEquals(BmsFamily.ANT,BmsDeviceProfile.locked(null,null,null,true))
+        assertNull(BmsDeviceProfile.locked(null,null,BmsFamily.ANT,true))
+        assertEquals(BmsFamily.JBD,BmsDeviceProfile.locked(null,BmsFamily.JBD,BmsFamily.ANT,false))
+        assertEquals(BmsFamily.ANT,BmsDeviceProfile.locked(BmsFamily.ANT,null,BmsFamily.JBD,false))
+        assertNull(BmsDeviceProfile.locked(null,null,null,false))
+        assertTrue(BmsDeviceProfile.admits(BmsFamily.JBD,null,null,BmsFamily.ANT,false,false))
+        assertFalse(BmsDeviceProfile.admits(BmsFamily.JBD,null,BmsFamily.ANT,BmsFamily.ANT,false,false))
+        assertFalse(BmsDeviceProfile.admits(BmsFamily.ANT,null,BmsFamily.JBD,BmsFamily.JBD,false,false))
+        assertFalse(BmsDeviceProfile.admits(BmsFamily.JBD,null,null,null,true,false))
+        assertFalse(BmsDeviceProfile.admits(BmsFamily.JBD,null,null,null,false,true))
+        assertFalse(BmsDeviceProfile.admits(BmsFamily.ANT,null,null,null,false,true))
+        assertTrue(BmsDeviceProfile.admits(BmsFamily.JBD,BmsFamily.JBD,null,null,false,true))
+        assertFalse(BmsDeviceProfile.admits(BmsFamily.JK,null,null,null,false,false))
+        assertFalse(BmsDeviceProfile.admits(BmsFamily.JBD,BmsFamily.JBD,BmsFamily.ANT,null,false,true))
+    }
 }

@@ -31,17 +31,62 @@ internal object BmsDeviceProfile {
     }
     fun assetFamily(c:Context,address:String?):BmsFamily?=device(c,address)?.protocol?.let(::family)
     private fun key(address:String,device:DeviceAsset?)="bms_read_family_"+(device?.id?.value?:SessionStore.pack(address.uppercase(Locale.ROOT)))
+    private fun parse(raw:String?)=BmsFamily.entries.firstOrNull{it.name==raw}
+    private fun lockKey(key:String)=key+"_verified"
+    /** Legacy evidence belongs to ANT unless a new RC2 selection was made.
+     * A verified source never changes family in place. */
+    internal fun locked(canonical:BmsFamily?,verified:BmsFamily?,configured:BmsFamily?,legacyEvidence:Boolean):BmsFamily?=
+        canonical?:verified?:BmsFamily.ANT.takeIf{configured==null&&legacyEvidence}
     fun saved(c:Context,address:String?):BmsFamily{
         if(address==null)return BmsFamily.ANT
         val d=device(c,address)
         d?.protocol?.let(::family)?.let{return it}
-        val raw=c.getSharedPreferences("motodash",Context.MODE_PRIVATE).getString(key(address,d),null)
-        return BmsFamily.entries.firstOrNull{it.name==raw}?:BmsFamily.ANT
+        val p=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
+        val k=key(address,d)
+        return parse(p.getString(lockKey(k),null))?:parse(p.getString(k,null))?:BmsFamily.ANT
     }
-    fun save(c:Context,address:String,family:BmsFamily){
-        require(family!=BmsFamily.JK)
+    internal fun admits(family:BmsFamily,canonical:BmsFamily?,verified:BmsFamily?,configured:BmsFamily?,legacyAnt:Boolean,unclassifiedHistory:Boolean):Boolean=
+        family!=BmsFamily.JK&&!(canonical!=null&&verified!=null&&canonical!=verified)&&!(canonical==null&&verified==null&&configured==null&&!legacyAnt&&unclassifiedHistory)&&
+            (locked(canonical,verified,configured,legacyAnt)?.let{it==family}?:true)
+    private fun unclassifiedHistory(c:Context,address:String):Boolean {
+        val pack=SessionStore.pack(address)
+        if(runCatching{BatterySnapshotStore.read(c,pack)!=null||BatteryEngineStore.load(c,pack)!=null}.getOrDefault(true))return true
+        // Old portable backups may restore historical rows without device prefs.
+        // An unreadable history is not affirmative proof that this is a new source.
+        return runCatching{
+            SessionStore.backupAccess(c){d->d.rawQuery("SELECT 1 FROM sessions WHERE pack=? LIMIT 1",arrayOf(pack)).use{it.moveToFirst()}}||
+            BmsArchiveStore.backupAccess(c){d->listOf("logs","cells","telemetry").any{table->
+                d.rawQuery("SELECT 1 FROM "+table+" WHERE pack=? LIMIT 1",arrayOf(pack)).use{it.moveToFirst()}
+            }}
+        }.getOrDefault(true)
+    }
+    /** Persist the selected family before starting transport. A fresh,
+     * never-verified RC2 choice may be corrected. Legacy history may not. */
+    fun save(c:Context,address:String,family:BmsFamily):Boolean{
+        if(family==BmsFamily.JK)return false
         val d=device(c,address)
-        require(d?.protocol?.let(::family)?.let{it==family}!=false)
-        c.getSharedPreferences("motodash",Context.MODE_PRIVATE).edit().putString(key(address,d),family.name).apply()
+        val p=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
+        val k=key(address,d)
+        val canonical=d?.protocol?.let{BmsDeviceProfile.family(it)}
+        val old=parse(p.getString(k,null))
+        val verified=parse(p.getString(lockKey(k),null))
+        val unclassified=canonical==null&&verified==null&&old==null
+        val legacy=unclassified&&(p.getString("address",null)?.equals(address,true)==true||p.contains("ant_channel_"+SessionStore.pack(address)))
+        val history=unclassified&&!legacy&&unclassifiedHistory(c,address)
+        if(!admits(family,canonical,verified,old,legacy,history))return false
+        val lock=locked(canonical,verified,old,legacy)
+        if(old==family&&verified==lock)return true
+        val edit=p.edit().putString(k,family.name)
+        if(lock!=null&&canonical==null)edit.putString(lockKey(k),lock.name)
+        return edit.commit()
+    }
+    /** Must be durable before the first valid physical reading is admitted. */
+    fun markVerified(c:Context,address:String,family:BmsFamily):Boolean {
+        val d=device(c,address)
+        val p=c.getSharedPreferences("motodash",Context.MODE_PRIVATE)
+        val k=key(address,d)
+        if(saved(c,address)!=family)return false
+        val existing=parse(p.getString(lockKey(k),null))
+        return existing==family||existing==null&&p.edit().putString(lockKey(k),family.name).commit()
     }
 }

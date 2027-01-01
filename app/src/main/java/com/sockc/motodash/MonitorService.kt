@@ -491,6 +491,7 @@ class MonitorService:Service(){
             bmsRequestEvent(source,if(bmsRetryPending)"REUSE_BACKOFF" else if(lastBatteryAt>0)"REUSE_LINK" else "REUSE_INITIALIZING")
             return
         }
+        if(!BmsDeviceProfile.save(this,target,selectedFamily)){status("连接拒绝 · 历史来源协议已绑定或待核验，请确认新设备资产");return}
         val sameTarget=address?.equals(target,true)==true
         bmsRequestEvent(source,if(sameTarget&&selectedChannel!=antChannel)"CHANGE_CHANNEL" else "START")
         val familyChanged=selectedFamily!=bmsFamily
@@ -501,8 +502,7 @@ class MonitorService:Service(){
         antChannel=selectedChannel
         preferredRoute=prefs.getString("ant_route_"+pack+"_"+antChannel.name,null)
         data.update{d->d.copy(logs=AntLogPage(),chosen=target,antChannel=antChannel,bmsFamily=selectedFamily,bmsFamilyVerified=false,bmsHardwareVersion=null)}
-        BmsDeviceProfile.save(this,target,selectedFamily)
-        prefs.edit().putString("address",target).putString("ant_channel_"+pack,antChannel.name).apply()
+        prefs.edit().putString("address",target).apply{if(selectedFamily==BmsFamily.ANT)putString("ant_channel_"+pack,antChannel.name)}.apply()
         connect()
     }
     private fun scan(){
@@ -763,6 +763,11 @@ class MonitorService:Service(){
         val first=frames.firstOrNull()?:return
         if(!AssetCaptureRuntime.accepts(assetBms,first.wall))return
         val key=packKey?:return
+        if(first.battery.family!=bmsFamily)return
+        if(lastBatteryAt==0L){
+            val target=address?:return
+            if(!BmsDeviceProfile.markVerified(this,target,bmsFamily)){fail("保护板协议归属未保存 · 拒绝采集");return}
+        }
         val modelPack=if(AssetCaptureRuntime.ENABLED)AssetModelKeys.engine(assetBms?.scope)else key
         if(frames.size>1||t<=lastBatteryAt&&lastBatteryAt!=0L){
             // No bucket member was used by the engine/snapshot/history yet. Make the
