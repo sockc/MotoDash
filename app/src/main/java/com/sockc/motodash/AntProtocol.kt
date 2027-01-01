@@ -1,12 +1,12 @@
 package com.sockc.motodash
 
 /** Independently implemented from documented ANT 7E A1 read-only protocol. */
-data class Battery(val voltage: Double, val current: Double, val soc: Int, val capacity: Double, val remaining: Double, val power: Int, val cells: List<Int>, val temperatures: List<Int>, val mos: Int, val balanceTemp: Int, val protection: Long, val warning: Long, val state: Int, val chargeMos: Int, val dischargeMos: Int, val counters: BmsCounters = BmsCounters(), val extra:BmsExtra=BmsExtra(), val family:BmsFamily=BmsFamily.ANT, val jbd:JbdBatteryInfo?=null) {
+data class Battery(val voltage: Double, val current: Double, val soc: Int, val capacity: Double, val remaining: Double, val power: Int, val cells: List<Int>, val temperatures: List<Int>, val mos: Int, val balanceTemp: Int, val protection: Long, val warning: Long, val state: Int, val chargeMos: Int, val dischargeMos: Int, val counters: BmsCounters = BmsCounters(), val extra:BmsExtra=BmsExtra(), val family:BmsFamily=BmsFamily.ANT, val jbd:JbdBatteryInfo?=null,val jk:JkBatteryInfo?=null) {
     val mosTemperature get()=mos.knownBmsTemperature()
     val balanceTemperature get()=balanceTemp.knownBmsTemperature()
-    val maxTemperature get()=(temperatures+listOfNotNull(mosTemperature,balanceTemperature)).maxOrNull()
-    val observedMaxTemperature get()=maxTemperature?:jbd?.observedTemperatures?.maxOrNull()
-    val protectionKnown get()=family==BmsFamily.ANT||jbd?.protectionMask!=null
+    val maxTemperature get()=if(family==BmsFamily.JK&&jk?.temperatureDataComplete!=true)null else (temperatures+listOfNotNull(mosTemperature,balanceTemperature)).maxOrNull()
+    val observedMaxTemperature get()=maxTemperature?:jbd?.observedTemperatures?.maxOrNull()?:(jk?.observedTemperatures.orEmpty()+listOfNotNull(mosTemperature)).maxOrNull()
+    val protectionKnown get()=when(family){BmsFamily.ANT->true;BmsFamily.JBD->jbd?.protectionMask!=null;BmsFamily.JK->jk?.protectionMask!=null}
     val hasProtection get()=protection!=0L
     val antProtection get()=protection.takeIf{family==BmsFamily.ANT}?:0L
     val antWarning get()=warning.takeIf{family==BmsFamily.ANT}?:0L

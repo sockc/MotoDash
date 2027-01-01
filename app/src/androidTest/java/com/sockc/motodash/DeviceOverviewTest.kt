@@ -36,7 +36,7 @@ class DeviceOverviewTest{
                 val scroll=rememberScrollState()
                 Column(Modifier.fillMaxSize().verticalScroll(scroll)){
                     DeviceOverview(d,VehicleState(),d.status=="BMS 已连接",DashboardSettings(),{},
-                        {scanCount++},{addr,channel,_->connected=addr;assertEquals(AntChannel.A,channel)},{stopCount++},{act,_->vehicleAction=act},0L,{aaNavigation++},parentScroll=scroll)
+                        {scanCount++},{addr,channel,_,_->connected=addr;assertEquals(AntChannel.A,channel)},{stopCount++},{act,_->vehicleAction=act},0L,{aaNavigation++},parentScroll=scroll)
                 }
             }
         }
@@ -94,7 +94,7 @@ class DeviceOverviewTest{
                 val scroll=rememberScrollState()
                 Column(Modifier.fillMaxSize().verticalScroll(scroll)){
                     DeviceOverview(Dashboard(),VehicleState(),false,settings,{settings=it;updates++},
-                        {},{_,_,_->},{},{_,_->},0L,{},parentScroll=scroll)
+                        {},{_,_,_,_->},{},{_,_->},0L,{},parentScroll=scroll)
                 }
             }
         }
@@ -236,7 +236,7 @@ class DeviceOverviewTest{
                 val scroll=rememberScrollState()
                 Column(Modifier.fillMaxSize().verticalScroll(scroll)){
                     DeviceOverview(Dashboard(status="请选择保护板",chosen=address,bmsFamily=BmsFamily.JBD,devices=listOf(Device("Unknown BMS",address,-45))),
-                        VehicleState(),false,DashboardSettings(),{}, {},{_,_,family->selected=family},{},{_,_->},0L,{},parentScroll=scroll)
+                        VehicleState(),false,DashboardSettings(),{}, {},{_,_,family,_->selected=family},{},{_,_->},0L,{},parentScroll=scroll)
                 }
             }
         }
@@ -248,5 +248,60 @@ class DeviceOverviewTest{
         compose.onNodeWithTag("bms-brand-JBD").performClick()
         compose.onNodeWithTag("bms-brand-connect").performClick()
         compose.runOnIdle{assertEquals(BmsFamily.JBD,selected)}
+    }
+
+    @Test fun jkBrandUsesExplicitVariantWithoutAntChannel(){
+        val address="AA:BB:CC:DD:EE:23"
+        var selected:BmsFamily?=null
+        var variant:String?=null
+        compose.setContent{
+            MaterialTheme{
+                val scroll=rememberScrollState()
+                Column(Modifier.fillMaxSize().verticalScroll(scroll)){
+                    DeviceOverview(Dashboard(status="请选择保护板",chosen=address,bmsFamily=BmsFamily.JK,
+                        devices=listOf(Device("JK-TEST",address,-42,BmsFamily.JK))),
+                        VehicleState(),false,DashboardSettings(),{}, {},{_,_,family,v->selected=family;variant=v},{},{_,_->},0L,{},parentScroll=scroll)
+                }
+            }
+        }
+        compose.onNodeWithTag("device-bms-settings").performScrollTo().performClick()
+        compose.onNodeWithText("默认 FFE1").assertDoesNotExist()
+        compose.onNodeWithText("JK-TEST · 极空 JK · 实验性 · -42 dBm").performScrollTo().performClick()
+        compose.onNodeWithTag("bms-brand-auto").assertIsEnabled()
+        compose.onNodeWithTag("jk-variant-auto").assertExists()
+        compose.onNodeWithTag("jk-variant-JK02_32S").performClick()
+        compose.onNodeWithTag("bms-brand-connect").performClick()
+        compose.runOnIdle{assertEquals(BmsFamily.JK,selected);assertEquals("JK02_32S",variant)}
+    }
+
+    @Test fun jkConfirmedIdentityAndRefusalPersistOnlyForExactHardware(){
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val address="FA:11:22:33:44:93"
+        val other="FA:11:22:33:44:94"
+        val prefs=context.getSharedPreferences("motodash",android.content.Context.MODE_PRIVATE)
+        val key="bms_read_family_"+SessionStore.pack(address)
+        fun clean(){val edit=prefs.edit();prefs.all.keys.filter{it.startsWith(key)}.forEach{edit.remove(it)};assertTrue(edit.commit())}
+        clean()
+        try{
+            val info=JkDeviceInfo("JK-B2A24S20P","10.XG","10.07",JkVariant.JK02_24S)
+            assertTrue(BmsDeviceProfile.save(context,address,BmsFamily.JK,null))
+            assertNull(BmsDeviceProfile.savedJkIdentity(context,address))
+            assertTrue(BmsDeviceProfile.markVerified(context,address,BmsFamily.JK,info.variant,info))
+            assertEquals(info,BmsDeviceProfile.savedJkIdentity(context,address))
+            assertNull(BmsDeviceProfile.savedJkIdentity(context,other))
+            assertFalse(BmsDeviceProfile.save(context,address,BmsFamily.JK,JkVariant.JK02_32S))
+            assertFalse(BmsDeviceProfile.save(context,address,BmsFamily.ANT))
+            assertTrue(BmsDeviceProfile.rejectJk(context,address,JkIdentityRefusal.CHANGED))
+            assertFalse(BmsDeviceProfile.rejectJk(context,address,"private raw value"))
+            assertEquals(JkIdentityRefusal.CHANGED,BmsDeviceProfile.blockedJkReason(context,address))
+            assertNull(BmsDeviceProfile.blockedJkReason(context,other))
+            val offline=Dashboard(chosen=address,bmsFamily=BmsFamily.JK).withSavedJkIdentity(context,address)
+            assertTrue(offline.bmsJkIdentityHistorical);assertFalse(offline.bmsFamilyVerified)
+            assertEquals(info.model,offline.bmsModel);assertEquals(info.softwareVersion,offline.bmsSoftwareVersion)
+            assertEquals(JkIdentityRefusal.CHANGED,offline.bmsJkRefusal)
+            assertTrue(BmsDeviceProfile.clearJkRefusal(context,address))
+            assertNull(BmsDeviceProfile.blockedJkReason(context,address))
+            assertEquals(info,BmsDeviceProfile.savedJkIdentity(context,address))
+        }finally{clean()}
     }
 }

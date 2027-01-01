@@ -163,30 +163,31 @@ class MainActivity:ComponentActivity(){
     private var pendingAddress:String?=null
     private var pendingChannel:AntChannel?=null
     private var pendingFamily:BmsFamily?=null
+    private var pendingJkVariant:String?=null
     private val prefs get()=getSharedPreferences("motodash",MODE_PRIVATE)
     private fun requiredBluetooth()=if(Build.VERSION.SDK_INT>=31)
         listOf(Manifest.permission.BLUETOOTH_SCAN,Manifest.permission.BLUETOOTH_CONNECT)
         else listOf(Manifest.permission.ACCESS_FINE_LOCATION)
     private fun bluetoothGranted()=requiredBluetooth().all{checkSelfPermission(it)==PackageManager.PERMISSION_GRANTED}
     private val permissions=registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()){
-        val a=pendingAction; val addr=pendingAddress;val channel=pendingChannel;val family=pendingFamily;pendingAction=null;pendingAddress=null;pendingChannel=null;pendingFamily=null
-        if(a!=null&&bluetoothGranted())send(a,addr,channel,family)
+        val a=pendingAction; val addr=pendingAddress;val channel=pendingChannel;val family=pendingFamily;val variant=pendingJkVariant;pendingAction=null;pendingAddress=null;pendingChannel=null;pendingFamily=null;pendingJkVariant=null
+        if(a!=null&&bluetoothGranted())send(a,addr,channel,family,variant)
     }
-    private fun start(action:String,address:String?=null,channel:AntChannel?=null,family:BmsFamily?=null){
+    private fun start(action:String,address:String?=null,channel:AntChannel?=null,family:BmsFamily?=null,jkVariant:String?=null){
         if(AssetControlledMigration.connectionBlocked(this)){Toast.makeText(this,"资产迁移验收中，采集暂停",Toast.LENGTH_SHORT).show();return}
         val required=mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION)
         if(Build.VERSION.SDK_INT>=31)required+=requiredBluetooth()
         if(Build.VERSION.SDK_INT>=33)required+=Manifest.permission.POST_NOTIFICATIONS
         if(required.any{checkSelfPermission(it)!=PackageManager.PERMISSION_GRANTED}){
-            pendingAction=action;pendingAddress=address;pendingChannel=channel;pendingFamily=family;permissions.launch(required.toTypedArray())
-        }else send(action,address,channel,family)
+            pendingAction=action;pendingAddress=address;pendingChannel=channel;pendingFamily=family;pendingJkVariant=jkVariant;permissions.launch(required.toTypedArray())
+        }else send(action,address,channel,family,jkVariant)
     }
-    private fun send(action:String,address:String?=null,channel:AntChannel?=null,family:BmsFamily?=null){
+    private fun send(action:String,address:String?=null,channel:AntChannel?=null,family:BmsFamily?=null,jkVariant:String?=null){
         if(AssetControlledMigration.connectionBlocked(this)&&action !in listOf(MonitorService.STOP,VehicleProbeService.STOP)){Toast.makeText(this,"资产迁移验收中，采集暂停",Toast.LENGTH_SHORT).show();return}
         if(LocalBackup.state.value.busy||ConfigBackup.state.value.busy){Toast.makeText(this,"备份恢复中，请稍候",Toast.LENGTH_SHORT).show();return}
         val vehicle=action.startsWith("vehicle.")
         val target=if(vehicle)VehicleProbeService::class.java else MonitorService::class.java
-        val i=Intent(this,target).setAction(action).putExtra("address",address).putExtra("characteristic",address).putExtra("ant_channel",channel?.name).putExtra("bms_family",family?.name)
+        val i=Intent(this,target).setAction(action).putExtra("address",address).putExtra("characteristic",address).putExtra("ant_channel",channel?.name).putExtra("bms_family",family?.name).putExtra("bms_jk_variant",jkVariant)
         val needsForeground=if(vehicle)action==VehicleProbeService.SCAN||action==VehicleProbeService.CONNECT||action==VehicleProbeService.CONNECT_SAVED
             else action !in listOf(MonitorService.STOP,MonitorService.RESET,MonitorService.LOG_READ,MonitorService.LOG_STOP,MonitorService.OVERLAY_ON,MonitorService.OVERLAY_OFF)
         if(needsForeground)startForegroundService(i) else startService(i)
@@ -217,7 +218,7 @@ class MainActivity:ComponentActivity(){
         if(!AssetControlledMigration.connectionBlocked(this))saveSettings(initial)
         AssetControlledMigration.refresh(this)
         val savedAddress=prefs.getString("address",null)
-        MonitorService.data.update{d->if(d.active)d else d.copy(chosen=savedAddress,antChannel=AntChannel.parse(savedAddress?.let{prefs.getString("ant_channel_"+SessionStore.pack(it),null)}),bmsFamily=BmsDeviceProfile.saved(this,savedAddress))}
+        MonitorService.data.update{d->if(d.active)d else d.copy(chosen=savedAddress,antChannel=AntChannel.parse(savedAddress?.let{prefs.getString("ant_channel_"+SessionStore.pack(it),null)}),bmsFamily=BmsDeviceProfile.saved(this,savedAddress),bmsJkVariant=BmsDeviceProfile.savedVariant(this,savedAddress)?.name).withSavedJkIdentity(this,savedAddress)}
         setContent {
             var settings by remember{mutableStateOf(initial)}
             val d by MonitorService.data.collectAsState()
@@ -238,7 +239,7 @@ class MainActivity:ComponentActivity(){
                 DashboardScreen(d,vehicle,sessions,settings,{settings=it;saveSettings(it)},ridePrefs,{ridePrefs=it;it.save(this,profile)},phoneTheme,{phoneTheme=it;prefs.edit().putString("phone_theme",it).apply()},
                     {startActivity(Intent(this,DemoActivity::class.java).putExtra("profile",profile))},
                     {toggleOverlay(d.overlay)},
-                    {start(MonitorService.SCAN)},{addr,channel,family->start(MonitorService.CONNECT,addr,channel,family)},
+                    {start(MonitorService.SCAN)},{addr,channel,family,variant->start(MonitorService.CONNECT,addr,channel,family,variant)},
                     {send(MonitorService.STOP)},{send(MonitorService.RESET)},
                     {index,count->send(MonitorService.LOG_READ,index.toString()+":"+count)},{send(MonitorService.LOG_STOP)},
                     {action,arg->if(action==VehicleProbeService.SCAN||action==VehicleProbeService.CONNECT||action==VehicleProbeService.CONNECT_SAVED)start(action,arg) else send(action,arg)},
@@ -344,7 +345,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
                 Text((if(selected?.estimated==true&&soc!=null)"≈" else "")+fmt(soc,if(selected?.estimated==true)1 else 0)+"%",fontSize=26.sp,fontWeight=FontWeight.Bold,color=socTone)
                 if(detailed)Column(horizontalAlignment=Alignment.End){
-                    Text("剩余容量 / 总容量",fontSize=11.sp,color=muted)
+                    Text(if(b?.family==BmsFamily.JK)if(selected?.estimated==true)"剩余 / 估算总容量" else "剩余 / BMS 满充容量" else "剩余容量 / 总容量",fontSize=11.sp,color=muted)
                     Text(fmt(remaining,1)+" / "+fmt(capacity,1)+" Ah",fontSize=16.sp,fontWeight=FontWeight.SemiBold,color=socTone)
                 }else Text(fmt(remaining)+" / "+fmt(capacity)+" Ah",fontSize=14.sp,color=socTone)
             }
@@ -448,7 +449,7 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     temperatures.chunked(3).forEach{row->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
         row.forEach{(label,value)->Metric(label,"$value °C",Modifier.weight(1f),metricToneColor(alert(value.toDouble(),if(label=="MOS")SurfaceMetric.MOS else SurfaceMetric.TEMP)))};repeat(3-row.size){Spacer(Modifier.weight(1f))}
     }}
-    Text("最高温度 "+(b.maxTemperature?.bmsTemperatureText()?:"—"),fontSize=12.sp,color=muted)
+    Text(if(b.family==BmsFamily.JK&&b.jk?.temperatureDataComplete!=true)"部分温度未知 · 最高温度 —" else "最高温度 "+(b.maxTemperature?.bmsTemperatureText()?:"—"),fontSize=12.sp,color=muted)
     HorizontalDivider()
     Text("运行状态",fontWeight=FontWeight.Bold)
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
@@ -458,6 +459,9 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
     if(b.family==BmsFamily.ANT){
     Text("充电器类型报告 · "+BmsFlags.labels(b.warning).filter{it.endsWith("充电器")}.joinToString(" / ").ifEmpty{"无报告"},fontSize=12.sp)
     Text("均衡状态 · "+(if(BmsFlags.labels(b.warning).contains("均衡"))"BMS报告均衡" else "未报告均衡")+" · 原始状态 "+(b.extra.balanceState?:"未知"),fontSize=12.sp)
+    }else if(b.family==BmsFamily.JK){
+        Text("均衡状态 · "+(b.jk?.balanceLabel?:"未知")+" · 电流 "+fmt(b.jk?.balanceCurrent,3)+" A",fontSize=12.sp)
+        b.jk?.ordinaryStatus?.takeIf{it.isNotEmpty()}?.let{Text("运行状态 · "+it.joinToString(" · "),fontSize=12.sp,color=muted)}
     }else Text("均衡状态 · "+(b.jbd?.balanceLabel?:"未知"),fontSize=12.sp)
     val observed=UnifiedBatteryStatus.reported(b)
     val alarms=observed.filter{it.startsWith("告警·")}
@@ -466,18 +470,22 @@ private data class Metrics(val b:Battery?,val speed:Double?,val d:Dashboard,val 
         val running=BmsFlags.labels(b.antWarning and BmsFlags.alarmMask.inv())
         Text("运行状态 · "+running.joinToString(" · ").ifEmpty{"无报告"},fontSize=12.sp,color=muted)
     }
-    Text(if(b.family==BmsFamily.JBD)"独立告警位 · 未提供" else "告警 · "+alarms.joinToString(" · "){it.substringAfter("·")}.ifEmpty{"未观测"},fontSize=12.sp,color=if(alarms.isNotEmpty())amber else muted)
+    Text(if(b.family!=BmsFamily.ANT)"独立告警位 · 未提供" else "告警 · "+alarms.joinToString(" · "){it.substringAfter("·")}.ifEmpty{"未观测"},fontSize=12.sp,color=if(alarms.isNotEmpty())amber else muted)
     Text("保护 · "+if(b.protectionKnown)protections.joinToString(" · "){it.substringAfter("·")}.ifEmpty{"未观测"} else "未知",fontSize=12.sp,color=if(protections.isNotEmpty())amber else muted)
     if(live&&observed.isNotEmpty())Text("请停车核对保护板告警或保护状态。",color=amber,fontSize=12.sp)
     HorizontalDivider()
-    if(b.family==BmsFamily.JBD){Text("循环次数 · "+(b.jbd?.cycleCount?.toString()?:"—"),fontSize=12.sp);Text("累计充放电计数暂不可用",fontSize=12.sp,color=muted)}else{
+    if(b.family==BmsFamily.JK){
+        Text("循环次数 · "+(b.jk?.cycleCount?.toString()?:"—"),fontSize=12.sp)
+        Text("厂商循环容量（参考） · "+fmt(b.jk?.cycleCapacity,3)+" Ah",fontSize=12.sp)
+        Text("累计充放电计数暂不可用",fontSize=12.sp,color=muted)
+    }else if(b.family==BmsFamily.JBD){Text("循环次数 · "+(b.jbd?.cycleCount?.toString()?:"—"),fontSize=12.sp);Text("累计充放电计数暂不可用",fontSize=12.sp,color=muted)}else{
         Text("累计数据",fontWeight=FontWeight.Bold)
         BatteryCumulative(b)
     }
     HorizontalDivider()
     Text("设备信息",fontWeight=FontWeight.Bold)
     Text("型号 / 硬件 / 固件：未验证",fontSize=12.sp,color=muted)
-    Text("电芯串数 ${b.cells.size} · "+(if(b.family==BmsFamily.JBD)"嘉佰达 JBD · 实验性支持" else "电池类型 ID "+(b.extra.batteryType?:"未知")+" · BMS 类型 ID "+(b.extra.bmsType?:"未知")),fontSize=12.sp)
+    Text("电芯串数 ${b.cells.size} · "+(when(b.family){BmsFamily.JK->"极空 JK · "+(b.jk?.variant?:"协议未知")+" · 实验性支持";BmsFamily.JBD->"嘉佰达 JBD · 实验性支持";BmsFamily.ANT->"电池类型 ID "+(b.extra.batteryType?:"未知")+" · BMS 类型 ID "+(b.extra.bmsType?:"未知")}),fontSize=12.sp)
     AdvancedBatteryDetails(b)
     DetailDisclosure("保护参数（只读）"){
         Text("保护阈值未验证；告警不是阈值配置。",fontSize=12.sp,color=muted)
@@ -686,7 +694,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     }
     UiHelp("停车后修改，断开并重连 Android Auto 后生效。车机字体、分屏及音乐由主机管理，兼容性因车机而异。")
  }
-@Composable private fun ConnectionPanel(d:Dashboard,live:Boolean,onScan:()->Unit,onConnect:(String,AntChannel,BmsFamily?)->Unit,onStop:()->Unit,
+@Composable private fun ConnectionPanel(d:Dashboard,live:Boolean,onScan:()->Unit,onConnect:(String,AntChannel,BmsFamily?,String?)->Unit,onStop:()->Unit,
     detail:Boolean=true,onDetails:()->Unit={}){
     var selected by rememberSaveable{mutableStateOf(d.antChannel.name)}
     LaunchedEffect(d.chosen,d.antChannel){selected=d.antChannel.name}
@@ -697,24 +705,25 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     val deviceSummary=(if(d.chosen!=null)(savedName?:"已保存保护板") else "尚未选择保护板")+" · "+if(d.bmsFamily==BmsFamily.ANT)channel.title else d.bmsFamily.title
     var candidate by remember{mutableStateOf<Device?>(null)}
     var choice by remember{mutableStateOf<BmsFamily?>(null)}
+    var jkChoice by remember{mutableStateOf<JkVariant?>(null)}
     DeviceCard("bms",if(d.chosen==null)"BMS 保护板" else if(d.bmsFamily==BmsFamily.ANT)"蚂蚁 BMS" else d.bmsFamily.title,badge,if(detail)deviceSummary else "",
         compactHeader=!detail,headerAction={
             when{
                 d.active->DeviceQuickAction("bms",if(live)"断开" else "停止",if(live)"断开监控" else "停止监控",false,onStop)
-                d.chosen!=null->DeviceQuickAction("bms","连接","连接上次设备",true){onConnect(d.chosen,channel,null)}
+                d.chosen!=null->DeviceQuickAction("bms","连接","连接上次设备",true){onConnect(d.chosen,channel,null,null)}
                 else->DeviceQuickAction("bms","扫描","进入保护板设置扫描设备",true,onDetails)
             }
         }){
         if(detail)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
             if(d.active)OutlinedButton(onClick=onStop,modifier=Modifier.weight(1f)){Text(if(live)"断开监控" else "停止监控",fontSize=13.sp)}
-            else if(d.chosen!=null)Button(onClick={onConnect(d.chosen,channel,null)},modifier=Modifier.weight(1f)){Text("连接上次设备",fontSize=13.sp)}
+            else if(d.chosen!=null)Button(onClick={onConnect(d.chosen,channel,null,null)},modifier=Modifier.weight(1f)){Text("连接上次设备",fontSize=13.sp)}
             if(!d.active&&d.chosen==null)Button(onClick=onScan,modifier=Modifier.weight(1f)){Text("扫描设备",fontSize=13.sp)}
             else OutlinedButton(onClick=onScan,enabled=!scanning,modifier=Modifier.weight(1f)){Text(if(scanning)"扫描中…" else "扫描设备",fontSize=13.sp)}
         }
         if(!detail)DeviceDetailLink(deviceSummary,"BMS 设置","device-bms-settings",onDetails)
         if(detail&&DevicePresentation.bmsScanResults(d.status)){
             d.devices.forEach{device->
-                OutlinedButton(onClick={candidate=device;choice=null},modifier=Modifier.fillMaxWidth()){
+                OutlinedButton(onClick={candidate=device;choice=null;jkChoice=null},modifier=Modifier.fillMaxWidth()){
                     Text(device.name+" · "+(device.familyHint?.title?:"品牌待确认")+" · "+device.rssi+" dBm",fontSize=12.sp)}
             }
         }
@@ -723,8 +732,14 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
             Text("连接通道与详情",fontSize=14.sp,fontWeight=FontWeight.Medium)
             if(d.bmsFamily!=BmsFamily.ANT){
                 Text(d.bmsFamily.title+" · "+if(d.bmsFamilyVerified)"协议响应已核验" else "等待协议核验",fontSize=12.sp,color=muted)
-                d.bmsHardwareVersion?.let{Text("硬件版本 "+it,fontSize=12.sp,color=muted)}
-                Text("仅支持已核实的 JBD 只读协议；未完成实物验收。",fontSize=11.sp,color=muted)
+                d.bmsHardwareVersion?.let{Text((if(d.bmsJkIdentityHistorical)"历史硬件版本 " else "硬件版本 ")+it,fontSize=12.sp,color=muted)}
+                if(d.bmsFamily==BmsFamily.JK){
+                    Text("只读协议 · "+BmsDeviceProfile.variantTitle(BmsDeviceProfile.variant(d.bmsJkVariant)),fontSize=12.sp,color=muted)
+                    d.bmsModel?.let{Text((if(d.bmsJkIdentityHistorical)"历史型号 " else "型号 ")+it,fontSize=12.sp,color=muted)}
+                    d.bmsSoftwareVersion?.let{Text((if(d.bmsJkIdentityHistorical)"历史固件 " else "固件 ")+it,fontSize=12.sp,color=muted)}
+                    d.bmsJkRefusal?.let{Text(it+" · 手动确认设备后可重试",fontSize=11.sp,color=amber)}
+                    Text("JK02 24S/32S 实验性支持 · 固件与响应必须核验；JK04 未支持。",fontSize=11.sp,color=muted)
+                }else Text("仅支持已核实的 JBD 只读协议；未完成实物验收。",fontSize=11.sp,color=muted)
             }else{
             Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                 FilterChip(selected=channel==AntChannel.STANDARD,onClick={selected=AntChannel.STANDARD.name},label={Text("默认 FFE1")})
@@ -733,7 +748,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
             if(channel==AntChannel.A)Text("停车且未使用蓝牙屏时选 A；可能影响蓝牙屏，不用于升级。",fontSize=11.sp,color=amber)
             UiHelp("A：FFF3 发送 / FFF4 接收。通道按电池记忆，备用 B 不使用，以免影响充电器通信。","通道说明")
             if(d.active)Text("当前监控通道："+d.antChannel.title,fontSize=12.sp,color=muted)
-            if(d.active&&d.chosen!=null&&(!live||channel!=d.antChannel))OutlinedButton(onClick={onConnect(d.chosen,channel,null)},modifier=Modifier.fillMaxWidth()){Text("按所选通道重新连接")}
+            if(d.active&&d.chosen!=null&&(!live||channel!=d.antChannel))OutlinedButton(onClick={onConnect(d.chosen,channel,null,null)},modifier=Modifier.fillMaxWidth()){Text("按所选通道重新连接")}
             Text("只读采集；首次连接请退出蚂蚁 App。",fontSize=11.sp,color=muted)
             }
         }
@@ -746,14 +761,22 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                     RadioButton(choice==null,{choice=null},enabled=device.familyHint!=null,modifier=Modifier.testTag("bms-brand-auto"))
                     Text("自动识别 · "+(device.familyHint?.title?:"无品牌线索"))
                 }
-                listOf(BmsFamily.ANT,BmsFamily.JBD).forEach{f->Row(verticalAlignment=Alignment.CenterVertically){
+                listOf(BmsFamily.ANT,BmsFamily.JBD,BmsFamily.JK).forEach{f->Row(verticalAlignment=Alignment.CenterVertically){
                     RadioButton(choice==f,{choice=f},modifier=Modifier.testTag("bms-brand-"+f.name));Text(f.title)
                 }}
+                if((choice?:device.familyHint)==BmsFamily.JK){
+                    Text("JK02 协议版本",fontSize=12.sp)
+                    Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                        FilterChip(jkChoice==null,{jkChoice=null},label={Text("自动",fontSize=11.sp)},modifier=Modifier.testTag("jk-variant-auto"))
+                        JkVariant.entries.forEach{v->FilterChip(jkChoice==v,{jkChoice=v},label={Text(if(v==JkVariant.JK02_24S)"24S" else "32S",fontSize=11.sp)},modifier=Modifier.testTag("jk-variant-"+v.name))}
+                    }
+                    Text("手选版本仍需匹配已核实固件，不支持未知或 JK04 协议。",fontSize=11.sp,color=muted)
+                }
                 Text("请确认是本机保护板。蓝牙服务与有效协议响应核验后才接收数据。",fontSize=11.sp,color=muted)
             }
         },confirmButton={TextButton(onClick={
             val f=choice?:device.familyHint
-            if(f!=null){candidate=null;onConnect(device.address,channel,f)}
+            if(f!=null){candidate=null;onConnect(device.address,channel,f,if(f==BmsFamily.JK)jkChoice?.name?:"AUTO" else null)}
         },enabled=choice!=null||device.familyHint!=null,modifier=Modifier.testTag("bms-brand-connect")){Text("连接")}},dismissButton={TextButton({candidate=null}){Text("取消")}})
     }
 }
@@ -765,17 +788,21 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         val gpsFresh=d.active&&LiveHistory.fresh(now,q.gpsSampleAt)
         Text("连接尝试 ${q.attempts} · 失败 ${q.failures} · 读请求 ${q.requests}",fontSize=12.sp)
         Text("接收通知 ${q.notifications} · 有效实时帧 ${q.valid} · 实时载荷解析拒绝 ${q.rejected}",fontSize=12.sp)
-        Text("阶段 ${q.stage} · MTU ${q.mtu?:"—"} · "+(if(d.bmsFamily==BmsFamily.ANT)"FFE1" else "JBD 特征")+" 属性 ${q.properties}",fontSize=12.sp)
+        Text("阶段 ${q.stage} · MTU ${q.mtu?:"—"} · "+(when(d.bmsFamily){BmsFamily.ANT->"FFE1";BmsFamily.JBD->"JBD 特征";BmsFamily.JK->"JK FFE1 实例"})+" 属性 ${q.properties}",fontSize=12.sp)
         Text("通信通道 ${q.profile} · 订阅 ${q.subscription} · 候选 ${q.candidateCount} · 当前连接 RX ${q.linkNotifications} / 写回调 ${q.linkWriteCallbacks}",fontSize=12.sp)
         if(q.events.isNotEmpty())Text(q.events.takeLast(4).joinToString("\n"),fontSize=11.sp,color=muted)
         Text("实时帧年龄 "+(age?.let{fmt(it/1000.0)+" 秒"}?:"—")+"；超过 3 秒不显示实时值",fontSize=12.sp)
         Text("GPS 定位精度 "+fmt(q.gpsAccuracy?.toDouble()?.takeIf{gpsFresh})+" m · 速度精度 ±"+fmt(q.gpsSpeedAccuracy?.toDouble()?.takeIf{gpsFresh})+" km/h",fontSize=12.sp)
         if(q.lastFailure.isNotBlank())Text("最近失败："+q.lastFailure,fontSize=12.sp,color=muted)
-        Row(verticalAlignment=Alignment.CenterVertically){Text("本机原始收发捕获",Modifier.weight(1f));Switch(q.capture,{enabled->MonitorService.data.update{it.copy(diagnostics=it.diagnostics.copy(capture=enabled&&it.active))}},enabled=d.active)}
-        Text("停车开启 · 最近64条/每条256字节 · 本机保存；含隐私，停止监控即关闭。",fontSize=11.sp,color=muted)
-        Text("已捕获 ${q.trace.size} 条",fontSize=12.sp)
+        if(d.bmsFamily==BmsFamily.JK){
+            Text("JK 原始接收帧不进入诊断；仅记录状态与计数。",fontSize=11.sp,color=muted)
+        }else{
+            Row(verticalAlignment=Alignment.CenterVertically){Text("本机原始收发捕获",Modifier.weight(1f));Switch(q.capture,{enabled->MonitorService.data.update{it.copy(diagnostics=it.diagnostics.copy(capture=enabled&&it.active))}},enabled=d.active)}
+            Text("停车开启 · 最近64条/每条256字节 · 本机保存；含隐私，停止监控即关闭。",fontSize=11.sp,color=muted)
+            Text("已捕获 ${q.trace.size} 条",fontSize=12.sp)
+        }
         OutlinedButton({
-            val clip=ClipData.newPlainText("MotoDash BMS 诊断",d.bmsFamily.title+" · "+(if(d.bmsFamilyVerified)"协议响应已核验" else "协议待核验")+"\n"+q.report())
+            val clip=ClipData.newPlainText("MotoDash BMS 诊断",d.bmsFamily.title+" · "+(if(d.bmsFamilyVerified)"协议响应已核验" else "协议待核验")+"\n"+(if(d.bmsFamily==BmsFamily.JK)q.copy(trace=emptyList(),capture=false).report() else q.report()))
             if(Build.VERSION.SDK_INT>=33)clip.description.extras=PersistableBundle().apply{putBoolean(ClipDescription.EXTRA_IS_SENSITIVE,true)}
             context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
             Toast.makeText(context,"已复制，请检查隐私信息",Toast.LENGTH_SHORT).show()
@@ -878,7 +905,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
 /** The overview is intentionally compact; detailed configuration is routed
  * inside the existing Device tab. Navigation has no service side effects. */
 @Composable internal fun DeviceOverview(d:Dashboard,vehicle:VehicleState,live:Boolean,settings:DashboardSettings,update:(DashboardSettings)->Unit,
-    onScan:()->Unit,onConnect:(String,AntChannel,BmsFamily?)->Unit,onStop:()->Unit,onVehicle:(String,String?)->Unit,now:Long,openAa:()->Unit,onViewBattery:()->Unit={},focus:String?=null,onFocused:()->Unit={},
+    onScan:()->Unit,onConnect:(String,AntChannel,BmsFamily?,String?)->Unit,onStop:()->Unit,onVehicle:(String,String?)->Unit,now:Long,openAa:()->Unit,onViewBattery:()->Unit={},focus:String?=null,onFocused:()->Unit={},
     parentScroll:ScrollState?=null){
     val context=LocalContext.current
     val assets=rememberAssetCatalog()
@@ -1004,7 +1031,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun DashboardScreen(d:Dashboard,vehicle:VehicleState,sessions:SessionHistory,settings:DashboardSettings,update:(DashboardSettings)->Unit,prefs:RidePreferences,updatePrefs:(RidePreferences)->Unit,phoneTheme:String,updateTheme:(String)->Unit,onDemo:()->Unit,onOverlay:()->Unit,onScan:()->Unit,onConnect:(String,AntChannel,BmsFamily?)->Unit,onStop:()->Unit,onReset:()->Unit,onReadLogs:(Int,Int)->Unit,onStopLogs:()->Unit,onVehicle:(String,String?)->Unit,openRelease:()->Unit){
+@Composable private fun DashboardScreen(d:Dashboard,vehicle:VehicleState,sessions:SessionHistory,settings:DashboardSettings,update:(DashboardSettings)->Unit,prefs:RidePreferences,updatePrefs:(RidePreferences)->Unit,phoneTheme:String,updateTheme:(String)->Unit,onDemo:()->Unit,onOverlay:()->Unit,onScan:()->Unit,onConnect:(String,AntChannel,BmsFamily?,String?)->Unit,onStop:()->Unit,onReset:()->Unit,onReadLogs:(Int,Int)->Unit,onStopLogs:()->Unit,onVehicle:(String,String?)->Unit,openRelease:()->Unit){
     var now by remember{mutableLongStateOf(SystemClock.elapsedRealtime())}
     LaunchedEffect(Unit){while(true){now=SystemClock.elapsedRealtime();delay(500)}}
     var tab by rememberSaveable{mutableIntStateOf(0)}
@@ -1152,8 +1179,8 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                 var assetPrefs by remember(viewEngine){mutableStateOf(if(assetCatalog==null)legacyPrefs else AssetBatteryPreferences.forBattery(context,viewing,assetCatalog))}
                 val prefs=if(assetCatalog==null)legacyPrefs else assetPrefs
                 val onPrefs:(RidePreferences)->Unit=if(assetCatalog==null)updatePrefs else {p->assetPrefs=p;p.save(context,viewEngine)}
-                val jbdBoard=(b?:cachedBattery?.battery)?.family==BmsFamily.JBD||(viewPack==activePack&&currentDashboard.bmsFamily==BmsFamily.JBD)
-                LaunchedEffect(jbdBoard){if(jbdBoard&&logTab==0)logTab=2}
+                val foreignBoard=(b?:cachedBattery?.battery)?.family?.let{it!=BmsFamily.ANT}==true||(viewPack==activePack&&currentDashboard.bmsFamily!=BmsFamily.ANT)
+                LaunchedEffect(foreignBoard){if(foreignBoard&&logTab==0)logTab=2}
                 val d=if(assetCatalog==null||viewLive)currentDashboard else currentDashboard.copy(battery=null,batteryAt=0,session=null,tripLive=null,logs=AntLogPage(),pack=pack)
                 val charge=liveCharge.takeIf{viewLive}
                 val localLogScrolls=if(assetCatalog!=null)key(pack,"assetlogs"){List(3){rememberScrollState()}}else logScrolls
@@ -1197,7 +1224,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                     }
                     BatteryPages(Modifier.weight(1f),pack,batteryTab,localScrolls,bg,{batteryTab=it},subHeader={p->
                         if(p==3)StatsSectionTabs(listOf("概览","电芯","容量","修正"),healthTab,"battery-health"){healthTab=it}
-                        if(p==4)if(jbdBoard)BatterySectionTabs(listOf("报警历史","采样/事件"),(logTab-1).coerceIn(0,1),"battery-log",bg,{logTab=it+1})else BatterySectionTabs(listOf("BMS日志","报警历史","采样/事件"),logTab,"battery-log",bg,{logTab=it})
+                        if(p==4)if(foreignBoard)BatterySectionTabs(listOf("报警历史","采样/事件"),(logTab-1).coerceIn(0,1),"battery-log",bg,{logTab=it+1})else BatterySectionTabs(listOf("BMS日志","报警历史","采样/事件"),logTab,"battery-log",bg,{logTab=it})
                     }){selectedPage->
                         when(selectedPage){
                             0->{BatteryPanel(b?:cachedBattery?.battery,wide,b!=null,speed,prefs,selectedBattery)
@@ -1229,7 +1256,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                             }}
                             4->{
                                 key(logTab){when(logTab){
-                                    0->if(jbdBoard)Text("此保护板不支持 BMS 内部历史日志。采样与事件仍可查看。",color=muted,fontSize=12.sp)else AntLogPanel(d.logs,b!=null,pack,onReadLogs,onStopLogs)
+                                    0->if(foreignBoard)Text("此保护板不支持 BMS 内部历史日志。采样与事件仍可查看。",color=muted,fontSize=12.sp)else AntLogPanel(d.logs,b!=null,pack,onReadLogs,onStopLogs)
                                     1->AlarmHistoryPanel(pack,b)
                                     2->{BatteryEngineEvents(shownEngine);BatteryTelemetryPanel(pack,scroll=localLogScrolls[2])}
                                 }}
@@ -1571,7 +1598,7 @@ internal fun summarizeRecord(raw:String):RecordSummary{
     CompactMetricGroup{
         CompactMetric("BMS 报告 SOH",b?.counters?.soh?.let{"$it%"}?:"—",Modifier.weight(1f),mint)
         CompactMetric("配置额定",fmt(rated,1)+" Ah",Modifier.weight(1f))
-        CompactMetric("BMS 报告容量",fmt(b?.capacity,1)+" Ah",Modifier.weight(1f))
+        CompactMetric(if(b?.family==BmsFamily.JK)"BMS 满充容量" else "BMS 报告容量",fmt(b?.capacity,1)+" Ah",Modifier.weight(1f))
     }
     CompactMetricGroup{
         CompactMetric("剩余容量",fmt(b?.remaining,2)+" Ah",Modifier.weight(1f))
@@ -2665,7 +2692,7 @@ private data class AnomalyListItem(val anomaly:BatteryAnomaly?=null,val alarm:Al
     val trustedMedian=if(credible.size>=3)CapacityAnalysis.median(credible.map{it.estimatedAh}) else null
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
         StatsMetric("配置额定容量",fmt(p.ratedAh)+" Ah",Modifier.weight(1f))
-        StatsMetric("BMS 报告容量",fmt(b?.capacity)+" Ah",Modifier.weight(1f))
+        StatsMetric(if(b?.family==BmsFamily.JK)"BMS 满充容量" else "BMS 报告容量",fmt(b?.capacity)+" Ah",Modifier.weight(1f))
     }
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
         StatsMetric("BMS 剩余容量",fmt(b?.remaining)+" Ah",Modifier.weight(1f))
@@ -3057,6 +3084,15 @@ class DemoActivity:ComponentActivity(){
 
 @Composable private fun AdvancedBatteryDetails(b:Battery?){
     if(b==null)return
+    if(b.family==BmsFamily.JK){
+        DetailDisclosure("JK 原始状态"){
+            Text("协议版式 "+(b.jk?.variant?:"未知")+" · 电芯掩码 "+(b.jk?.cellMask?.toString(16)?.let{"0x"+it}?:"未知"),fontSize=12.sp)
+            Text("保护 / 状态位 "+(b.jk?.protectionMask?.toString(16)?.let{"0x"+it}?:"未知")+" · 未知位 "+(b.jk?.unknownStatusMask?.toString(16)?.let{"0x"+it}?:"未知"),fontSize=12.sp)
+            Text("均衡原始状态 "+(b.jk?.balanceState?:"未知"),fontSize=12.sp)
+            Text("温度采样 "+(if(b.jk?.temperatureDataComplete==true)"完整" else "不完整 / 未知"),fontSize=12.sp)
+            if(b.jk?.temperatureDataComplete==false)b.jk?.observedTemperatures?.takeIf{it.isNotEmpty()}?.let{Text("部分传感器已报告 "+it.joinToString("/")+" °C，非完整温度列表",fontSize=12.sp)}
+        };return
+    }
     if(b.family==BmsFamily.JBD){
         DetailDisclosure("JBD 原始状态"){
             Text("保护位 "+(b.jbd?.protectionMask?.toString(16)?.let{"0x"+it}?:"未知")+" · 均衡位 "+(b.jbd?.balanceMask?.toString(16)?.let{"0x"+it}?:"未知"),fontSize=12.sp)
@@ -3838,11 +3874,11 @@ private fun writeChargeCosts(w:java.io.Writer,rows:List<SessionRecord>,bills:Map
             appendLine("MotoDash 电池检测报告")
             appendLine("电池 "+pack?.takeLast(8)+" · "+(if(live)"实时读取" else "历史快照")+" · "+(stamp?.let{formatBatteryTime(it)}?:"时间未知"))
             appendLine("SOC "+battery.soc+"% · "+fmt(battery.voltage,2)+" V · "+fmt(battery.current,2)+" A")
-            appendLine("剩余 "+fmt(battery.remaining,3)+" Ah · BMS报告容量 "+fmt(battery.capacity,3)+" Ah · 配置额定 "+fmt(prefs.ratedAh,2)+" Ah")
+            appendLine("剩余 "+fmt(battery.remaining,3)+" Ah · "+(if(battery.family==BmsFamily.JK)"BMS 满充容量 " else "BMS报告容量 ")+fmt(battery.capacity,3)+" Ah · 配置额定 "+fmt(prefs.ratedAh,2)+" Ah")
             appendLine("单体 "+cells.size+" 串 · 最低 "+(cells.minOrNull()?:"—")+" mV · 最高 "+(cells.maxOrNull()?:"—")+" mV · 压差 "+battery.delta+" mV")
             appendLine("温度 "+(battery.temperatures.takeIf{it.isNotEmpty()}?.joinToString("/")?.let{"$it °C"}?:"—")+" · MOS "+(battery.mosTemperature?.bmsTemperatureText()?:"—"))
             appendLine("BMS报告 SOH "+(counters.soh?.let{"$it%"}?:"—")+" · 累计充入 "+fmt(counters.chargeAh,3)+" / 放出 "+fmt(counters.dischargeAh,3)+" Ah")
-            appendLine("观察告警/保护："+UnifiedBatteryStatus.reported(battery).joinToString("、").ifEmpty{if(battery.family==BmsFamily.JBD)"独立告警位未提供；保护 "+(if(battery.protectionKnown)"未观察到" else "未知") else "未观察到"})
+            appendLine("观察告警/保护："+UnifiedBatteryStatus.reported(battery).joinToString("、").ifEmpty{if(battery.family!=BmsFamily.ANT)"独立告警位未提供；保护 "+(if(battery.protectionKnown)"未观察到" else "未知") else "未观察到"})
             appendLine(if(last==null)"独立容量检测：暂无报告" else "最近容量检测 "+formatBatteryTime(last.end)+" · "+fmt(last.netAh,3)+" Ah · SOC "+last.startSoc+"→"+last.endSoc+"% · 覆盖 "+fmt(last.coverage*100,1)+"%")
             appendLine("仅汇总已有观测，非专业检测结论；缺失不补造，SOC/Ah校准不计真实充入，不能据一次快照认定电池健康。")
         }

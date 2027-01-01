@@ -9,6 +9,7 @@ enum class SurfaceMetric(val label:String){
     HISTORY("历史电耗"),RECENT("近10km电耗"),ENERGY("剩余估算能量"),PEAK("峰值功率"),AVERAGE("本次平均电耗"),MIN("最低电芯"),MAX("最高电芯"),
     TRIP_DISTANCE("本次里程"),TRIP_AH("本次净耗"),TRIP_EFF("本次电效"),TRIP_KWH("本次净电量"),TRIP_REGEN("本次充入"),
     R30("30km/h续航"),R40("40km/h续航"),R50("50km/h续航"),R60("60km/h续航"),R70("70km/h续航"),R80("80km/h续航");
+    fun displayLabel(v:WebDashboardSnapshot):String=if(this==CAPACITY&&v.bmsFamily==BmsFamily.JK)if(v.capacityEstimated)"估算容量" else "BMS 满充容量" else label
     fun value(v:WebDashboardSnapshot):String{
         fun fmt(n:Double?,digits:Int,unit:String)=n?.takeIf{it.isFinite()}?.let{String.format(Locale.ROOT,"%."+digits+"f",it)+unit}?:"—"
         return when(this){

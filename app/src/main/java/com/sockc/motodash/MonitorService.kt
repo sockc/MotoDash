@@ -19,7 +19,7 @@ import java.util.UUID
 import kotlin.math.abs
 
 data class Device(val name:String,val address:String,val rssi:Int,val familyHint:BmsFamily?=null)
-data class Dashboard(val status:String="未连接",val devices:List<Device> = emptyList(),val battery:Battery?=null,val batteryAt:Long=0,val speed:Double?=null,val gpsAt:Long=0,val km:Double=0.0,val wh:Double=0.0,val pairedKm:Double=0.0,val active:Boolean=false,val chosen:String?=null,val gpsStatus:String="未启动",val history:List<LivePoint> = emptyList(),val logs:AntLogPage=AntLogPage(),val session:SessionRecord?=null,val pack:String?=null,val reminders:Set<Reminder> = emptySet(),val overlay:Boolean=false,val overlayStatus:String="",val diagnostics:AntDiagnostics=AntDiagnostics(),val antChannel:AntChannel=AntChannel.STANDARD,val speedSource:SpeedSource?=null,val aaConnected:Boolean=false,val recording:Boolean=false,val peakKw:Double?=null,val tripLive:SessionRecord?=null,val rideEndReason:String?=null,val estimate:SpeedReading?=null,val extendedHistory:List<LiveDetailPoint> = emptyList(),val bmsFamily:BmsFamily=BmsFamily.ANT,val bmsFamilyVerified:Boolean=false,val bmsHardwareVersion:String?=null)
+data class Dashboard(val status:String="未连接",val devices:List<Device> = emptyList(),val battery:Battery?=null,val batteryAt:Long=0,val speed:Double?=null,val gpsAt:Long=0,val km:Double=0.0,val wh:Double=0.0,val pairedKm:Double=0.0,val active:Boolean=false,val chosen:String?=null,val gpsStatus:String="未启动",val history:List<LivePoint> = emptyList(),val logs:AntLogPage=AntLogPage(),val session:SessionRecord?=null,val pack:String?=null,val reminders:Set<Reminder> = emptySet(),val overlay:Boolean=false,val overlayStatus:String="",val diagnostics:AntDiagnostics=AntDiagnostics(),val antChannel:AntChannel=AntChannel.STANDARD,val speedSource:SpeedSource?=null,val aaConnected:Boolean=false,val recording:Boolean=false,val peakKw:Double?=null,val tripLive:SessionRecord?=null,val rideEndReason:String?=null,val estimate:SpeedReading?=null,val extendedHistory:List<LiveDetailPoint> = emptyList(),val bmsFamily:BmsFamily=BmsFamily.ANT,val bmsFamilyVerified:Boolean=false,val bmsHardwareVersion:String?=null,val bmsJkVariant:String?=null,val bmsModel:String?=null,val bmsSoftwareVersion:String?=null,val bmsJkIdentityHistorical:Boolean=false,val bmsJkRefusal:String?=null)
 @SuppressLint("MissingPermission")
 class MonitorService:Service(){
     companion object {
@@ -113,7 +113,7 @@ class MonitorService:Service(){
     private fun presenceRetry(t:Long)=PresenceWindowPolicy.within(t,presenceStarted,presenceVehicleUntil)&&
         SmartPresence.warmupValid(this,presenceGeneration)
     private fun sleepForFailures(t:Long,aa:Boolean)=!presenceRetry(t)&&!rideGate.canWaitForBms(t)&&!protectPresenceFailure(t)&&
-        ReconnectPolicy.shouldSleep(aa,transportFailures,protocolFailures)
+        (ReconnectPolicy.shouldSleep(aa,transportFailures,protocolFailures)||!aa&&jkIdentityRefusal!=null)
     private fun cancelPresenceWindow(){
         presenceVehicleUntil=0;presenceGeneration="";presenceStarted=0
         SmartPresence.endWindow()
@@ -365,6 +365,9 @@ class MonitorService:Service(){
     private var bmsDriver:BmsReadDriver=AntReadDriver()
     private var bmsFamily=BmsFamily.ANT
     private var jbdRequestAt=0L;private var jbdSubscribedAt=0L
+    private var selectedJkVariant:JkVariant?=null
+    private var jkRequestAt=0L;private var jkSubscribedAt=0L
+    private var jkIdentityRefusal:String?=null
     private var logIndex:Int?=null;private var logSentAt=0L;private var lastWriteWasLog=false
     private val prefs get()=getSharedPreferences("motodash",MODE_PRIVATE)
     private fun now()=SystemClock.elapsedRealtime()
@@ -372,7 +375,7 @@ class MonitorService:Service(){
     private fun diag(transform:(AntDiagnostics)->AntDiagnostics)=data.update{it.copy(diagnostics=transform(it.diagnostics))}
     private fun permission(p:String)=checkSelfPermission(p)==PackageManager.PERMISSION_GRANTED
     override fun onBind(intent:Intent?)=null
-    override fun onCreate(){ super.onCreate(); SessionStore.load(this);ChargeBills.load(this);NoticeCenter.load(this);NoticePublisher.prepare(this); data.update { it.copy(chosen=prefs.getString("address",null),bmsFamily=BmsDeviceProfile.saved(this,prefs.getString("address",null))) }; getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("monitor","实时仪表",NotificationManager.IMPORTANCE_LOW));getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("battery_reminders","电池自定义提醒",NotificationManager.IMPORTANCE_DEFAULT)) }
+    override fun onCreate(){ super.onCreate(); SessionStore.load(this);ChargeBills.load(this);NoticeCenter.load(this);NoticePublisher.prepare(this); data.update { it.copy(chosen=prefs.getString("address",null),bmsFamily=BmsDeviceProfile.saved(this,prefs.getString("address",null)),bmsJkVariant=BmsDeviceProfile.savedVariant(this,prefs.getString("address",null))?.name).withSavedJkIdentity(this,prefs.getString("address",null)) }; getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("monitor","实时仪表",NotificationManager.IMPORTANCE_LOW));getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("battery_reminders","电池自定义提醒",NotificationManager.IMPORTANCE_DEFAULT)) }
     private fun startMonitor(resumeVehicle:Boolean=true):Boolean {
         if(foreground)return true
         val bt=if(Build.VERSION.SDK_INT>=31) permission(Manifest.permission.BLUETOOTH_CONNECT)&&permission(Manifest.permission.BLUETOOTH_SCAN) else permission(Manifest.permission.ACCESS_FINE_LOCATION)
@@ -459,7 +462,7 @@ class MonitorService:Service(){
             // requests may race, but only the first target selection can create a GATT.
             if((!isPresence||!alreadyForeground)&&AutoWakePolicy.shouldConnect(target,address,scanning)){
                 selectAddress(target,null,source.orEmpty().ifEmpty{"AUTO"})
-                AutoWake.stage("已唤醒 · 正在连接已保存 BMS")
+                if(jkIdentityRefusal==null)AutoWake.stage("已唤醒 · 正在连接已保存 BMS")
             }else {
                 bmsRequestEvent(source.orEmpty().ifEmpty{"AUTO"},"REUSE_AUTO")
                 AutoWake.stage("已唤醒 · 保留原连接/扫描")
@@ -471,7 +474,7 @@ class MonitorService:Service(){
         if(intent?.action==SCAN||intent?.action==CONNECT)presenceOwned=false
         when(intent?.action){
             SCAN -> scan()
-            CONNECT -> intent.getStringExtra("address")?.let{selectAddress(it,intent.getStringExtra("ant_channel"),"MANUAL",intent.getStringExtra("bms_family")?.let{raw->BmsFamily.entries.firstOrNull{f->f.name==raw}})}
+            CONNECT -> intent.getStringExtra("address")?.let{selectAddress(it,intent.getStringExtra("ant_channel"),"MANUAL",intent.getStringExtra("bms_family")?.let{raw->BmsFamily.entries.firstOrNull{f->f.name==raw}},intent.getStringExtra("bms_jk_variant"))}
         }
         return START_NOT_STICKY
     }
@@ -479,29 +482,48 @@ class MonitorService:Service(){
         diag{it.copy(events=(it.events+"BMS_REQUEST source=$source result=$result generation=$generation").takeLast(40))}
         collectorLog("BMS_REQUEST source=$source result=$result generation=$generation")
     }
-    private fun selectAddress(target:String,channel:String?,source:String,requestedFamily:BmsFamily?=null){
+    private fun selectAddress(target:String,channel:String?,source:String,requestedFamily:BmsFamily?=null,requestedJkVariant:String?=null){
         if(!AssetSwitchCoordinator.bmsAllowed(this,target)){status("BMS 必须先绑定到当前监控电池");return}
         val pack=SessionStore.pack(target)
         val assigned=BmsDeviceProfile.assetFamily(this,target)
         if(assigned!=null&&requestedFamily!=null&&assigned!=requestedFamily){status("保护板品牌与资产绑定不符 · 请先核验设备档案");return}
         val selectedFamily=requestedFamily?:BmsDeviceProfile.saved(this,target)
-        if(BmsReadDrivers.open(selectedFamily)==null){status("此保护板协议尚未支持");return}
+        val jkVariant=if(selectedFamily!=BmsFamily.JK)null else when(requestedJkVariant){
+            "AUTO"->BmsDeviceProfile.assetVariant(this,target)?:BmsDeviceProfile.verifiedVariant(this,target)
+            null->BmsDeviceProfile.savedVariant(this,target)
+            else->BmsDeviceProfile.variant(requestedJkVariant)?:run{status("连接拒绝 · 未知 JK 协议版本");return}
+        }
+        if(selectedFamily==BmsFamily.JK&&source!="MANUAL"){
+            val refusal=BmsDeviceProfile.blockedJkReason(this,target)
+            if(refusal!=null){
+                if(address==null||address?.equals(target,true)==true){
+                    address=target;hasConnectionTarget.value=true;bmsFamily=BmsFamily.JK;selectedJkVariant=jkVariant
+                    bmsDriver=JkReadDriver(jkVariant);jkIdentityRefusal=refusal
+                    data.update{it.copy(chosen=target,bmsFamily=BmsFamily.JK,bmsJkVariant=jkVariant?.name,bmsFamilyVerified=false).withSavedJkIdentity(this,target)}
+                }
+                status("连接拒绝 · "+refusal);diag{it.copy(stage="FAILED",lastFailure=refusal)}
+                AutoWake.failure(refusal);return
+            }
+        }
+        if(BmsReadDrivers.open(selectedFamily,jkVariant)==null){status("此保护板协议尚未支持");return}
         val selectedChannel=AntChannel.parse(channel?:prefs.getString("ant_channel_"+pack,null))
-        if(selectedFamily==bmsFamily&&AutoWakePolicy.reuseBms(target,address,selectedChannel,antChannel,gatt!=null,bmsRetryPending)){
+        if(selectedFamily==bmsFamily&&jkVariant==selectedJkVariant&&AutoWakePolicy.reuseBms(target,address,selectedChannel,antChannel,gatt!=null,bmsRetryPending)){
             bmsRequestEvent(source,if(bmsRetryPending)"REUSE_BACKOFF" else if(lastBatteryAt>0)"REUSE_LINK" else "REUSE_INITIALIZING")
             return
         }
-        if(!BmsDeviceProfile.save(this,target,selectedFamily)){status("连接拒绝 · 历史来源协议已绑定或待核验，请确认新设备资产");return}
+        if(!BmsDeviceProfile.save(this,target,selectedFamily,jkVariant)){status("连接拒绝 · 历史来源协议已绑定或待核验，请确认新设备资产");return}
+        if(selectedFamily==BmsFamily.JK&&source=="MANUAL"&&!BmsDeviceProfile.clearJkRefusal(this,target)){status("连接拒绝 · JK 手动重试授权未保存");return}
+        jkIdentityRefusal=null
         val sameTarget=address?.equals(target,true)==true
         bmsRequestEvent(source,if(sameTarget&&selectedChannel!=antChannel)"CHANGE_CHANNEL" else "START")
-        val familyChanged=selectedFamily!=bmsFamily
+        val familyChanged=selectedFamily!=bmsFamily||selectedFamily==BmsFamily.JK&&jkVariant!=selectedJkVariant
         if(address!=null&&(!sameTarget||familyChanged)){cancelPresenceWindow();presenceDiagnosticGeneration=""}
         if(!sameTarget||familyChanged){chargeTrackers.values.forEach{it.invalidateInterval()?.let(::saveCharge)};AdvancedStore.invalidateAllIntervals(this);finishSession("连接目标变更")}
         address=target;hasConnectionTarget.value=true;retry=0;profileIndex=0;snapshotAt=0L;reconnectSleeping=false;transportFailures=0;protocolFailures=0;sleepingStop=false;gpsPolicy.reset();missingSince=null
-        if(familyChanged){closeLink();bmsFamily=selectedFamily;bmsDriver=checkNotNull(BmsReadDrivers.open(selectedFamily))}
+        if(familyChanged){closeLink();bmsFamily=selectedFamily;selectedJkVariant=jkVariant;bmsDriver=checkNotNull(BmsReadDrivers.open(selectedFamily,jkVariant))}
         antChannel=selectedChannel
         preferredRoute=prefs.getString("ant_route_"+pack+"_"+antChannel.name,null)
-        data.update{d->d.copy(logs=AntLogPage(),chosen=target,antChannel=antChannel,bmsFamily=selectedFamily,bmsFamilyVerified=false,bmsHardwareVersion=null)}
+        data.update{d->d.copy(logs=AntLogPage(),chosen=target,antChannel=antChannel,bmsFamily=selectedFamily,bmsFamilyVerified=false,bmsHardwareVersion=null,bmsJkVariant=jkVariant?.name,bmsModel=null,bmsSoftwareVersion=null,diagnostics=if(selectedFamily==BmsFamily.JK)d.diagnostics.copy(capture=false) else d.diagnostics).withSavedJkIdentity(this,target)}
         prefs.edit().putString("address",target).apply{if(selectedFamily==BmsFamily.ANT)putString("ant_channel_"+pack,antChannel.name)}.apply()
         connect()
     }
@@ -544,7 +566,7 @@ class MonitorService:Service(){
         bmsRetryPending=false
         handler.removeCallbacks(flushAdmission);admission.finish()
         pauseCharge();AdvancedStore.pause(this);resetBatteryLog(if(gatt!=null)BatteryLogRecoveryReason.TRANSPORT_CLOSED else BatteryLogRecoveryReason.SAMPLE_UNAVAILABLE);BatteryEngineStore.pause(this)
-        flushSnapshot();generation++;pendingAt=0L;jbdRequestAt=0L;jbdSubscribedAt=0L;waitingMtu=false;profile=null;route=null;notifyCharacteristic=null;infoPending=false;linkRx=0;linkWrites=0
+        flushSnapshot();generation++;pendingAt=0L;jbdRequestAt=0L;jbdSubscribedAt=0L;jkRequestAt=0L;jkSubscribedAt=0L;waitingMtu=false;profile=null;route=null;notifyCharacteristic=null;infoPending=false;linkRx=0;linkWrites=0
         val resume=allowRideResume&&rideGate.admitted&&tracker.liveRide!=null&&(if(AssetCaptureRuntime.ENABLED)tracker.liveRide?.pack==packKey else address?.let{SessionStore.pack(it)}==packKey)
         if(resume){
             tracker.step(null,keepRide=true).forEach{saveCaptured(it.record,it.point)}
@@ -553,10 +575,11 @@ class MonitorService:Service(){
         }else finishSession(if(allowRideResume)"连接中断" else "监控停止或切换设备")
         stopLogs("连接断开，保留已读取记录");ready=false;pending=false;lastWriteWasLog=false;characteristic=null;bmsDriver.clear();lastBattery=null;lastBatteryAt=0;lastPhysicalSpeed=null;lastPhysicalWall=0L;lastPhysicalClockConflict=false;lastPhysicalChargeObservation=null
         AssetCaptureRuntime.close(assetBms);assetBms=null
-        val old=gatt;gatt=null;runCatching{old?.disconnect();old?.close()};data.update{it.copy(battery=null,batteryAt=0,bmsFamilyVerified=false,bmsHardwareVersion=null)}
+        val old=gatt;gatt=null;runCatching{old?.disconnect();old?.close()};data.update{it.copy(battery=null,batteryAt=0,bmsFamilyVerified=false,bmsHardwareVersion=null,bmsJkVariant=selectedJkVariant?.name,bmsModel=null,bmsSoftwareVersion=null).withSavedJkIdentity(this,it.chosen)}
     }
     private fun connect(){
         reconnectSleeping=false;stopScan();closeLink(allowRideResume=true);val addr=address?:return
+        if(bmsFamily==BmsFamily.JK)bmsDriver=JkReadDriver(selectedJkVariant)
         if(AssetCaptureRuntime.ENABLED){
             assetBms=runCatching{AssetCaptureRuntime.open(this,CaptureSource.BMS,addr,System.currentTimeMillis())}.getOrNull()
             if(assetBms==null){status("BMS 资产归属未确认");return}
@@ -600,7 +623,7 @@ class MonitorService:Service(){
         SmartPresence.monitorEnded(this,presenceDiagnosticGeneration,"AWAY_SLEEP reason=$reason transport=$transportFailures protocol=$protocolFailures rideEndToSleepMs=${if(rideEndedAt>=0)now()-rideEndedAt else -1}")
         cancelPresenceWindow()
         AutoWake.stage("离车休眠 · 等待车机或再次靠近")
-        status("离车休眠")
+        status(jkIdentityRefusal?.let{"连接拒绝 · "+it}?:"离车休眠")
         gpsDemand=GpsDemand(false,"离车休眠");manageVehicle(now(),false);stopGps()
         stopSelf()
     }
@@ -629,6 +652,28 @@ class MonitorService:Service(){
         }}
         override fun onServicesDiscovered(g:BluetoothGatt,status:Int){handler.post{
             if(gatt!==g)return@post
+            if(bmsFamily==BmsFamily.JK){
+                val services=g.services.filter{it.uuid==JkProtocol.SERVICE_UUID}
+                val service=services.singleOrNull()
+                val candidates=service?.characteristics.orEmpty().filter{it.uuid==JkProtocol.NOTIFY_UUID}
+                val features=candidates.map{c->JkGattFeature(c.instanceId,
+                    c.properties and (BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE)!=0,
+                    c.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY!=0,c.getDescriptor(CCC)!=null)}
+                val plan=JkGattRoutePlan.select(features)
+                val tx=plan?.let{p->candidates.singleOrNull{it.instanceId==p.tx&&it.uuid==JkProtocol.WRITE_UUID}}
+                val rx=plan?.let{p->candidates.singleOrNull{it.instanceId==p.rx}}
+                val d=rx?.getDescriptor(CCC)
+                if(status!=BluetoothGatt.GATT_SUCCESS||tx==null||rx==null||d==null){
+                    fail("JK 只读 GATT 实例未核验或存在歧义");return@post
+                }
+                characteristic=tx;notifyCharacteristic=rx
+                diag{it.copy(stage="SUBSCRIBE",profile="JK FFE0/FFE1 "+(if(tx.instanceId==rx.instanceId)"combined" else "split"),properties="TX:0x"+tx.properties.toString(16)+" RX:0x"+rx.properties.toString(16),subscription="NOTIFY",candidateCount=features.size,services="FFE0/FFE1 instance-verified")}
+                if(!runCatching{g.setCharacteristicNotification(rx,true)}.getOrDefault(false)){fail("JK 通知订阅失败");return@post}
+                val v=BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                val ok=runCatching{if(Build.VERSION.SDK_INT>=33)g.writeDescriptor(d,v)==BluetoothStatusCodes.SUCCESS else {d.value=v;g.writeDescriptor(d)}}.getOrDefault(false)
+                if(!ok)fail("JK 通知订阅失败")
+                return@post
+            }
             if(bmsFamily==BmsFamily.JBD){
                 val service=g.getService(JbdProtocol.SERVICE_UUID)
                 val tx=service?.getCharacteristic(JbdProtocol.WRITE_UUID)
@@ -667,18 +712,19 @@ class MonitorService:Service(){
             if(!ok)fail("通知订阅失败",true)
         }}
         override fun onDescriptorWrite(g:BluetoothGatt,d:BluetoothGattDescriptor,status:Int){handler.post{
-            if(gatt!==g||d.uuid!=CCC||d.characteristic.uuid!=notifyCharacteristic?.uuid)return@post
+            if(gatt!==g||d.uuid!=CCC||!matchesBmsCharacteristic(d.characteristic,notifyCharacteristic))return@post
             if(status!=BluetoothGatt.GATT_SUCCESS){fail("通知订阅失败 · GATT $status",true);return@post}
             if(ready)return@post
             ready=true;infoPending=bmsFamily==BmsFamily.ANT&&route?.tx==0xffe1
             diag{it.copy(stage="READ")}
-            this@MonitorService.status("等待 BMS 响应 · "+(if(bmsFamily==BmsFamily.JBD)"JBD 实验性" else route?.label.orEmpty()))
+            this@MonitorService.status("等待 BMS 响应 · "+(when(bmsFamily){BmsFamily.JK->"JK 实验性";BmsFamily.JBD->"JBD 实验性";BmsFamily.ANT->route?.label.orEmpty()}))
+            if(bmsFamily==BmsFamily.JK){jkSubscribedAt=now();handler.postDelayed({poll(g)},350);return@post}
             if(bmsFamily==BmsFamily.JBD){jbdSubscribedAt=now();handler.postDelayed({poll(g)},350);return@post}
             handler.postDelayed({if(gatt===g&&lastBatteryAt==0L&&linkRx==0L)fail("当前通道无 BLE 通知 · 尝试其他读取模式",true)},6500)
             handler.postDelayed({if(gatt===g&&lastBatteryAt==0L)fail(if(linkRx==0L)"无 BLE 通知 · 尝试其他读取模式" else "收到通知但无有效实时帧 · 尝试其他读取模式",true)},12000)
             handler.postDelayed({poll(g)},350)
         }}
-        override fun onCharacteristicWrite(g:BluetoothGatt,c:BluetoothGattCharacteristic,status:Int){handler.post{if(gatt===g&&c.uuid==characteristic?.uuid){
+        override fun onCharacteristicWrite(g:BluetoothGatt,c:BluetoothGattCharacteristic,status:Int){handler.post{if(gatt===g&&matchesBmsCharacteristic(c,characteristic)){
             pending=false;pendingAt=0L;linkWrites++
             diag{it.copy(writeCallbacks=it.writeCallbacks+1,linkWriteCallbacks=linkWrites,lastGattStatus=status)}
             if(status!=BluetoothGatt.GATT_SUCCESS)fail("读取请求失败 · GATT $status",true)
@@ -690,6 +736,7 @@ class MonitorService:Service(){
     private fun poll(g:BluetoothGatt){
         if(gatt!==g||!ready)return
         val c=characteristic?:return
+        if(bmsFamily==BmsFamily.JK){pollJk(g,c);return}
         if(bmsFamily==BmsFamily.JBD){pollJbd(g,c);return}
         val mode=profile?:return
         val writeType=if(mode.noResponse)BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE else BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
@@ -737,11 +784,63 @@ class MonitorService:Service(){
         }
         handler.postDelayed({poll(g)},500)
     }
+    /** JK uses two characteristic instances with identical UUID on some
+     * adapters; callbacks on the other instance may not complete requests. */
+    private fun matchesBmsCharacteristic(actual:BluetoothGattCharacteristic,expected:BluetoothGattCharacteristic?):Boolean {
+        if(expected==null||actual.uuid!=expected.uuid)return false
+        if(bmsFamily!=BmsFamily.JK)return true
+        val a=actual.service?:return false;val e=expected.service?:return false
+        return JkGattIdentity(a.uuid,a.instanceId,actual.uuid,actual.instanceId)==JkGattIdentity(e.uuid,e.instanceId,expected.uuid,expected.instanceId)
+    }
+    private fun rejectJk(reason:String){
+        if(!JkIdentityRefusal.recognized(reason)){fail("JK 读取状态异常");return}
+        jkIdentityRefusal=reason
+        val durable=address?.let{BmsDeviceProfile.rejectJk(this,it,reason)}==true
+        // A contradictory identity invalidates an uncommitted physical bucket.
+        handler.removeCallbacks(flushAdmission);admission.clear()
+        closeLink();status("连接拒绝 · "+reason)
+        data.update{it.copy(bmsJkRefusal=reason)}
+        diag{it.copy(stage="FAILED",failures=it.failures+1,lastFailure=reason,events=(it.events+(reason+(if(durable)" · 已阻止自动重试" else " · 本次阻止自动重试"))).takeLast(40))}
+        AutoWake.failure(reason)
+    }
+    private fun pollJk(g:BluetoothGatt,c:BluetoothGattCharacteristic){
+        val driver=bmsDriver as? JkReadDriver?:return
+        val t=now()
+        driver.rejection?.let{rejectJk(it);return}
+        when(JkLinkPolicy.timeout(t,jkSubscribedAt,lastBatteryAt,pending,pendingAt,driver.awaitingInfo,jkRequestAt)){
+            JkLinkTimeout.NO_LIVE->{fail("JK 未收到有效实时推送 · 重连中");return}
+            JkLinkTimeout.WRITE_CALLBACK->{fail("JK 只读请求写回调超时");return}
+            JkLinkTimeout.DEVICE_INFO->{fail("JK 设备信息响应超时 · 未核验型号，拒绝实时解码");return}
+            null->Unit
+        }
+        if(!pending){
+            val operation=driver.nextOperation()
+            if(operation!=null){
+                val req=driver.request(operation)?:run{rejectJk("JK 读取状态异常");return}
+                val writeType=if(c.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE!=0)
+                    BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE else BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                jkRequestAt=t;pending=true;pendingAt=t
+                diag{it.packet(t,"TX JK FFE1",req).copy(requests=it.requests+1)}
+                val ok=runCatching{if(Build.VERSION.SDK_INT>=33)g.writeCharacteristic(c,req,writeType)==BluetoothStatusCodes.SUCCESS else {c.writeType=writeType;c.value=req;g.writeCharacteristic(c)}}.getOrDefault(false)
+                if(!ok){fail("JK 只读请求被系统拒绝");return}
+            }
+        }
+        // No repeated request for each pushed frame. Stalled streams reconnect
+        // through the existing bounded transport recovery policy.
+        handler.postDelayed({poll(g)},500)
+    }
     private fun receive(g:BluetoothGatt,c:BluetoothGattCharacteristic,value:ByteArray){handler.post{
-        if(gatt!==g||c.uuid!=notifyCharacteristic?.uuid)return@post
+        if(gatt!==g||!matchesBmsCharacteristic(c,notifyCharacteristic))return@post
         if(!AssetCaptureRuntime.accepts(assetBms,System.currentTimeMillis()))return@post
-        linkRx++;diag{it.packet(now(),"RX "+(if(bmsFamily==BmsFamily.JBD)"JBD FF01" else route?.rx?.toString(16).orEmpty()),value).copy(notifications=it.notifications+1,linkNotifications=linkRx)}
-        for(message in bmsDriver.receive(value)){
+        linkRx++;diag{if(bmsFamily==BmsFamily.JK)it.copy(notifications=it.notifications+1,linkNotifications=linkRx) else it.packet(now(),"RX "+(if(bmsFamily==BmsFamily.JBD)"JBD FF01" else route?.rx?.toString(16).orEmpty()),value).copy(notifications=it.notifications+1,linkNotifications=linkRx)}
+        val messages=bmsDriver.receive(value)
+        (bmsDriver as? JkReadDriver)?.rejection?.let{rejectJk(it);return@post}
+        for(message in messages){
+            if(message is BmsReadFrame.JkInfo){
+                val i=message.info
+                if(!BmsDeviceProfile.sameJkHardware(BmsDeviceProfile.savedJkIdentity(this,address),i)){rejectJk(JkIdentityRefusal.BINDING_MISMATCH);return@post}
+                data.update{it.copy(bmsHardwareVersion=i.hardwareVersion,bmsJkVariant=i.variant.name,bmsModel=i.model,bmsSoftwareVersion=i.softwareVersion,bmsJkIdentityHistorical=false)};continue
+            }
             if(message is BmsReadFrame.JbdInfo){data.update{it.copy(bmsHardwareVersion=message.hardwareVersion)};continue}
             if(message is BmsReadFrame.AntHistory){
                 val log=message.log
@@ -766,7 +865,10 @@ class MonitorService:Service(){
         if(first.battery.family!=bmsFamily)return
         if(lastBatteryAt==0L){
             val target=address?:return
-            if(!BmsDeviceProfile.markVerified(this,target,bmsFamily)){fail("保护板协议归属未保存 · 拒绝采集");return}
+            val info=(bmsDriver as? JkReadDriver)?.info
+            val variant=info?.variant
+            if(!BmsDeviceProfile.markVerified(this,target,bmsFamily,variant,info)){fail("保护板协议归属未保存 · 拒绝采集");return}
+            if(bmsFamily==BmsFamily.JK)selectedJkVariant=variant
         }
         val modelPack=if(AssetCaptureRuntime.ENABLED)AssetModelKeys.engine(assetBms?.scope)else key
         if(frames.size>1||t<=lastBatteryAt&&lastBatteryAt!=0L){
@@ -896,7 +998,7 @@ class MonitorService:Service(){
         data.update{it.copy(gpsStatus=if(gpsRunning)"GPS 定位中" else "GPS 不可用",speed=selected?.kmh,gpsAt=selected?.at?:0L,speedSource=selected?.source)}
     }
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);if(data.value.overlay)overlay.clamp()}
-    override fun onDestroy(){SmartPresence.monitorEnded(this,presenceDiagnosticGeneration,"SERVICE_DESTROYED");cancelPresenceWindow();DashboardWeb.stop();if(data.value.overlay)overlay.hide();foreground=false;manualRide.value=false;manageVehicle(now(),false);verifiedVehicleSpeed.value=null;aaConnection?.removeObserver(aaObserver);aaConnection=null;address=null;hasConnectionTarget.value=false;stopScan();closeLink();handler.removeCallbacksAndMessages(null);stopGps();gpsPolicy.reset();gpsPromoted=false;monitorNotification=null;AutoWake.gpsPromoted(false);data.update{it.copy(active=false,status=if(sleepingStop)"离车休眠" else "已停止",speed=null,gpsAt=0,gpsStatus=if(sleepingStop)"离车休眠" else "已停止",aaConnected=false,recording=false,speedSource=null,diagnostics=it.diagnostics.copy(capture=false))};super.onDestroy()}
+    override fun onDestroy(){SmartPresence.monitorEnded(this,presenceDiagnosticGeneration,"SERVICE_DESTROYED");cancelPresenceWindow();DashboardWeb.stop();if(data.value.overlay)overlay.hide();foreground=false;manualRide.value=false;manageVehicle(now(),false);verifiedVehicleSpeed.value=null;aaConnection?.removeObserver(aaObserver);aaConnection=null;address=null;hasConnectionTarget.value=false;stopScan();closeLink();handler.removeCallbacksAndMessages(null);stopGps();gpsPolicy.reset();gpsPromoted=false;monitorNotification=null;AutoWake.gpsPromoted(false);data.update{it.copy(active=false,status=jkIdentityRefusal?.let{"连接拒绝 · "+it}?:if(sleepingStop)"离车休眠" else "已停止",speed=null,gpsAt=0,gpsStatus=if(sleepingStop)"离车休眠" else "已停止",aaConnected=false,recording=false,speedSource=null,diagnostics=it.diagnostics.copy(capture=false))};super.onDestroy()}
 }
 
 
