@@ -227,4 +227,26 @@ class DeviceOverviewTest{
         }
     }
 
+
+    @Test fun unknownCandidateRequiresExplicitBrandAndJbdDoesNotExposeAntChannel(){
+        val address="AA:BB:CC:DD:EE:22"
+        var selected:BmsFamily?=null
+        compose.setContent{
+            MaterialTheme{
+                val scroll=rememberScrollState()
+                Column(Modifier.fillMaxSize().verticalScroll(scroll)){
+                    DeviceOverview(Dashboard(status="请选择保护板",chosen=address,bmsFamily=BmsFamily.JBD,devices=listOf(Device("Unknown BMS",address,-45))),
+                        VehicleState(),false,DashboardSettings(),{}, {},{_,_,family->selected=family},{},{_,_->},0L,{},parentScroll=scroll)
+                }
+            }
+        }
+        compose.onNodeWithTag("device-bms-settings").performScrollTo().performClick()
+        compose.onNodeWithText("默认 FFE1").assertDoesNotExist()
+        compose.onNodeWithText("Unknown BMS",substring=true).performScrollTo().performClick()
+        compose.onNodeWithTag("bms-brand-auto").assertIsNotEnabled()
+        compose.onNodeWithTag("bms-brand-connect").assertIsNotEnabled()
+        compose.onNodeWithTag("bms-brand-JBD").performClick()
+        compose.onNodeWithTag("bms-brand-connect").performClick()
+        compose.runOnIdle{assertEquals(BmsFamily.JBD,selected)}
+    }
 }

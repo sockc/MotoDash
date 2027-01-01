@@ -737,18 +737,18 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
             Column(verticalArrangement=Arrangement.spacedBy(4.dp)){
                 Text(device.name,fontSize=13.sp)
                 Row(verticalAlignment=Alignment.CenterVertically){
-                    RadioButton(choice==null,{choice=null},enabled=device.familyHint!=null)
+                    RadioButton(choice==null,{choice=null},enabled=device.familyHint!=null,modifier=Modifier.testTag("bms-brand-auto"))
                     Text("自动识别 · "+(device.familyHint?.title?:"无品牌线索"))
                 }
                 listOf(BmsFamily.ANT,BmsFamily.JBD).forEach{f->Row(verticalAlignment=Alignment.CenterVertically){
-                    RadioButton(choice==f,{choice=f});Text(f.title)
+                    RadioButton(choice==f,{choice=f},modifier=Modifier.testTag("bms-brand-"+f.name));Text(f.title)
                 }}
                 Text("请确认是本机保护板。蓝牙服务与有效协议响应核验后才接收数据。",fontSize=11.sp,color=muted)
             }
         },confirmButton={TextButton(onClick={
             val f=choice?:device.familyHint
             if(f!=null){candidate=null;onConnect(device.address,channel,f)}
-        },enabled=choice!=null||device.familyHint!=null){Text("连接")}},dismissButton={TextButton({candidate=null}){Text("取消")}})
+        },enabled=choice!=null||device.familyHint!=null,modifier=Modifier.testTag("bms-brand-connect")){Text("连接")}},dismissButton={TextButton({candidate=null}){Text("取消")}})
     }
 }
 @Composable private fun AntDiagnosticPanel(d:Dashboard,now:Long){
@@ -759,7 +759,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         val gpsFresh=d.active&&LiveHistory.fresh(now,q.gpsSampleAt)
         Text("连接尝试 ${q.attempts} · 失败 ${q.failures} · 读请求 ${q.requests}",fontSize=12.sp)
         Text("接收通知 ${q.notifications} · 有效实时帧 ${q.valid} · 实时载荷解析拒绝 ${q.rejected}",fontSize=12.sp)
-        Text("阶段 ${q.stage} · MTU ${q.mtu?:"—"} · FFE1 属性 ${q.properties}",fontSize=12.sp)
+        Text("阶段 ${q.stage} · MTU ${q.mtu?:"—"} · "+(if(d.bmsFamily==BmsFamily.ANT)"FFE1" else "JBD 特征")+" 属性 ${q.properties}",fontSize=12.sp)
         Text("通信通道 ${q.profile} · 订阅 ${q.subscription} · 候选 ${q.candidateCount} · 当前连接 RX ${q.linkNotifications} / 写回调 ${q.linkWriteCallbacks}",fontSize=12.sp)
         if(q.events.isNotEmpty())Text(q.events.takeLast(4).joinToString("\n"),fontSize=11.sp,color=muted)
         Text("实时帧年龄 "+(age?.let{fmt(it/1000.0)+" 秒"}?:"—")+"；超过 3 秒不显示实时值",fontSize=12.sp)
@@ -769,7 +769,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         Text("停车开启 · 最近64条/每条256字节 · 本机保存；含隐私，停止监控即关闭。",fontSize=11.sp,color=muted)
         Text("已捕获 ${q.trace.size} 条",fontSize=12.sp)
         OutlinedButton({
-            val clip=ClipData.newPlainText("MotoDash ANT 诊断",q.report())
+            val clip=ClipData.newPlainText("MotoDash BMS 诊断",d.bmsFamily.title+" · "+(if(d.bmsFamilyVerified)"协议响应已核验" else "协议待核验")+"\n"+q.report())
             if(Build.VERSION.SDK_INT>=33)clip.description.extras=PersistableBundle().apply{putBoolean(ClipDescription.EXTRA_IS_SENSITIVE,true)}
             context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
             Toast.makeText(context,"已复制，请检查隐私信息",Toast.LENGTH_SHORT).show()
