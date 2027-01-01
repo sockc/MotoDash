@@ -98,9 +98,15 @@ internal class PersistentChargeTracker(private val ids:()->String={UUID.randomUU
             val delta=CounterReconciliation.between(r.end,s.wall,r.endIn,r.endOut,s.cumIn,s.cumOut)
             val a=r.evidence?.lastChargeSeconds;val b=s.chargeCounterSeconds
             val counterTime=if(a!=null&&b!=null&&(b-a) in 0..(wall.coerceAtLeast(0)/1000+5))b-a else null
-            // A long gap alone is not a boundary; contradictory/absent evidence is.
-            // No discharge evidence does not prove a single external charge: mark inference.
-            if(sourceChanged||delta==null||delta.output>.02||a!=null&&b!=null&&counterTime==null){
+            // A short missing interval with a counter-less read-only board
+            // can retain the qualified logical charge as INFERRED, not as
+            // recovered energy. Contradictory/partial counters or a very
+            // long unobserved period require review, never a forced merge.
+            val noCounters=listOf(r.endIn,r.endOut,s.cumIn,s.cumOut).all{it==null}
+            val shortUnsupported=noCounters&&wall in 1..120000L&&proof.open&&
+                (charging(s)||idle(s))&&!sourceChanged&&!changedBoot
+            if(sourceChanged||wall<=0||wall>ChargeContinuity.GAP_MS||
+                delta==null&&!shortUnsupported||delta?.output?.let{it>.02}==true||a!=null&&b!=null&&counterTime==null){
                 close(ChargePhase.REVIEW)?.let(out::add)
                 if(strong(s))start(s,observation)
                 return out
@@ -108,15 +114,21 @@ internal class PersistentChargeTracker(private val ids:()->String={UUID.randomUU
             // The saved session wall/counters must be EXACTLY the live physical endpoint.
             // A restored record has no in-process endpoint and remains reference-only;
             // an old engine qualification flag alone cannot reclassify a reboot/clock change.
-            val verifiedGap=verifiedCounters&&prior!=null&&observation!=null&&prior.session==r.id&&
+            // Before the gap, the session's cumulative input must already
+            // cover the online integral and all prior reported gap evidence.
+            // Otherwise a delayed publication can pay that old online debt
+            // on reconnect: preserve it as reference instead of counting twice.
+            val beforeCounter=AdvancedMeasure.delta(r.startIn,r.endIn)
+            val settledBefore=beforeCounter!=null&&beforeCounter+.001000001>=r.chargeAh+proof.recoveredAh+proof.referenceAh
+            val verifiedGap=delta!=null&&settledBefore&&verifiedCounters&&prior!=null&&observation!=null&&prior.session==r.id&&
                 prior.sample.pack==r.pack&&prior.sample.wall==r.end&&prior.sample.cumIn==r.endIn&&prior.sample.cumOut==r.endOut&&
                 prior.observation.source.isNotBlank()&&prior.observation.source==observation.source&&
                 prior.observation.qualified&&observation.qualified&&counterTime!=null&&
                 (delta.input<=.001000001||counterTime>0L&&charging(prior.sample)&&charging(s))&&
                 EngineGapClock.proven(prior.sample.wall,prior.sample.elapsed,prior.observation.boot,s.wall,s.elapsed,observation.boot,true)
             proof=proof.copy(offlineSeconds=proof.offlineSeconds+wall/1000.0,gaps=proof.gaps+1,
-                recoveredAh=proof.recoveredAh+if(verifiedGap)delta.input else 0.0,
-                referenceAh=proof.referenceAh+if(verifiedGap)0.0 else delta.input,
+                recoveredAh=proof.recoveredAh+if(verifiedGap)delta!!.input else 0.0,
+                referenceAh=proof.referenceAh+(if(verifiedGap)0.0 else (delta?.input?:0.0)),
                 gapChargeSeconds=proof.gapChargeSeconds+(counterTime?:0),
                 unknownGaps=proof.unknownGaps+if(!verifiedGap||counterTime==null)1 else 0,inferred=true)
         }else if(p!=null){

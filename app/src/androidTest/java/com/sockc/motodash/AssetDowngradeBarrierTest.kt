@@ -193,7 +193,9 @@ class AssetDowngradeBarrierTest {
             assertEquals(6,db.version);assertEquals(sessionBefore,snapshot(db));assertOriginalRows(db,sessionBefore)
         }
         withHelper(BmsArchiveStore.Db(context,a.absolutePath)){db->
-            assertEquals(4,db.version);assertEquals(archiveBefore,snapshot(db));assertOriginalRows(db,archiveBefore)
+            assertEquals(5,db.version);assertOriginalRows(db,archiveBefore)
+            assertTrue(snapshot(db).schema.containsAll(archiveBefore.schema))
+            assertTrue(CounterEnergyLedger.TABLE in tables(db))
         }
         reject{LegacySessionHelper(context,s.absolutePath)}
         reject{LegacyArchiveHelper(context,a.absolutePath)}
@@ -203,7 +205,9 @@ class AssetDowngradeBarrierTest {
             assertEquals(6,db.version);assertEquals(sessionBefore,snapshot(db));assertOriginalRows(db,sessionBefore)
         }
         withHelper(BmsArchiveStore.Db(context,a.absolutePath)){db->
-            assertEquals(4,db.version);assertEquals(archiveBefore,snapshot(db));assertOriginalRows(db,archiveBefore)
+            assertEquals(5,db.version);assertOriginalRows(db,archiveBefore)
+            assertTrue(snapshot(db).schema.containsAll(archiveBefore.schema))
+            assertTrue(CounterEnergyLedger.TABLE in tables(db))
         }
     }
 
@@ -245,10 +249,14 @@ class AssetDowngradeBarrierTest {
         }
     }
     @Test fun allOlderArchiveSchemaUpgradePathsAreAdditive(){
-        for(v in 1..3)withFiles{_,a->
+        for(v in 1..4)withFiles{_,a->
             val before=makeFile(a){db->archiveSchema(v,db);archiveRows(db)}
             withHelper(BmsArchiveStore.Db(context,a.absolutePath)){db->
-                assertEquals(4,db.version);assertOriginalRows(db,before)
+                assertEquals(5,db.version);assertOriginalRows(db,before)
+                val backup=a.parentFile!!.listFiles()!!.single{it.name.startsWith(a.name+".pre-rc6-v"+v+"-")&&it.name.endsWith(".db")}
+                SQLiteDatabase.openDatabase(backup.absolutePath,null,SQLiteDatabase.OPEN_READONLY).use{copy->
+                    assertEquals(v,copy.version);assertEquals(before,snapshot(copy));assertOriginalRows(copy,before)
+                }
                 assertEquals(18,columns(db,"telemetry").size)
                 val n=db.rawQuery("SELECT COUNT(*) FROM telemetry",null).use{c->c.moveToFirst();c.getInt(0)}
                 assertEquals(if(v==1)0 else 2,n)
@@ -270,7 +278,7 @@ class AssetDowngradeBarrierTest {
         withHelper(SessionStore.Db(context,s.absolutePath)){session->
             withHelper(BmsArchiveStore.Db(context,a.absolutePath)){archive->
                 assertEquals(before,fingerprint(session,archive))
-                assertEquals(6,session.version);assertEquals(4,archive.version)
+                assertEquals(6,session.version);assertEquals(5,archive.version)
             }
         }
     }
@@ -280,7 +288,7 @@ class AssetDowngradeBarrierTest {
             assertEquals(6,db.version);sessionRows(db)
         }
         withHelper(BmsArchiveStore.Db(context,a.absolutePath)){db->
-            assertEquals(4,db.version);archiveRows(db)
+            assertEquals(5,db.version);archiveRows(db)
         }
         reject{LegacySessionHelper(context,s.absolutePath)}
         reject{LegacyArchiveHelper(context,a.absolutePath)}
