@@ -807,7 +807,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
             Text("已捕获 ${q.trace.size} 条",fontSize=12.sp)
         }
         OutlinedButton({
-            val clip=ClipData.newPlainText("MotoDash BMS 诊断",d.bmsFamily.title+" · "+(if(d.bmsFamilyVerified)"协议响应已核验" else "协议待核验")+"\n"+(if(d.bmsFamily==BmsFamily.JK)q.copy(trace=emptyList(),capture=false).report() else q.report()))
+            val clip=ClipData.newPlainText("MotoDash BMS 诊断",UnifiedConnectionDiagnostics.bms(d))
             if(Build.VERSION.SDK_INT>=33)clip.description.extras=PersistableBundle().apply{putBoolean(ClipDescription.EXTRA_IS_SENSITIVE,true)}
             context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
             Toast.makeText(context,"已复制，请检查隐私信息",Toast.LENGTH_SHORT).show()
@@ -902,8 +902,8 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
         }
         OutlinedButton(onClick={action(VehicleProbeService.CLEAR,null)},modifier=Modifier.fillMaxWidth()){Text("清空监听数据")}
     }
-    OutlinedButton(onClick={copyDeviceReport(context,"MotoDash 本地车辆诊断",VehicleDiagnostics.report(v))},modifier=Modifier.fillMaxWidth()){Text("复制诊断报告")}
-    Text("只订阅通知，不发送车辆写指令。原始数据本机保存，复制前查隐私。",color=muted,fontSize=11.sp)
+    OutlinedButton(onClick={copyDeviceReport(context,"MotoDash 本地车辆诊断",UnifiedConnectionDiagnostics.vehicle(v))},modifier=Modifier.fillMaxWidth()){Text("复制诊断报告")}
+    Text("只订阅通知，不发送车辆写指令。原始数据仅在本机查看，复制报告不包含原始报文。",color=muted,fontSize=11.sp)
     }
 }
 
@@ -1013,16 +1013,9 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=panel),shape=RoundedCornerShape(14.dp)){
         Column(Modifier.fillMaxWidth().padding(horizontal=11.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
             LaunchedEffect(context){SurfaceProbeDiagnostics.load(context)}
-            Text("本机日志 · 复制前检查隐私",fontSize=11.sp,color=muted)
+            Text("脱敏状态快照 · 不包含原始报文和凭据",fontSize=11.sp,color=muted)
             OutlinedButton(onClick={
-                val reports=listOf(
-                    "BMS" to d.diagnostics.report(),
-                    "原车车辆" to VehicleDiagnostics.report(vehicle),
-                    "Smart BLE" to (NiuAutoSession.ui.value.report()+"\n"+vehicle.events.joinToString("\n")),
-                    "Android Auto" to (SurfaceProbeDiagnostics.state.value.report()+"\n\n"+SurfaceProbeDiagnostics.saved.value.report()),
-                    "自动唤醒" to deviceWakeReport(context)
-                )
-                copyDeviceReport(context,"MotoDash 全部诊断",reports.joinToString("\n\n"){(title,report)->"===== "+title+" =====\n"+report})
+                copyDeviceReport(context,"MotoDash 全部诊断",UnifiedConnectionDiagnostics.report(context))
             },modifier=Modifier.fillMaxWidth()){Text("复制全部诊断",fontSize=13.sp)}
             DeviceDisclosure("BMS 高级诊断",tag="diag-bms"){AntDiagnosticPanel(d,now)}
             DeviceDisclosure("原车高级诊断",tag="diag-vehicle"){VehicleAdvancedPanel(vehicle,onVehicle)}

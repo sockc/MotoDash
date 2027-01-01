@@ -124,5 +124,5 @@ internal fun deviceWakeReport(c:Context):String{
     val presenceStatus by SmartPresence.status.collectAsState()
     val report=diag.report()+"\nmonitor="+d.status+"\ngps="+d.gpsStatus+"\ncompanion="+linked+"\n"+SmartPresence.report(c)+"\n"+presenceStatus
     Text(report,fontSize=11.sp)
-    OutlinedButton(onClick={copyDeviceReport(c,"MotoDash 唤醒诊断",deviceWakeReport(c))},modifier=Modifier.fillMaxWidth()){Text("复制唤醒诊断")}
+    OutlinedButton(onClick={copyDeviceReport(c,"MotoDash 唤醒诊断",UnifiedConnectionDiagnostics.wake()+"\n"+SmartPresence.diagnostic(c).toString())},modifier=Modifier.fillMaxWidth()){Text("复制唤醒诊断")}
 }
