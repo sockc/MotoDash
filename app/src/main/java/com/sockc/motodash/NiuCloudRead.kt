@@ -314,6 +314,10 @@ internal object NiuCloudRuntime{
             withContext(Dispatchers.IO){if(admitted())NiuCloudCache.save(c,b,get(b))}
         }
     }
+    fun presentation(b:NiuCloudBinding?,s:NiuCloudRuntimeState?):HomeCloudPresentation?{
+        val binding=b?:return null;val r=s?.read?.takeIf{it.cloudVehicle==binding.cloudVehicle}?:return null
+        return HomeCloudPresentation(soc(binding,s),HomeCloudCharge(binding.scope,r.charging,r.online,r.reportAt,r.queryAt,s?.cached==true))
+    }
     fun soc(b:NiuCloudBinding?,s:NiuCloudRuntimeState?):HomeCloudSoc?{
         val binding=b?:return null;val r=s?.read?.takeIf{it.cloudVehicle==binding.cloudVehicle}?:return null
         val pct=r.compartment(binding.slot)?.soc?:return null

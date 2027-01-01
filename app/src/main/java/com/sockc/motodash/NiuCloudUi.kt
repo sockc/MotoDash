@@ -48,7 +48,7 @@ internal fun cloudAdmitted(c:Context,scope:NiuCloudScope,revision:Long):Boolean{
     }
     return value?.takeIf{it.first==revision}?.second?.takeIf{it.matches(s)}
 }
-@Composable internal fun rememberNiuCloudHome(scope:NiuCloudScope?,bmsBlocked:Boolean):HomeCloudSoc?{
+@Composable internal fun rememberNiuCloudHome(scope:NiuCloudScope?,bmsBlocked:Boolean):HomeCloudPresentation?{
     val c=LocalContext.current
     val target by MonitorService.hasConnectionTarget.collectAsState()
     val blocked=bmsBlocked||target
@@ -75,7 +75,7 @@ internal fun cloudAdmitted(c:Context,scope:NiuCloudScope,revision:Long):Boolean{
             if(NiuCloudRuntime.due(b)==0L)delay(1000L)
         }
     }
-    return if(visible&&!blocked&&binding!=null)NiuCloudRuntime.soc(binding,states[binding.generation])else null
+    return if(visible&&!blocked&&binding!=null)NiuCloudRuntime.presentation(binding,states[binding.generation])else null
 }
 
 internal fun cloudClock(at:Long?)=at?.let{SimpleDateFormat("MM-dd HH:mm:ss",Locale.getDefault()).format(Date(it))}?:"—"

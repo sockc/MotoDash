@@ -51,7 +51,18 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
     val flowing=scene==SmartHomeScene.CHARGING&&live?.current?.let{it<0}==true
     val appearance=rememberHomeAppearance(data.vehicleId)
     val config=appearance.config
-    val fxMode=HomeFxPolicy.mode(scene,evidence,live?.current,data.d.aaConnected)
+    val target by MonitorService.hasConnectionTarget.collectAsState()
+    val chargeEvidence=data.cloudCharge
+    var cloudExpired by remember(chargeEvidence){mutableStateOf(false)}
+    LaunchedEffect(chargeEvidence){
+        val at=chargeEvidence?.vehicleReportedAt?:return@LaunchedEffect
+        val now=System.currentTimeMillis()
+        if(at in 1L..now)kotlinx.coroutines.delay((HomeCloudChargePolicy.FRESH_MS-(now-at)).coerceAtLeast(0L))
+        cloudExpired=true
+    }
+    val localConflict=data.d.aaConnected||data.d.recording||isRiding||isCharging||evidence?.rideActive==true||evidence?.chargeActive==true||evidence?.chargeAwaitingObservation==true||evidence?.chargePaused==true||evidence?.motion in setOf(SmartHomeMotion.MOVING,SmartHomeMotion.POSSIBLE_MOVING)
+    val cloudCharging=!cloudExpired&&HomeCloudChargePolicy.eligible(chargeEvidence,data.cloudScope,System.currentTimeMillis(),target||NiuCloudPolicy.blocks(data.d,live!=null)||evidence?.bmsLive==true||evidence?.bmsConnected==true,localConflict)
+    val fxMode=HomeFxPolicy.mode(scene,evidence,live?.current,data.d.aaConnected)?:HomeFxMode.CHARGE.takeIf{cloudCharging}
     val fxTheme=fxMode?.let{config.theme(it)}?:HomeFxTheme.OFF
     val tone=when(scene){
         SmartHomeScene.CHARGING->Color(0xff32bd92)
@@ -60,7 +71,7 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
         SmartHomeScene.OFFLINE,SmartHomeScene.UNKNOWN->MaterialTheme.colorScheme.onSurfaceVariant
         else->Color(0xff9477d7)
     }
-    val ringTone=if(fxMode!=null)config.color.tint?:tone else tone
+    val ringTone=if(cloudCharging)Color(0xff479bdd) else if(fxMode!=null)config.color.tint?:tone else tone
     val primary=when{
         isRiding->HudField(if(data.speedEstimated)"预估时速" else data.d.speedSource?.label?:"速度",
             hudValue(data.speed,0,"km/h"),onInstrument)
@@ -94,9 +105,14 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
             val rowHeight=if(compact) (52.dp*fontScale.coerceAtLeast(1f)) else 52.dp
             val topHeight=if(compact) (68.dp*fontScale.coerceAtLeast(1f)) else 68.dp
             val anchors=if(showMetrics)sceneFields else emptyList()
-            val rowCount=(anchors.size+1)/2
-            val stageHeight=if(showMetrics)maxOf(artHeight+36.dp,topHeight+rowHeight*rowCount+12.dp)else artHeight
-            val artTop=(stageHeight-artHeight).coerceAtLeast(0.dp)
+            // The remaining-Ah row sits below the art, not over the wheel. Keep the exact vehicle size.
+            val remainingIndex=anchors.indexOfFirst{it.label=="剩余容量"}
+            val sideAnchors=anchors.withIndex().filter{it.index!=remainingIndex}
+            val rowCount=(sideAnchors.size+1)/2
+            val artStageHeight=if(showMetrics)maxOf(artHeight+36.dp,topHeight+rowHeight*rowCount+12.dp)else artHeight
+            val footerHeight=if(remainingIndex>=0)(if(compact)40.dp*fontScale.coerceAtLeast(1f) else 36.dp)else 0.dp
+            val stageHeight=artStageHeight+footerHeight
+            val artTop=(artStageHeight-artHeight).coerceAtLeast(0.dp)
             val backdrop=MaterialTheme.colorScheme.background
             Box(Modifier.width(width).height(stageHeight).then(if(showMetrics)Modifier.testTag("home-battery")else Modifier)){
                 Box(Modifier.align(Alignment.TopCenter).offset(y=artTop).size(artWidth,artHeight).clipToBounds()){
@@ -110,12 +126,21 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
                         if(primary!=null)HudPrimary(primary,Modifier.weight(1f))else Spacer(Modifier.weight(1f))
                         HudSoc(soc,onSoc)
                     }
-                    anchors.forEachIndexed{i,field->
-                        val right=i%2==1
-                        val y=topHeight+if(rowCount<=1) 0.dp else (stageHeight-topHeight-rowHeight-8.dp).coerceAtLeast(0.dp)*(i/2).toFloat()/(rowCount-1).toFloat()
-                        HudMetric(field,Modifier.align(if(right)Alignment.TopEnd else Alignment.TopStart).offset(y=y)
+                    sideAnchors.forEachIndexed{slot,indexed->
+                        val right=slot%2==1
+                        val y=topHeight+if(rowCount<=1) 0.dp else (artStageHeight-topHeight-rowHeight-8.dp).coerceAtLeast(0.dp)*(slot/2).toFloat()/(rowCount-1).toFloat()
+                        HudMetric(indexed.value,Modifier.align(if(right)Alignment.TopEnd else Alignment.TopStart).offset(y=y)
                             .width(width*(if(compact).34f else .30f)).padding(horizontal=4.dp)
-                            .testTag("home-hud-field-"+i),right,compact)
+                            .testTag("home-hud-field-"+indexed.index),right,compact)
+                    }
+                    if(remainingIndex>=0){
+                        val field=anchors[remainingIndex]
+                        Row(Modifier.fillMaxWidth().align(Alignment.BottomCenter).height(footerHeight).padding(horizontal=6.dp)
+                            .clickable(onClick=field.action).testTag("home-hud-field-"+remainingIndex),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.End){
+                            Text(field.label,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.testTag("home-hud-remaining-footer"))
+                            Spacer(Modifier.width(6.dp));Text(field.value,fontSize=if(compact)15.sp else 17.sp,fontWeight=FontWeight.SemiBold,
+                                color=if(field.muted||field.value=="—")MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }
@@ -123,7 +148,8 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
         Row(Modifier.fillMaxWidth().padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
             Column(Modifier.weight(1f)){
                 data.batteryTitle?.let{Text(it,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)}
-                HomeSceneUi.title(scene,evidence,completed)?.let{Text(it,Modifier.testTag("smart-home-scene"),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)}
+                if(cloudCharging)Text("云端充电 · 仅车况显示",Modifier.testTag("home-cloud-charging"),fontSize=11.sp,color=Color(0xff479bdd),maxLines=1,overflow=TextOverflow.Ellipsis)
+                else HomeSceneUi.title(scene,evidence,completed)?.let{Text(it,Modifier.testTag("smart-home-scene"),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)}
             }
             if(showMetrics)Text("续航详情 ›",Modifier.testTag("home-energy").clickable(onClick=onEnergy).padding(vertical=6.dp),fontSize=11.sp,color=MaterialTheme.colorScheme.primary)
         }

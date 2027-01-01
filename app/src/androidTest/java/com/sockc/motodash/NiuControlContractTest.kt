@@ -118,4 +118,36 @@ class NiuControlContractTest{
             assertNull(NiuCloudCache.restore(c,NiuCloudBinding(b.generation,b.scope,b.endpoint,b.token,b.cloudVehicle,"B",true,60),3000))
         }finally{NiuCloudStore.remove(c,b.scope)}
     }
+    @Test fun rc71ReasonAndNoSendProofAreStrictlySanitized(){
+        val id=UUID.randomUUID().toString()
+        val raw=JSONObject().put("stage","prepare").put("error","SECRET-TOKEN-DO-NOT-DISPLAY")
+            .put("reasons",org.json.JSONArray(listOf("telemetry_stale","SECRET-DEVICE-ID","rate_limited","charging_unknown")))
+            .put("ageSeconds",433.6).put("retryAfter",30).put("sent",false)
+        val rejected=NiuControlClient.decodeFailure(raw,NiuControlStage.PREPARE,409,id)
+        assertEquals(listOf("telemetry_stale","rate_limited","charging_unknown"),rejected.diagnostic.reasons)
+        assertEquals(433.6,rejected.diagnostic.ageSeconds!!,0.001)
+        assertEquals(30,rejected.diagnostic.retryAfter)
+        assertFalse(rejected.diagnostic.detail().contains("SECRET"))
+        assertFalse(rejected.neverSent) // prepare never submits; this flag releases only an exact execute receipt
+        val mismatched=NiuControlClient.decodeFailure(raw.put("stage","execute").put("request_id",UUID.randomUUID().toString()),NiuControlStage.EXECUTE,409,id)
+        assertFalse(mismatched.neverSent);assertNull(mismatched.diagnostic.sent)
+        val matching=NiuControlClient.decodeFailure(raw.put("request_id",id),NiuControlStage.EXECUTE,409,id)
+        assertTrue(matching.neverSent);assertEquals(false,matching.diagnostic.sent)
+        val old=NiuControlClient.decodeFailure(JSONObject().put("error","private"),NiuControlStage.EXECUTE,409,id)
+        assertFalse(old.neverSent);assertNull(old.diagnostic.ageSeconds)
+        val success=JSONObject().put("ok",true).put("request_id",id).put("state","failed").put("stage","execute").put("sent",false)
+        assertEquals(false,NiuControlClient.decodeOutcome(success,id,NiuControlStage.EXECUTE).diagnostic?.sent)
+    }
+    @Test fun rc71DiagnosticPersistsInExactVehicleScopeWithoutChangingOldReceipt(){
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        val b=binding()
+        val old=NiuControlReceipt(UUID.randomUUID().toString(),NiuControlAction.ON,NiuControlState.UNKNOWN)
+        assertTrue(NiuControlStore.begin(c,b,old))
+        val d=NiuControlDiagnostic(NiuControlStage.EXECUTE,listOf("telemetry_stale"),433.0,30,false,409)
+        assertTrue(NiuControlStore.recordDiagnostic(c,b,d))
+        assertEquals(d,NiuControlStore.diagnostic(c,b))
+        assertEquals(old,NiuControlStore.receipt(c,b))
+        assertNull(NiuControlStore.diagnostic(c,binding()))
+    }
+
 }

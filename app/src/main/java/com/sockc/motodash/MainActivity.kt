@@ -1221,9 +1221,9 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
                         val batteryTitle=scopeBattery?.let{assetCatalog?.name(AssetRef(AssetKind.BATTERY,it))}?.takeIf{AssetCaptureRuntime.ENABLED}
                         val assetKey=if(AssetCaptureRuntime.ENABLED)listOf(scopeVehicle?.value,scopeBattery?.value,pack).joinToString(":") else pack
                         val cloudScope=NiuCloudScope.resolve(context,assetCatalog,pack)
-                        val cloudSoc=rememberNiuCloudHome(cloudScope,NiuCloudPolicy.blocks(d,b!=null))
+                        val cloudPresentation=rememberNiuCloudHome(cloudScope,NiuCloudPolicy.blocks(d,b!=null))
                         HomeOverview(HomeData(d,vehicle,vehicleName,pack,b,cachedBattery,selectedBattery,m.range,speed,speedEstimated,prefs,trip,liveCharge,sessions,all,bills,links,noticeState.unread,noticeState.rows,multiVehicle,
-                            batteryTitle=batteryTitle,assetScoped=assetScoped,assetKey=assetKey,observationAt=displayNow,vehicleId=scopeVehicle,batteryId=scopeBattery,cloudSoc=cloudSoc,cloudLegacyWitness=cloudScope?.witness?.takeIf{cloudScope?.vehicle==null},cloudScope=cloudScope),
+                            batteryTitle=batteryTitle,assetScoped=assetScoped,assetKey=assetKey,observationAt=displayNow,vehicleId=scopeVehicle,batteryId=scopeBattery,cloudSoc=cloudPresentation?.soc,cloudLegacyWitness=cloudScope?.witness?.takeIf{cloudScope?.vehicle==null},cloudScope=cloudScope,cloudCharge=cloudPresentation?.charge),
                             onDevices={tab=3},onBattery={batteryTab=0;tab=1},onEnergy={batteryTab=2;tab=1},
                             onCharge={batteryTab=1;tab=1},onRide={statsTab=0;tab=2},
                             onAlarms={batteryTab=4;logTab=1;tab=1},onInstrument={homeMonitor=HomeMonitorPage.INSTRUMENT},onOverlay=onOverlay,onNotices={noticeOpen=true},onDeviceFocus=::openDevice,onCurves={homeMonitor=HomeMonitorPage.CURVES},

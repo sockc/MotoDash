@@ -30,12 +30,12 @@ internal enum class NiuControlState(val label:String){
 internal class NiuControlGrant(val token:String,val enabled:Boolean,val actions:Set<NiuControlAction>){
     override fun toString()="NiuControlGrant(redacted)"
 }
-internal data class NiuControlOutcome(val state:NiuControlState,val resolved:Boolean=false)
+internal data class NiuControlOutcome(val state:NiuControlState,val resolved:Boolean=false,val diagnostic:NiuControlDiagnostic?=null)
 internal data class NiuControlReceipt(val requestId:String,val action:NiuControlAction,val state:NiuControlState,val resolved:Boolean=false,val at:Long=System.currentTimeMillis()){
     val unresolved get()=!resolved&&state in setOf(NiuControlState.PENDING,NiuControlState.ACCEPTED,NiuControlState.UNKNOWN)
     val label get()=if(resolved&&state==NiuControlState.UNKNOWN)"结果未知 · 已现场核对" else state.label
 }
-internal class NiuControlChallenge(val requestId:String,val action:NiuControlAction,val challenge:String,val expiresElapsed:Long){
+internal class NiuControlChallenge(val requestId:String,val action:NiuControlAction,val challenge:String,val expiresElapsed:Long,val diagnostic:NiuControlDiagnostic?=null){
     override fun toString()="NiuControlChallenge(redacted)"
 }
 internal object NiuControlPolicy{
@@ -46,6 +46,7 @@ internal object NiuControlPolicy{
         (d.active&&LiveHistory.fresh(now,d.batteryAt)&&d.battery?.current?.let{it<0}==true)
     fun powerState(r:NiuCloudRead?,now:Long,cached:Boolean):Boolean?=
         r?.acc?.takeIf{!cached&&r.online==true&&r.reportAt?.let{now-it in 0L..30_000L}==true}
+    fun historicalPower(r:NiuCloudRead?,now:Long):Boolean?=r?.acc?.takeIf{r.reportAt?.let{at->at in 1L..now}==true}
     fun validChallenge(c:NiuControlChallenge,now:Long)=now<c.expiresElapsed&&validId(c.requestId)
 }
 internal fun controlScopeCurrent(c:Context,b:NiuCloudBinding,revision:Long):Boolean{
@@ -114,6 +115,9 @@ internal object NiuControlStore{
     }
     // Receipt is persisted before sending execute. Clearing credentials does not erase an unresolved receipt.
     private fun receiptKey(b:NiuCloudBinding)="receipt_"+bindingHash(b)
+    private fun diagnosticKey(b:NiuCloudBinding)="diag_"+bindingHash(b)
+    @Synchronized fun diagnostic(c:Context,b:NiuCloudBinding):NiuControlDiagnostic?=runCatching{NiuControlDiagnostic.restore(JSONObject(prefs(c).getString(diagnosticKey(b),null)?:return null))}.getOrNull()
+    @Synchronized fun recordDiagnostic(c:Context,b:NiuCloudBinding,d:NiuControlDiagnostic):Boolean=prefs(c).edit().putString(diagnosticKey(b),d.encode().toString()).commit().also{if(it)revision.value++}
     @Synchronized fun receipt(c:Context,b:NiuCloudBinding):NiuControlReceipt?=runCatching{
         val j=JSONObject(prefs(c).getString(receiptKey(b),null)?:return null)
         val id=j.getString("id");require(NiuControlPolicy.validId(id))
@@ -151,26 +155,35 @@ internal object NiuControlClient{
         require(j.getString("request_id")==id&&j.getString("action")==action.wire)
         val challenge=j.getString("challenge").takeIf{it.length in 16..256&&it.all{c->c.code in 33..126}}?:error("challenge")
         val expiry=j.getInt("expires_in").takeIf{it in 1..60}?:error("expiry")
-        return NiuControlChallenge(id,action,challenge,maxOf(start,SystemClock.elapsedRealtime()-1000L)+expiry*1000L)
+        return NiuControlChallenge(id,action,challenge,maxOf(start,SystemClock.elapsedRealtime()-1000L)+expiry*1000L,NiuControlDiagnostic.decode(j,NiuControlStage.PREPARE))
     }
     fun decodeResult(j:JSONObject,expected:String):NiuControlState{
         require(j.opt("ok")==true&&j.getString("request_id")==expected)
         return NiuControlState.parse(j.getString("state"))?:error("state")
     }
-    fun decodeOutcome(j:JSONObject,expected:String):NiuControlOutcome{
+    fun decodeOutcome(j:JSONObject,expected:String,stage:NiuControlStage?=null):NiuControlOutcome{
         val state=decodeResult(j,expected)
-        return NiuControlOutcome(state,state==NiuControlState.UNKNOWN&&j.opt("resolved")==true)
+        val d=stage?.let{NiuControlDiagnostic.decode(j,it)}?.let{if(it.sent==false&&state!=NiuControlState.FAILED)it.copy(sent=null) else it}
+        return NiuControlOutcome(state,state==NiuControlState.UNKNOWN&&j.opt("resolved")==true,d)
     }
     suspend fun execute(c:Context,b:NiuCloudBinding,g:NiuControlGrant,p:NiuControlChallenge,admit:()->Boolean,dispatchAdmit:()->Boolean):NiuControlOutcome{
         require(g.enabled&&p.action in g.actions&&NiuControlPolicy.validChallenge(p,SystemClock.elapsedRealtime())&&admit())
         return decodeOutcome(request(b,g.token,"execute",JSONObject().put("request_id",p.requestId).put("challenge",p.challenge).put("confirmed",true)){
             val latest=NiuControlStore.read(c,b)
             admit()&&dispatchAdmit()&&NiuControlPolicy.validChallenge(p,SystemClock.elapsedRealtime())&&NiuCloudStore.matches(c,b)&&latest!=null&&latest.enabled&&latest.token==g.token&&p.action in latest.actions
-        },p.requestId)
+        },p.requestId,NiuControlStage.EXECUTE)
     }
     suspend fun result(b:NiuCloudBinding,g:NiuControlGrant,id:String,admit:()->Boolean={true}):NiuControlOutcome{
         require(NiuControlPolicy.validId(id))
-        return decodeOutcome(request(b,g.token,"result/"+id,null,admit),id)
+        return decodeOutcome(request(b,g.token,"result/"+id,null,admit),id,NiuControlStage.RESULT)
+    }
+    private fun stage(tail:String)=when(tail.substringBefore("/")){"prepare"->NiuControlStage.PREPARE;"execute"->NiuControlStage.EXECUTE;"result"->NiuControlStage.RESULT;else->NiuControlStage.CAPABILITIES}
+    internal fun decodeFailure(j:JSONObject,stage:NiuControlStage,code:Int,expected:String?):NiuControlFailure{
+        val d=NiuControlDiagnostic.decode(j,stage,code)
+        val neverSent=stage==NiuControlStage.EXECUTE&&d.sent==false&&j.opt("request_id")==expected&&expected!=null&&NiuControlPolicy.validId(expected)
+        val label=when(code){401,403->"控车授权不足或失效";429->"控车请求频率受限";409->"当前状态或未决请求不允许控车";else->"控车请求未通过"}
+        // Do not claim not sent when the server did not prove the matching request.
+        return NiuControlFailure(label,if(stage==NiuControlStage.EXECUTE&&(j.opt("request_id")!=expected||expected==null)||stage==NiuControlStage.PREPARE&&d.sent==true||stage==NiuControlStage.RESULT||stage==NiuControlStage.CAPABILITIES)d.copy(sent=null) else d,neverSent)
     }
     private suspend fun request(b:NiuCloudBinding,token:String,tail:String,body:JSONObject?,admit:()->Boolean={true}):JSONObject=
         withTimeoutOrNull(75_000L){suspendCancellableCoroutine{cont->
@@ -195,7 +208,14 @@ internal object NiuControlClient{
                             h.outputStream.use{out->out.write(bytes)}
                         }
                         val code=h.responseCode
-                        if(code!=200)throw NiuCloudFailure(when(code){401,403->"控车授权不足或失效";429->"控车请求频率受限";409->"当前状态或未决请求不允许控车";else->"控车请求未通过"})
+                        if(code!=200){
+                            val err=runCatching{h.errorStream?.use{input->
+                                val buffer=java.io.ByteArrayOutputStream();val chunk=ByteArray(2048)
+                                while(true){val n=input.read(chunk);if(n<0)break;require(buffer.size()+n<=32768);buffer.write(chunk,0,n)}
+                                JSONObject(buffer.toString("UTF-8"))
+                            }}.getOrNull()?:JSONObject()
+                            throw decodeFailure(err,stage(tail),code,body?.optString("request_id"))
+                        }
                         val raw=h.inputStream.use{input->
                             val buffer=java.io.ByteArrayOutputStream();val chunk=ByteArray(4096)
                             while(true){val n=input.read(chunk);if(n<0)break;require(buffer.size()+n<=32768);buffer.write(chunk,0,n)}
@@ -204,8 +224,8 @@ internal object NiuControlClient{
                         JSONObject(raw).also{require(it.opt("ok")==true)}
                     }finally{socket.set(null);h.disconnect()}
                 }
-                if(cont.isActive)cont.resumeWith(r.fold({Result.success(it)},{Result.failure(if(it is NiuCloudFailure)it else NiuCloudFailure("控车接口异常"))}))
+                if(cont.isActive)cont.resumeWith(r.fold({Result.success(it)},{Result.failure(if(it is NiuControlFailure)it else NiuControlFailure("控车接口异常",NiuControlDiagnostic(stage(tail))))}))
             }
             cont.invokeOnCancellation{socket.getAndSet(null)?.disconnect();job.cancel()}
-        }}?:throw NiuCloudFailure("控车接口超时")
+        }}?:throw NiuControlFailure("控车接口超时",NiuControlDiagnostic(stage(tail)))
 }

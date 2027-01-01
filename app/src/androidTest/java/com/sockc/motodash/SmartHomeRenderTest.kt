@@ -127,4 +127,43 @@ class SmartHomeRenderTest{
         compose.runOnIdle{narrow=false;short=true;scene=SmartHomeScene.CHARGING}
         save("RC830-short-viewport.png")
     }
+    @Test fun captureRc71CloudChargeAndCompactControlsWithoutLocalChargeSession(){
+        val scope=NiuCloudScope("legacy","rc71-render",null,null,"rc71-render")
+        val fresh=HomeCloudCharge(scope,true,true,wall-8*60_000,wall,false)
+        val soc=HomeCloudSoc(null,null,74,wall-8*60_000,wall,"rc71-render")
+        var blocked by mutableStateOf(false)
+        var historical by mutableStateOf(false)
+        val oldTarget=MonitorService.hasConnectionTarget.value
+        MonitorService.hasConnectionTarget.value=false
+        try{
+            compose.setContent{
+                val f=fixture(SmartHomeScene.OFFLINE).copy(d=Dashboard(active=blocked,status=if(blocked)"正在连接" else "离线"),cloudSoc=soc,
+                    cloudLegacyWitness=scope.witness,cloudScope=scope,cloudCharge=if(historical)fresh.copy(cached=true)else fresh)
+                DashTheme(RidePreferences(day=false)){
+                    androidx.compose.material3.Surface(Modifier.fillMaxSize().safeDrawingPadding().testTag("smart-home-render-root"),color=MaterialTheme.colorScheme.background,contentColor=MaterialTheme.colorScheme.onBackground){
+                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(10.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
+                            SmartHomeVehicleHud(f,SmartHomeLayout(),SmartHomeScene.OFFLINE,true,{},{},{},{},SmartHomeEvidence(1000L,"fixture"))
+                            NiuControlButtons(NiuPowerBadge(null,"历史关机",true),true,true,{},{},{})
+                        }
+                    }
+                }
+            }
+            compose.onNodeWithTag("home-cloud-charging").assertTextEquals("云端充电 · 仅车况显示")
+            compose.onNodeWithTag("home-hud-cloud",useUnmergedTree=true).assertExists()
+            compose.onNodeWithTag("home-fx-charge-times").assertDoesNotExist()
+            compose.onNodeWithTag("niu-icon-power",useUnmergedTree=true).assertExists()
+            compose.onNodeWithTag("niu-icon-seat",useUnmergedTree=true).assertExists()
+            compose.onNodeWithTag("niu-icon-cloud",useUnmergedTree=true).assertExists()
+            compose.waitUntil(5000){runCatching{compose.onNodeWithTag("home-vehicle-image").assertExists()}.isSuccess}
+            val car=compose.onNodeWithTag("home-vehicle-image").fetchSemanticsNode().boundsInRoot
+            val rem=compose.onNodeWithTag("home-hud-remaining-footer",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
+            assertTrue("remaining Ah overlaps vehicle image",rem.top>=car.bottom-1f)
+            save("RC71-cloud-charge-controls.png")
+            compose.runOnIdle{blocked=true}
+            compose.onNodeWithTag("home-cloud-charging").assertDoesNotExist()
+            compose.runOnIdle{blocked=false;historical=true}
+            compose.onNodeWithTag("home-cloud-charging").assertDoesNotExist()
+        }finally{MonitorService.hasConnectionTarget.value=oldTarget}
+    }
+
 }

@@ -40,3 +40,18 @@ internal object HomeHudSocPolicy {
  * In RC1 no controls are published, no space is reserved on screen, and no network calls are made. */
 internal enum class HomeCloudControlCapability { POWER, SEAT }
 internal data class HomeCloudControlSlot(val vehicle:AssetId,val capabilities:Set<HomeCloudControlCapability>)
+
+/** Phone-only presentation evidence. This never enters SmartHomeScenePolicy, a collector,
+ * charging sessions, the battery engine, statistics, or Android Auto. */
+internal data class HomeCloudCharge(val scope:NiuCloudScope,val charging:Boolean?,val online:Boolean?,
+    val vehicleReportedAt:Long?,val queriedAt:Long,val cached:Boolean)
+internal data class HomeCloudPresentation(val soc:HomeCloudSoc?,val charge:HomeCloudCharge)
+internal object HomeCloudChargePolicy{
+    // Short display window: unlike SOC, charging state can change suddenly.
+    const val FRESH_MS=10*60*1000L
+    fun eligible(r:HomeCloudCharge?,scope:NiuCloudScope?,now:Long,bmsBlocked:Boolean,conflict:Boolean):Boolean{
+        if(r==null||scope==null||r.scope!=scope||r.cached||r.charging!=true||r.online!=true||bmsBlocked||conflict)return false
+        val report=r.vehicleReportedAt?:return false
+        return r.queriedAt in 1L..now&&report in 1L..r.queriedAt&&now-report in 0L until FRESH_MS
+    }
+}
