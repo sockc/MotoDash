@@ -174,7 +174,7 @@ private enum class PreviewPhoneState(val label:String){ACTIVE("手机前台"),SC
             addAction(Intent.ACTION_SCREEN_OFF);addAction(Intent.ACTION_SCREEN_ON);addAction(Intent.ACTION_USER_PRESENT)
         }
         ContextCompat.registerReceiver(c,receiver,filter,ContextCompat.RECEIVER_NOT_EXPORTED)
-        allowed=active()
+        allowed=screenState()
         onDispose{
             lifecycle?.removeObserver(observer)
             runCatching{c.unregisterReceiver(receiver)}

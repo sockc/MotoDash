@@ -239,7 +239,8 @@ class AnimationSettingsPerformanceTest {
             phase("leave_animation"){click("仪表配置",false);visible("车机连接与显示")}
             phase("warm_animation_entry"){
                 click("动画配置",false)
-                await("animation content restored"){listOf("车机动画主题","实时预览 · 演示数据","动画效果等级","深色预览","充满").firstNotNullOfOrNull{node(it)}}
+                await<Node>("animation content restored"){listOf("车机动画主题","实时预览 · 演示数据","动画效果等级","深色预览","充满").firstNotNullOfOrNull{node(it)}}
+                Unit
             }
             SystemClock.sleep(500L)
             // No timing threshold. A metrics-less emulator cannot support a
