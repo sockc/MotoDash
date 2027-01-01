@@ -3845,6 +3845,11 @@ private fun writeChargeCosts(w:java.io.Writer,rows:List<SessionRecord>,bills:Map
     val references=(ledger?.comparisonCount?:0)>(ledger?.compensatedCount?:0)
     val unknownIn=ledger?.unclassifiedInAh.takeIf{compensated}
     val unknownOut=ledger?.unclassifiedOutAh.takeIf{compensated}
+    // This sum is within the RC6 ledger only: disjoint integrated blocks and
+    // verified residual gaps. It does not include legacy/session accounting.
+    val ledgerNet=ledger?.takeIf{online||compensated}?.let{
+        (if(online)it.measuredOutAh-it.measuredInAh else 0.0)+(if(compensated)it.compensatedOutAh-it.compensatedInAh else 0.0)
+    }
     LaunchedEffect(controls.command){
         if(controls.command=="energy-diagnostic"){
             controls.command=null
@@ -3854,6 +3859,8 @@ private fun writeChargeCosts(w:java.io.Writer,rows:List<SessionRecord>,bills:Map
                 appendLine("BMS 品牌："+(board?.family?.name?:"未知")+" · "+(if(isLive)"实时样本"else "历史快照")+" · "+(stamp?.let{formatBatteryTime(it,"yyyy-MM-dd HH:mm:ss")}?:"—"))
                 appendLine("保护板累计（非 Dash 统计）充/放：${pair(life.inputAh,life.outputAh)}")
                 appendLine("保护板 kWh（充/放）：${energyAmount(life.inputWh?.div(1000),"kWh")} / ${energyAmount(life.outputWh?.div(1000),"kWh")}")
+                appendLine("循环次数 ${life.cycleCount?:"—"}；循环累计容量 ${energyAmount(life.cycleAh,"Ah")}；累计充/放时间（秒） ${life.chargeSeconds?:"—"} / ${life.dischargeSeconds?:"—"}")
+                counterPeriods?.let{p->appendLine("历史计数证据 ${p.periods.size} 周期、未确认 ${p.unknown}；各周期增量充/放 ${pair(p.reportedInAh.takeIf{p.periods.isNotEmpty()},p.reportedOutAh.takeIf{p.periods.isNotEmpty()})}（独立参考）")}
                 appendLine("已记录会话（原实测口径）："+since(recorded?.from,recorded?.to))
                 recorded?.let{r->appendLine("骑行放出/充入："+pair(r.ride.outputAh,r.ride.inputAh)+"；确认外充："+energyAmount(r.external.inputAh,"Ah")+"；待确认充入："+energyAmount(r.unconfirmed.inputAh,"Ah"))
                     appendLine("会话净耗："+energyAmount(r.all.netAh,"Ah")+" / "+energyAmount(r.all.netWh?.div(1000),"kWh"))
@@ -3864,7 +3871,8 @@ private fun writeChargeCosts(w:java.io.Writer,rows:List<SessionRecord>,bills:Map
                     appendLine("计数核对 ${l.comparisonCount}；有效差额 ${l.compensatedCount}；充/放：${pair(l.compensatedInAh.takeIf{compensated},l.compensatedOutAh.takeIf{compensated})}；参考差额充/放：${pair(l.referenceInAh.takeIf{references},l.referenceOutAh.takeIf{references})}")
                     appendLine("未分类离线充/放：${pair(unknownIn,unknownOut)}")
                     appendLine("停车有效观测：${chargeDuration(l.parkingSeconds)}；${energyAmount(l.parkingMeasuredAh.takeIf{l.parkingSeconds>0},"Ah")} / ${energyAmount(l.parkingMeasuredWh.takeIf{l.parkingSeconds>0},"Wh")}")
-                    appendLine("事件类型："+l.rows.groupingBy{it.kind.name}.eachCount().entries.joinToString("；"){it.key+" "+it.value})
+                    appendLine("RC6 已核对部分净变化：${energyAmount(ledgerNet,"Ah")}（放出−充入；不代表全程）")
+                    appendLine("最近 ${l.rows.size} 条证据类型："+l.rows.groupingBy{it.kind.name}.eachCount().entries.joinToString("；"){it.key+" "+it.value})
                 }
                 appendLine("累计读数、历史会话与 RC6 核对范围可能重叠，禁止相加；SOC/剩余容量跳变不是耗电，Ah 不估造 Wh。")
             }
@@ -3948,6 +3956,7 @@ private fun writeChargeCosts(w:java.io.Writer,rows:List<SessionRecord>,bills:Map
             StatsMetric("未分类离线充入",energyAmount(unknownIn,"Ah"),Modifier.weight(1f))
             StatsMetric("未分类离线放出",energyAmount(unknownOut,"Ah"),Modifier.weight(1f))
         }
+        Text("RC6 已核对部分净变化： "+energyAmount(ledgerNet,"Ah")+" · 放出−充入，不代表全程。",fontSize=11.sp,color=muted)
         DetailDisclosure("补偿证据与未确认差额"){
             Text("核对区间 ${ledger?.segments?:"—"} · 有效计数对账 ${ledger?.comparisonCount?:"—"} · 未确认 ${ledger?.unresolved?:"—"}",fontSize=12.sp)
             if(!compared)Text("暂无有效的同设备计数比较；不以零代替未知。",fontSize=11.sp,color=muted)
