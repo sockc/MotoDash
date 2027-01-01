@@ -193,4 +193,20 @@ class SmartHomeRenderTest{
         compose.runOnIdle{day=true}
         save("RC73-cloud-detail-day.png")
     }
+    @Test fun pendingStateRendersStaticVehicleInsteadOfAnticipatedPower(){
+        val run=VehicleRunDisplay(VehicleRunState.CONTROL_PENDING,"执行待核对","执行记录",null,"待确认",false)
+        compose.setContent{
+            DashTheme(RidePreferences(day=false)){
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())){
+                    SmartHomeVehicleHud(fixture(SmartHomeScene.PARKED),SmartHomeLayout(),SmartHomeScene.PARKED,true,{},{},{},{},
+                        SmartHomeEvidence(1000L,"fixture",monitorActive=true,bmsLive=true,vehicleConnected=true,vehicleRx=true,motion=SmartHomeMotion.STATIONARY),
+                        runDisplay=run)
+                    NiuControlButtons(NiuPowerBadge(null,run.state.title,false,run.state),false,false,{},{},{})
+                }
+            }
+        }
+        compose.onNodeWithTag("home-fx-static").assertExists()
+        compose.onNodeWithTag("home-cloud-power").assertIsNotEnabled()
+        compose.onNodeWithText("结果待核对").assertExists()
+    }
 }

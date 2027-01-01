@@ -205,7 +205,9 @@ internal fun cloudRawMetric(raw:Double?,km:Double?=null):String{
         val shown=HomeHudSocPolicy.select(raw?.soc,blocked,scope.vehicle,scope.battery,soc,older?.battery?.soc,older?.capturedAt,System.currentTimeMillis(),scope.witness.takeIf{scope.vehicle==null})
         val source=when(shown.source){HomeHudSocSource.BMS->"BMS 实时";HomeHudSocSource.CLOUD->if(shown.stale(System.currentTimeMillis()))"云端历史/未知时间" else "云端";HomeHudSocSource.HISTORY->"BMS 历史";HomeHudSocSource.NONE->"无有效电量"}
         val control=binding?.let{rememberControlLocal(it)}
-        val run=rememberVehicleRunDisplay(binding,read,state?.cached!=false,control?.receipt,d)
+        val cloudCharge=NiuCloudRuntime.presentation(binding,state)?.charge
+        val run=rememberVehicleRunDisplay(binding,read,state?.cached!=false,control?.receipt,d,cloudCharge=cloudCharge,
+            cloudChargeAllowed=HomeCloudChargePolicy.eligible(cloudCharge,scope,System.currentTimeMillis(),blocked,NiuControlPolicy.localConflict(d,SystemClock.elapsedRealtime(),VehicleMotion.assess(SystemClock.elapsedRealtime()).possibleMotion())))
         NiuCloudVehicleSummary(read,state?.cached==true,binding?.slot,shown.percent,source,binding!=null,run)
         if(shown.source==HomeHudSocSource.BMS)Text("BMS 更新：${cloudClock(System.currentTimeMillis()-(SystemClock.elapsedRealtime()-d.batteryAt).coerceAtLeast(0))}",fontSize=11.sp)
         if(shown.source==HomeHudSocSource.HISTORY)Text("BMS 历史采样：${cloudClock(older?.capturedAt)}",fontSize=11.sp)

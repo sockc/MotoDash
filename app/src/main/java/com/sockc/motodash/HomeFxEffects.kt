@@ -104,7 +104,8 @@ internal object HomeFxSettings{
     }
     var visible by remember{mutableStateOf(false)}
     val allowed=remember(c){runCatching{Settings.Global.getFloat(c.contentResolver,Settings.Global.ANIMATOR_DURATION_SCALE,1f)>0f}.getOrDefault(false)}
-    val running=mode!=null&&theme!=HomeFxTheme.OFF&&resumed&&visible&&allowed
+    val phoneVisible by MonitorService.phoneVisible.collectAsState()
+    val running=mode!=null&&theme!=HomeFxTheme.OFF&&resumed&&visible&&allowed&&phoneVisible
     val phase=remember{mutableFloatStateOf(0f)}
     LaunchedEffect(running,mode,theme,appearance.speed){
         phase.floatValue=0f

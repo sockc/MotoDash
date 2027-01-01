@@ -351,7 +351,7 @@ internal enum class HomeMonitorPage(val title:String){OVERVIEW("首页"),INSTRUM
                         SmartHomeShortcut.HISTORY->onRide;SmartHomeShortcut.ENERGY->onEnergy
                     }
                     val tag=when(item){SmartHomeShortcut.INSTRUMENT->"home-instrument";SmartHomeShortcut.CURVES->"home-live-curves";else->"home-shortcut-"+item.name.lowercase()}
-                    Column(Modifier.weight(1f).heightIn(min=58.dp).testTag(tag).clickable(enabled=allowed,onClick=action).padding(vertical=4.dp),
+                    Column(Modifier.weight(1f).heightIn(min=50.dp).testTag(tag).clickable(enabled=allowed,onClick=action).padding(vertical=4.dp),
                         horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
                         SmartHomeShortcutIcon(item)
                         Text(if(item==SmartHomeShortcut.OVERLAY&&data.d.overlay)"关悬浮窗" else item.title,fontSize=11.sp,maxLines=2,
@@ -377,9 +377,10 @@ internal enum class HomeMonitorPage(val title:String){OVERVIEW("首页"),INSTRUM
         CapacityHomePrompt(data.pack,data.battery!=null,data.prefs.ratedAh)
         val completed=HomeSceneUi.recentCompletion(data,evidence,System.currentTimeMillis())
         val modules=HomeSceneUi.modules(layout,scene,evidence,completed)
-        SmartHomeVehicleHud(data,layout,scene,SmartHomeModule.BATTERY in modules,onBattery,onEnergy,onInstrument,onCharge,evidence,completed,onSoc={if(data.cloudScope!=null)onDeviceFocus("cloud") else onBattery()})
+        val run=rememberHomeRunDisplay(data,evidence)
+        SmartHomeVehicleHud(data,layout,scene,SmartHomeModule.BATTERY in modules,onBattery,onEnergy,onInstrument,onCharge,evidence,completed,onSoc={if(data.cloudScope!=null)onDeviceFocus("cloud") else onBattery()},runDisplay=run)
         // Vehicle controls remain phone-only, and only an independent authorized binding renders a row.
-        NiuHomeControls(data){onDeviceFocus("cloud")}
+        NiuHomeControls(data,run){onDeviceFocus("cloud")}
         SmartHomeParkingProvider(data,showEvidence=modules.any{it==SmartHomeModule.RECENT||(it==SmartHomeModule.PARKING&&scene==SmartHomeScene.PARKED)}){
         modules.forEach{module->
             key(module){

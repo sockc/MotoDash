@@ -40,7 +40,7 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
 
 /** Static vehicle image; low-rate phone-only ring is separately lifecycle-gated. */
 @Composable internal fun SmartHomeVehicleHud(data:HomeData,layout:SmartHomeLayout,scene:SmartHomeScene,showMetrics:Boolean,
-    onBattery:()->Unit,onEnergy:()->Unit,onInstrument:()->Unit,onCharge:()->Unit,evidence:SmartHomeEvidence?=null,completed:SessionRecord?=null,onSoc:()->Unit=onBattery){
+    onBattery:()->Unit,onEnergy:()->Unit,onInstrument:()->Unit,onCharge:()->Unit,evidence:SmartHomeEvidence?=null,completed:SessionRecord?=null,onSoc:()->Unit=onBattery,runDisplay:VehicleRunDisplay?=null){
     val live=data.battery
     val saved=data.snapshot
     val shown=live?:saved?.battery
@@ -61,8 +61,14 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
         cloudExpired=true
     }
     val localConflict=data.d.aaConnected||data.d.recording||isRiding||isCharging||evidence?.rideActive==true||evidence?.chargeActive==true||evidence?.chargeAwaitingObservation==true||evidence?.chargePaused==true||evidence?.motion in setOf(SmartHomeMotion.MOVING,SmartHomeMotion.POSSIBLE_MOVING)
-    val cloudCharging=!cloudExpired&&HomeCloudChargePolicy.eligible(chargeEvidence,data.cloudScope,System.currentTimeMillis(),target||NiuCloudPolicy.blocks(data.d,live!=null)||evidence?.bmsLive==true||evidence?.bmsConnected==true,localConflict)
-    val fxMode=HomeFxPolicy.mode(scene,evidence,live?.current,data.d.aaConnected)?:HomeFxMode.CHARGE.takeIf{cloudCharging}
+    val run=runDisplay?:rememberHomeRunDisplay(data,evidence)
+    val cloudCharging=run.state==VehicleRunState.CHARGING&&!cloudExpired&&HomeCloudChargePolicy.eligible(chargeEvidence,data.cloudScope,System.currentTimeMillis(),target||NiuCloudPolicy.blocks(data.d,live!=null)||evidence?.bmsLive==true||evidence?.bmsConnected==true,localConflict)
+    val admittedFx=HomeFxPolicy.mode(scene,evidence,live?.current,data.d.aaConnected)
+    val fxMode=when(run.state){
+        VehicleRunState.RIDING->admittedFx?.takeIf{it==HomeFxMode.RIDE&&run.motionConfirmed}
+        VehicleRunState.CHARGING->admittedFx?.takeIf{it==HomeFxMode.CHARGE}?:HomeFxMode.CHARGE.takeIf{cloudCharging}
+        else->null
+    }
     val fxTheme=fxMode?.let{config.theme(it)}?:HomeFxTheme.OFF
     val tone=when(scene){
         SmartHomeScene.CHARGING->Color(0xff32bd92)
@@ -71,7 +77,7 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
         SmartHomeScene.OFFLINE,SmartHomeScene.UNKNOWN->MaterialTheme.colorScheme.onSurfaceVariant
         else->Color(0xff9477d7)
     }
-    val ringTone=if(cloudCharging)Color(0xff479bdd) else if(fxMode!=null)config.color.tint?:tone else tone
+    val ringTone=if(cloudCharging)Color(0xff479bdd) else if(fxMode!=null||run.state==VehicleRunState.ON)config.color.tint?:tone else tone
     val primary=when{
         isRiding->HudField(if(data.speedEstimated)"预估时速" else data.d.speedSource?.label?:"速度",
             hudValue(data.speed,0,"km/h"),onInstrument)

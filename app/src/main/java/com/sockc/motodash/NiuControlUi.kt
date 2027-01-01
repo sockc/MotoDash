@@ -122,11 +122,11 @@ private suspend fun saveControlDiagnostic(c:android.content.Context,b:NiuCloudBi
 }
 
 /** This is rendered only on the phone HomeOverview; no background sender or car surface. */
-@Composable internal fun NiuHomeControls(data:HomeData,onDetails:()->Unit){
+@Composable internal fun NiuHomeControls(data:HomeData,runDisplay:VehicleRunDisplay?=null,onDetails:()->Unit){
     val b=rememberNiuCloudBinding(data.cloudScope)?:return
-    key(b.generation){NiuHomeControlRow(b,data,onDetails)}
+    key(b.generation){NiuHomeControlRow(b,data,onDetails,runDisplay)}
 }
-@Composable private fun NiuHomeControlRow(b:NiuCloudBinding,data:HomeData,onDetails:()->Unit){
+@Composable private fun NiuHomeControlRow(b:NiuCloudBinding,data:HomeData,onDetails:()->Unit,runDisplay:VehicleRunDisplay?){
     val c=LocalContext.current
     val local=rememberControlLocal(b)?:return
     val g=local.grant?.takeIf{it.enabled&&it.actions.isNotEmpty()}?:return
@@ -137,7 +137,7 @@ private suspend fun saveControlDiagnostic(c:android.content.Context,b:NiuCloudBi
     val read=stateMap[b.generation]
     val bindingVerified=read?.authPaused!=true
     val currentRead=read?.read?.takeIf{r->receipts==null||(r.reportAt?:0L)>=receipts.at}
-    val run=rememberVehicleRunDisplay(b,currentRead,read?.cached!=false,receipts,data.d)
+    val run=runDisplay?:rememberVehicleRunDisplay(b,currentRead,read?.cached!=false,receipts,data.d)
     val badge=NiuPowerBadge(run.actualPower,run.state.title,run.historical,run.state)
     val power=badge.actual
     val work=rememberCoroutineScope()
@@ -306,7 +306,8 @@ private enum class NiuControlGlyph{POWER,SEAT,CLOUD}
     Row(Modifier.fillMaxWidth().testTag("niu-control-buttons"),horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically){
         OutlinedButton(onPower,enabled=powerEnabled,modifier=Modifier.weight(1f).heightIn(min=40.dp).testTag("home-cloud-power"),contentPadding=PaddingValues(horizontal=3.dp,vertical=0.dp)){
             val tint=when(badge.state){VehicleRunState.RIDING,VehicleRunState.ON->Color(0xff28b98a);VehicleRunState.CHARGING->Color(0xff479bdd);VehicleRunState.CONTROL_PENDING->MaterialTheme.colorScheme.tertiary;else->if(badge.actual==true)Color(0xff28b98a)else normal}
-            NiuControlGlyphIcon(NiuControlGlyph.POWER,tint);Spacer(Modifier.width(3.dp))
+            if(badge.state==VehicleRunState.CONTROL_PENDING)CircularProgressIndicator(Modifier.size(15.dp),strokeWidth=1.5.dp,color=tint) else NiuControlGlyphIcon(NiuControlGlyph.POWER,tint)
+            Spacer(Modifier.width(3.dp))
             Text(badge.label,fontSize=11.sp,color=tint,maxLines=1,overflow=TextOverflow.Ellipsis)
         }
         OutlinedButton(onSeat,enabled=seatEnabled,modifier=Modifier.weight(1f).heightIn(min=40.dp).testTag("home-cloud-seat"),contentPadding=PaddingValues(horizontal=3.dp,vertical=0.dp)){
