@@ -30,7 +30,8 @@ class HomeCloudChargePolicyTest{
         assertTrue(niuPowerBadge(r,null,20_000,true).historical)
         val ack=NiuControlReceipt(java.util.UUID.randomUUID().toString(),NiuControlAction.OFF,NiuControlState.ACCEPTED,at=2000)
         assertNull(niuPowerBadge(r,ack,20_000,false).actual)
-        assertEquals("电源待核对",niuPowerBadge(r,ack,20_000,false).label)
+        assertEquals("结果待核对",niuPowerBadge(r,ack,20_000,false).label)
+        assertEquals(VehicleRunState.CONTROL_PENDING,niuPowerBadge(r,ack,20_000,false).state)
         assertEquals("历史关机",niuPowerBadge(r.copy(acc=false),null,32_000,false).label)
     }
 }
