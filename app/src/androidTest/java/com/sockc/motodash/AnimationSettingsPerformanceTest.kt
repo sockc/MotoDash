@@ -16,7 +16,6 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
-import java.util.Locale
 import kotlin.math.ceil
 
 /**
@@ -32,7 +31,7 @@ class AnimationSettingsPerformanceTest {
     private data class Node(val labels:List<String>,val state:String?,val rect:Rect,val selected:Boolean)
     private data class Frame(val vsync:Long,val receipt:Long,val total:Long,val draw:Long,val layout:Long,val droppedReports:Int,val first:Boolean)
     private data class Phase(val label:String,val start:Long,val end:Long,val swipes:Int,val proof:String?)
-    private data class PreviewProof(val scan:String,val bounds:Rect)
+    private data class PreviewProof(val scan:String,val bounds:Rect){val ratio get()=bounds.width().toDouble()/bounds.height().coerceAtLeast(1)}
     private val frames=mutableListOf<Frame>()
     private val phases=mutableListOf<Phase>()
     private val previewEvidence=JSONArray()
@@ -77,11 +76,12 @@ class AnimationSettingsPerformanceTest {
         SystemClock.sleep(45L)
         event(down,MotionEvent.ACTION_UP,x,y)
     }
-    private fun swipe(forward:Boolean){
+    private fun swipe(forward:Boolean,distanceFraction:Float=.42f){
         val screen=await("activity root"){nodes().first.takeIf{it.width()>100&&it.height()>200}}
         val x=screen.exactCenterX()
-        val start=screen.top+screen.height()*(if(forward).76f else .34f)
-        val end=screen.top+screen.height()*(if(forward).34f else .76f)
+        val half=distanceFraction*.5f
+        val start=screen.top+screen.height()*(.55f+(if(forward)half else -half))
+        val end=screen.top+screen.height()*(.55f+(if(forward)-half else half))
         val down=SystemClock.uptimeMillis()
         event(down,MotionEvent.ACTION_DOWN,x,start)
         for(i in 1..16){
@@ -101,31 +101,47 @@ class AnimationSettingsPerformanceTest {
     }
     private fun click(label:String,forward:Boolean=true){tap(seek(label,forward).rect)}
     private fun visible(label:String)=await(label){node(label)}
-    private fun selected(label:String)=await("selected "+label){nodes().second.firstOrNull{label in it.labels&&(it.selected||it.state?.lowercase(Locale.ROOT) in setOf("selected","已选择","已选中"))}}
-    private fun preview(scene:String):PreviewProof{
-        // The real preview Canvas publishes the selected scene as stateDescription.
-        // Some accessibility builds suppress non-clickable Canvas nodes, so a
-        // geometrically bounded scene-controls/next-section anchor is accepted too.
+    private fun chargeGroupVisible(){
+        // UI exposes the group chip and its separate charge switch as two distinct
+        // labels, but neither tested Android build exports chip selected state.
+        // Verify the actual group contents rather than accepting the original chip.
+        await<String>("charge group controls rendered"){
+            val list=nodes().second
+            val chargeRows=list.filter{"充电动画" in it.labels}.map{it.rect.flattenToString()}.distinct()
+            val bootRows=list.any{"开机启动动画" in it.labels||"待骑行动画" in it.labels}
+            if(chargeRows.size>=2&&!bootRows)"charge_switch_present_boot_controls_absent" else null
+        }
+    }
+    private fun preview(scene:String,wide:Boolean):PreviewProof{
+        // Both exact RC4 and RC4.1 expose the real Canvas/preview container as
+        // stateDescription. Do not infer selected layout from chip state, nor
+        // count an estimated rectangle between controls as a geometry proof.
+        val crop=checkNotNull(SurfaceGeometry.sample(wide).viewport()).crop
+        val expected=crop.width.toDouble()/crop.height
+        val tolerance=maxOf(.07,expected*.06)
         val minHeight=(context.resources.displayMetrics.density*70).toInt()
-        repeat(10){
+        val attempts=mutableListOf<String>()
+        repeat(16){
             val (screen,list)=nodes()
             val canvas=list.filter{it.state==scene&&it.rect.height()>=minHeight&&it.rect.width()>=screen.width()/4}
                 .maxByOrNull{it.rect.width().toLong()*it.rect.height()}
-            if(canvas!=null)return PreviewProof("canvas_state_description",canvas.rect)
-            val title=node("实时预览 · 演示数据",list)
-            val selected=node(scene,list)
-            val below=node("动画效果等级",list)
-            if(title!=null&&selected!=null&&selected.rect.top>=title.rect.top){
-                val bottom=below?.rect?.top?: (screen.bottom-screen.height()/9)
-                val estimated=Rect(screen.left+screen.width()/10,selected.rect.bottom,screen.right-screen.width()/10,bottom)
-                if(estimated.height()>=minHeight)return PreviewProof("preview_title_scene_anchor",estimated)
+            if(canvas!=null){
+                val p=PreviewProof("canvas_state_description",canvas.rect)
+                attempts+=p.bounds.flattenToString()+" ratio="+p.ratio
+                if(kotlin.math.abs(p.ratio-expected)<=tolerance)return p
+                // Vertical scroll may clip a tall split preview. Reposition it
+                // with short physical gestures until the whole canvas ratio is
+                // visible; a true unchanged wide canvas never passes split.
+                swipe(canvas.rect.centerY()>=screen.centerY(),.14f)
+            }else{
+                // If the next section is visible but the preview is above it,
+                // scroll back gently instead of overshooting the canvas again.
+                val below=node("动画效果等级",list)
+                val title=node("实时预览 · 演示数据",list)
+                swipe(!(below!=null&&title==null),if(below!=null||title!=null).20f else .42f)
             }
-            if(selected!=null&&below!=null&&below.rect.top-selected.rect.bottom>=minHeight){
-                return PreviewProof("scene_to_next_section_anchor",Rect(screen.left+screen.width()/10,selected.rect.bottom,screen.right-screen.width()/10,below.rect.top))
-            }
-            swipe(true)
         }
-        throw AssertionError("Actual preview not visible for "+scene+"; visible="+nodes().second.flatMap{it.labels}.take(35))
+        throw AssertionError("Actual preview geometry not visible for $scene wide=$wide expected=$expected attempts=$attempts; visible="+nodes().second.flatMap{it.labels}.take(35))
     }
     private fun phase(label:String,proof:String?=null,action:()->Unit){
         val start=System.nanoTime();val before=swipes
@@ -137,10 +153,10 @@ class AnimationSettingsPerformanceTest {
         if(shot.config==android.graphics.Bitmap.Config.ARGB_8888)return shot
         return try{checkNotNull(shot.copy(android.graphics.Bitmap.Config.ARGB_8888,false))}finally{shot.recycle()}
     }
-    private fun visiblePhase(label:String,scene:String){
+    private fun visiblePhase(label:String,scene:String,wide:Boolean):PreviewProof{
         val start=System.nanoTime();val before=swipes
-        val proof=preview(scene)
-        phases+=Phase(label+"_scroll",start,System.nanoTime(),swipes-before,proof.scan+":"+proof.bounds.flattenToString())
+        val proof=preview(scene,wide)
+        phases+=Phase(label+"_scroll",start,System.nanoTime(),swipes-before,proof.scan+":"+proof.bounds.flattenToString()+" aspect="+proof.ratio)
         // No test-clock stepping, polling or screenshots during the measured window.
         phase(label+"_steady",proof.scan){SystemClock.sleep(2400L)}
         val image=captureSoftware()
@@ -154,9 +170,10 @@ class AnimationSettingsPerformanceTest {
                     for(y in r.top until r.bottom step 5)for(x in r.left until r.right step 5){tested++;if(image.getPixel(x,y)!=next.getPixel(x,y))changed++}
                 }
                 previewEvidence.put(JSONObject().put("preview",label).put("visibilityProof",proof.scan).put("bounds",r.flattenToString())
-                    .put("sampledPixels",tested).put("changedPixels",changed).put("comparisonIntervalMsNominal",430))
+                    .put("aspectRatio",proof.ratio).put("requestedWide",wide).put("sampledPixels",tested).put("changedPixels",changed).put("comparisonIntervalMsNominal",430))
             }finally{next.recycle()}
         }finally{image.recycle()}
+        return proof
     }
     private fun json(status:String,error:String?,refresh:Float?):JSONObject{
         val raw=synchronized(frames){frames.toList()}
@@ -223,18 +240,14 @@ class AnimationSettingsPerformanceTest {
             phase("navigate_settings"){click("设置");visible("常规");seek("Android Auto")}
             phase("navigate_android_auto"){click("Android Auto");visible("动画配置")}
             phase("cold_animation_entry"){click("动画配置");visible("车机动画主题");visible("开机与待骑行")}
-            visiblePhase("fx_wide","待骑行")
+            visiblePhase("fx_wide","待骑行",true)
             phase("return_to_charge_control"){seek("充电动画",false)}
-            phase("switch_charge"){click("充电动画",false);selected("充电动画")}
-            visiblePhase("charge_wide","充电")
+            phase("switch_charge","charge_switch_present_boot_controls_absent"){click("充电动画",false);chargeGroupVisible()}
+            val chargeWide=visiblePhase("charge_wide","充电",true)
             phase("return_to_layout_control"){seek("分屏",false)}
-            phase("switch_split"){
-                click("分屏",false)
-                // Both baselines expose a selected FilterChip; don't mistake the
-                // already-visible label for completed selection.
-                selected("分屏")
-            }
-            visiblePhase("charge_split","充电")
+            phase("switch_split","tap; actual layout verified in charge_split_scroll"){click("分屏",false)}
+            val chargeSplit=visiblePhase("charge_split","充电",false)
+            assertTrue("Split requires actual preview aspect change: "+chargeWide.ratio+" -> "+chargeSplit.ratio,chargeSplit.ratio<chargeWide.ratio*.8)
             phase("return_to_instrument_control"){seek("仪表配置",false)}
             phase("leave_animation"){click("仪表配置",false);visible("车机连接与显示")}
             phase("warm_animation_entry"){
