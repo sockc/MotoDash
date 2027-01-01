@@ -218,7 +218,7 @@ class MainActivity:ComponentActivity(){
         if(!AssetControlledMigration.connectionBlocked(this))saveSettings(initial)
         AssetControlledMigration.refresh(this)
         val savedAddress=prefs.getString("address",null)
-        MonitorService.data.update{d->if(d.active)d else d.copy(chosen=savedAddress,antChannel=AntChannel.parse(savedAddress?.let{prefs.getString("ant_channel_"+SessionStore.pack(it),null)}),bmsFamily=BmsDeviceProfile.saved(this,savedAddress),bmsJkVariant=BmsDeviceProfile.savedVariant(this,savedAddress)?.name).withSavedJkIdentity(this,savedAddress)}
+        MonitorService.data.update{d->if(d.active)d else d.copy(chosen=savedAddress,antChannel=AntChannel.parse(savedAddress?.let{prefs.getString("ant_channel_"+SessionStore.pack(it),null)}),bmsFamily=BmsDeviceProfile.saved(this,savedAddress),bmsJkVariant=BmsDeviceProfile.savedVariant(this,savedAddress)?.name,bmsLink=if(d.bmsLink==BmsLinkState.SLEEPING||d.bmsLink==BmsLinkState.BLOCKED)d.bmsLink else BmsLinkState.IDLE,bmsRuntime=BmsRuntimeCounts()).withSavedJkIdentity(this,savedAddress)}
         setContent {
             var settings by remember{mutableStateOf(initial)}
             val d by MonitorService.data.collectAsState()
@@ -705,6 +705,8 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     LaunchedEffect(d.chosen,d.antChannel){selected=d.antChannel.name}
     val channel=AntChannel.parse(selected)
     val badge=DevicePresentation.bms(d,live)
+    val canStop=DevicePresentation.bmsCanStop(d)
+    val transportConnected=DevicePresentation.bmsTransportConnected(d,live)
     val scanning=d.status.contains("扫描中")
     val savedName=d.devices.firstOrNull{it.address==d.chosen}?.name
     val deviceSummary=(if(d.chosen!=null)(savedName?:"已保存保护板") else "尚未选择保护板")+" · "+if(d.bmsFamily==BmsFamily.ANT)channel.title else d.bmsFamily.title
@@ -714,15 +716,15 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
     DeviceCard("bms",if(d.chosen==null)"BMS 保护板" else if(d.bmsFamily==BmsFamily.ANT)"蚂蚁 BMS" else d.bmsFamily.title,badge,if(detail)deviceSummary else "",
         compactHeader=!detail,headerAction={
             when{
-                d.active->DeviceQuickAction("bms",if(live)"断开" else "停止",if(live)"断开监控" else "停止监控",false,onStop)
+                canStop->DeviceQuickAction("bms",if(transportConnected)"断开" else "停止",if(transportConnected)"断开监控" else "停止监控",false,onStop)
                 d.chosen!=null->DeviceQuickAction("bms","连接","连接上次设备",true){onConnect(d.chosen,channel,null,null)}
                 else->DeviceQuickAction("bms","扫描","进入保护板设置扫描设备",true,onDetails)
             }
         }){
         if(detail)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            if(d.active)OutlinedButton(onClick=onStop,modifier=Modifier.weight(1f)){Text(if(live)"断开监控" else "停止监控",fontSize=13.sp)}
+            if(canStop)OutlinedButton(onClick=onStop,modifier=Modifier.weight(1f)){Text(if(transportConnected)"断开监控" else "停止监控",fontSize=13.sp)}
             else if(d.chosen!=null)Button(onClick={onConnect(d.chosen,channel,null,null)},modifier=Modifier.weight(1f)){Text("连接上次设备",fontSize=13.sp)}
-            if(!d.active&&d.chosen==null)Button(onClick=onScan,modifier=Modifier.weight(1f)){Text("扫描设备",fontSize=13.sp)}
+            if(!canStop&&d.chosen==null)Button(onClick=onScan,modifier=Modifier.weight(1f)){Text("扫描设备",fontSize=13.sp)}
             else OutlinedButton(onClick=onScan,enabled=!scanning,modifier=Modifier.weight(1f)){Text(if(scanning)"扫描中…" else "扫描设备",fontSize=13.sp)}
         }
         if(!detail)DeviceDetailLink(deviceSummary,"BMS 设置","device-bms-settings",onDetails)
@@ -753,7 +755,7 @@ private fun mosLabel(v:Int)=when(v){0->"关闭";1->"开启";else->"未知"}
             if(channel==AntChannel.A)Text("停车且未使用蓝牙屏时选 A；可能影响蓝牙屏，不用于升级。",fontSize=11.sp,color=amber)
             UiHelp("A：FFF3 发送 / FFF4 接收。通道按电池记忆，备用 B 不使用，以免影响充电器通信。","通道说明")
             if(d.active)Text("当前监控通道："+d.antChannel.title,fontSize=12.sp,color=muted)
-            if(d.active&&d.chosen!=null&&(!live||channel!=d.antChannel))OutlinedButton(onClick={onConnect(d.chosen,channel,null,null)},modifier=Modifier.fillMaxWidth()){Text("按所选通道重新连接")}
+            if(canStop&&d.chosen!=null&&(!live||channel!=d.antChannel))OutlinedButton(onClick={onConnect(d.chosen,channel,null,null)},modifier=Modifier.fillMaxWidth()){Text("按所选通道重新连接")}
             Text("只读采集；首次连接请退出蚂蚁 App。",fontSize=11.sp,color=muted)
             }
         }

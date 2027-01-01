@@ -304,4 +304,28 @@ class DeviceOverviewTest{
             assertEquals(info,BmsDeviceProfile.savedJkIdentity(context,address))
         }finally{clean()}
     }
+
+    @Test fun bmsHeaderOffersReconnectForBlockedButDisconnectForSubscribedLink(){
+        val address="AA:BB:CC:DD:EE:99"
+        var reconnects=0;var stops=0
+        lateinit var setDashboard:(Dashboard)->Unit
+        val refused=Dashboard(status="连接拒绝 · 协议未核验",active=true,chosen=address,
+            bmsFamily=BmsFamily.JK,bmsLink=BmsLinkState.BLOCKED,bmsJkRefusal=JkIdentityRefusal.UNSUPPORTED)
+        compose.setContent{
+            var dashboard by remember{mutableStateOf(refused)}
+            SideEffect{setDashboard={dashboard=it}}
+            MaterialTheme{
+                val scroll=rememberScrollState()
+                Column(Modifier.fillMaxSize().verticalScroll(scroll)){
+                    DeviceOverview(dashboard,VehicleState(),false,DashboardSettings(),{},
+                        {},{a,_,_,_->assertEquals(address,a);reconnects++},{stops++},{_,_->},0L,{},parentScroll=scroll)
+                }
+            }
+        }
+        compose.onNodeWithTag("device-quick-action-bms").assert(hasContentDescription("连接上次设备")).performClick()
+        compose.runOnIdle{assertEquals(1,reconnects);assertEquals(0,stops)}
+        compose.runOnIdle{setDashboard(refused.copy(status="等待 BMS 响应",bmsJkRefusal=null,bmsLink=BmsLinkState.SUBSCRIBED))}
+        compose.onNodeWithTag("device-quick-action-bms").assert(hasContentDescription("断开监控")).performClick()
+        compose.runOnIdle{assertEquals(1,reconnects);assertEquals(1,stops)}
+    }
 }

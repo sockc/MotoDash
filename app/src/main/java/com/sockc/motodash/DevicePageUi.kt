@@ -58,12 +58,38 @@ internal object DevicePresentation {
         else->DeviceBadge("未连接",DeviceTone.IDLE)
     }
     fun bms(d:Dashboard,live:Boolean):DeviceBadge {
-        val badge=bms(d.status,d.active,live)
-        // A transport failure in a still-active, targeted monitor is retried by MonitorService.
-        // Keep the warning label while using yellow for the header/card connection glyph.
-        return if(badge.tone==DeviceTone.WARNING&&d.active&&d.chosen!=null&&d.diagnostics.stage=="FAILED")
-            badge.copy(iconTone=DeviceTone.CONNECTING) else badge
+        // Legacy/synthetic previews keep their existing inputs. Production
+        // uses service-owned phase instead of stale diagnostic text.
+        if(d.bmsLink==BmsLinkState.UNSPECIFIED){
+            val badge=bms(d.status,d.active,live)
+            return if(badge.tone==DeviceTone.WARNING&&d.active&&d.chosen!=null&&d.diagnostics.stage=="FAILED")
+                badge.copy(iconTone=DeviceTone.CONNECTING) else badge
+        }
+        fun state(label:String,tone:DeviceTone,icon:DeviceTone=tone)=DeviceBadge(label,tone,icon)
+        if(d.bmsLink==BmsLinkState.BLOCKED||d.bmsLink==BmsLinkState.IDLE&&d.bmsJkRefusal!=null)
+            return state("连接拒绝",DeviceTone.WARNING,DeviceTone.IDLE)
+        if(d.bmsLink==BmsLinkState.SLEEPING||d.status.contains("离车休眠"))
+            return state("离车休眠",DeviceTone.IDLE)
+        if(!d.active)return state(if(d.status.contains("已停止"))"已停止" else "未连接",DeviceTone.IDLE)
+        return when(d.bmsLink){
+            BmsLinkState.IDLE->if(abnormal(d.status))state("连接异常",DeviceTone.WARNING,DeviceTone.IDLE)
+                else state(if(d.status.contains("未发现"))"未发现设备" else "未连接",DeviceTone.IDLE)
+            BmsLinkState.SCANNING->state("扫描中",if(abnormal(d.status))DeviceTone.WARNING else DeviceTone.CONNECTING,DeviceTone.CONNECTING)
+            BmsLinkState.SELECTING->state("待选择",DeviceTone.IDLE)
+            BmsLinkState.CONNECTING->state("连接中",DeviceTone.CONNECTING)
+            BmsLinkState.BLE_CONNECTED,BmsLinkState.DISCOVERING->state("蓝牙已连",DeviceTone.CONNECTING)
+            BmsLinkState.SUBSCRIBING->state("订阅中",DeviceTone.CONNECTING)
+            BmsLinkState.SUBSCRIBED->if(d.status.contains("数据冲突"))state("数据待复核",DeviceTone.WARNING,DeviceTone.CONNECTING)
+                else state("已订阅待帧",DeviceTone.CONNECTING)
+            BmsLinkState.DATA_READY->if(live&&d.bmsFamilyVerified&&d.battery?.family==d.bmsFamily)state("在线",DeviceTone.ONLINE)
+                else state("数据过期",DeviceTone.WARNING,DeviceTone.CONNECTING)
+            BmsLinkState.RETRY_WAIT->state("重连等待",DeviceTone.WARNING,DeviceTone.CONNECTING)
+            BmsLinkState.BLOCKED->state("连接拒绝",DeviceTone.WARNING,DeviceTone.IDLE)
+            BmsLinkState.SLEEPING,BmsLinkState.UNSPECIFIED->state("未连接",DeviceTone.IDLE)
+        }
     }
+    fun bmsCanStop(d:Dashboard)=d.active&&(if(d.bmsLink==BmsLinkState.UNSPECIFIED)true else d.bmsLink.canStopBms)
+    fun bmsTransportConnected(d:Dashboard,live:Boolean)=d.active&&(if(d.bmsLink==BmsLinkState.UNSPECIFIED)live else d.bmsLink.bleConnected)
     fun vehicle(v:VehicleState):DeviceBadge =
         if(v.connected&&!v.discovering&&v.subscriptions.isNotEmpty())DeviceBadge("已连接",DeviceTone.ONLINE)
         else vehicle(v.status,v.connected,v.discovering,v.pending)
@@ -149,7 +175,7 @@ internal val DeviceStatusGroupWidth=DeviceStatusItemWidth*3
         items.forEach{(kind,title,badge)->
             Box(Modifier.width(DeviceStatusItemWidth).height(48.dp).testTag("$tagPrefix-$kind")
                 .clickable{onDevice(kind)}
-                .semantics{contentDescription="$title · "+when(badge.iconTone){
+                .semantics{contentDescription="$title · "+if(kind=="bms"&&d.bmsLink!=BmsLinkState.UNSPECIFIED)badge.label else when(badge.iconTone){
                     DeviceTone.ONLINE->"已连接"
                     DeviceTone.CONNECTING->"连接中"
                     else->"未连接"
