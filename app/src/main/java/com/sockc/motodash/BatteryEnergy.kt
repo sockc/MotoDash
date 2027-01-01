@@ -16,7 +16,7 @@ internal fun ChargeAccounting.openCycle(rows:List<SessionRecord>,bills:Map<Strin
 }
 
 internal data class VoltageBand(val voltage:Double,val count:Int,val minAh:Double,val maxAh:Double)
-internal data class ParkingSpan(val start:Long,val end:Long,val wh:Double,val ah:Double)
+internal data class ParkingSpan(val start:Long,val end:Long,val wh:Double,val ah:Double,val startSoc:Int?=null,val endSoc:Int?=null)
 internal data class ParkingEnergy(val seconds:Double,val wh:Double,val ah:Double,val intervals:Int,val bands:List<VoltageBand>,
     val sessions:Int=0,val spans:List<ParkingSpan> = emptyList(),val unknownSeconds:Double=0.0,val counterAh:Double?=null,
     val counterSeconds:Double=0.0,val gapCounterOut:Double?=null,val gapCounterIn:Double?=null,val gapCount:Int=0)
@@ -60,8 +60,8 @@ internal class ParkingEvidence(sessions:List<SessionRecord>){
         intervals++;seconds+=dt;wh+=partWh;ah+=partAh
         if(d!=null){counterAh=(counterAh?:0.0)+d.output-d.input;counterSeconds+=dt}
         val prior=active
-        active=if(prior!=null&&prior.end==a.at)ParkingSpan(prior.start,p.at,prior.wh+partWh,prior.ah+partAh)
-            else{close();ParkingSpan(a.at,p.at,partWh,partAh)}
+        active=if(prior!=null&&prior.end==a.at)ParkingSpan(prior.start,p.at,prior.wh+partWh,prior.ah+partAh,prior.startSoc,p.soc.takeIf{it in 0..100})
+            else{close();ParkingSpan(a.at,p.at,partWh,partAh,a.soc.takeIf{it in 0..100},p.soc.takeIf{it in 0..100})}
     }
     fun result()=ParkingEnergy(seconds,wh,ah,intervals,bands.values.toList(),count+if(active!=null)1 else 0,
         (recent.toList()+listOfNotNull(active)).takeLast(30),unknown,counterAh,counterSeconds,gapOut,gapIn,gaps)
