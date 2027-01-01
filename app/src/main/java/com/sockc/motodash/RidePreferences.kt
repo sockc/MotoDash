@@ -38,7 +38,7 @@ class ReminderEngine{
     private var previousDurations:Map<Reminder,Long> = emptyMap()
     companion object{
         fun conditions(b:Battery,p:RidePreferences):Set<Reminder>{
-            val temp=(b.temperatures+listOf(b.mos,b.balanceTemp)).maxOrNull()
+            val temp=b.observedMaxTemperature
             return buildSet{
                 if(b.delta>=p.deltaMv)add(Reminder.DELTA)
                 if(temp!=null&&temp>=p.temperatureC)add(Reminder.TEMP)

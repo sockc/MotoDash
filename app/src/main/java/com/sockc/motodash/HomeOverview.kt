@@ -47,7 +47,7 @@ internal object HomePresentation {
         return flags.map{HomeNotice(it,"BMS 当前状态",if(it.startsWith("保护·"))MetricTone.RED else MetricTone.ORANGE)}+
             (if(UnifiedBatteryStatus.low(b)&&Reminder.SOC !in reminders)listOf(HomeNotice("低电量提示","BMS 原始电量 ${b.soc}% · 车机相同口径",MetricTone.ORANGE))else emptyList())+
             reminders.sortedBy{it.ordinal}.map{r->
-                val value=when(r){Reminder.DELTA->"${b.delta} mV";Reminder.TEMP->"${(b.temperatures+listOf(b.mos,b.balanceTemp)).maxOrNull()?:b.mos} °C";Reminder.SOC->"${b.soc}%"}
+                val value=when(r){Reminder.DELTA->"${b.delta} mV";Reminder.TEMP->b.observedMaxTemperature?.bmsTemperatureText()?:"—";Reminder.SOC->"${b.soc}%"}
                 HomeNotice(r.label,"当前 $value · 自定义提醒",MetricTone.ORANGE)
             }
     }
@@ -62,7 +62,7 @@ internal object HomePresentation {
             val change=r.ahChange?.takeIf{it.isFinite()}?.let{" · 剩余变化 "+homeNum(it,3)+" Ah"}.orEmpty()
             val detail=when(BatteryHistoryEvents.type(r.event)){
                 "SOC/Ah"->"${r.soc}% · "+homeNum(r.remaining,3)+" Ah"+change
-                else->"${r.delta} mV · ${r.temp} °C · "+homeNum(r.voltage,2)+" V"
+                else->"${r.delta} mV · ${r.temp.bmsTemperatureText()} · "+homeNum(r.voltage,2)+" V"
             }
             HomeNotice(r.event,detail,MetricTone.MUTED,EventFocus.of(pack,r.at,r.event))
         }

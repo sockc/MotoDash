@@ -100,9 +100,9 @@ class OverlayDashboard(private val context:Context,private val changed:(Boolean,
         val pack=UnifiedEnergy.pack(d)
         val b=UnifiedEnergy.live(d,pack,now)
         val live=b!=null
-        if(snapshotPack!=pack||wasLive!=live||snapshotChecked==Long.MIN_VALUE||!live&&now-snapshotChecked>=3000){
+        if(snapshotPack!=pack||wasLive!=live||snapshot?.battery?.family?.let{it!=d.bmsFamily}==true||snapshotChecked==Long.MIN_VALUE||!live&&now-snapshotChecked>=3000){
             snapshotPack=pack;wasLive=live;snapshotChecked=now
-            snapshot=if(live)null else BatterySnapshotStore.read(context,pack)
+            snapshot=if(live)null else BatterySnapshotStore.read(context,pack,d.bmsFamily)
         }
         val selected=BatteryEngineStore.display(context,pack,b?:snapshot?.battery,b?.let{System.currentTimeMillis()-(now-d.batteryAt).coerceAtLeast(0)}?:snapshot?.capturedAt,live)
         soc?.text=selected.roundedSoc?.takeIf{live||selected.at!=null}?.let{(if(selected.estimated)"≈"else "")+"$it%"}?:"—"

@@ -58,6 +58,7 @@ internal object CapacityCorrection {
             !a.current.isFinite()||!b.current.isFinite())return CorrectionVoltageEvidence.UNKNOWN
         val loadChanged=abs(b.current-a.current)>max(.5,max(abs(a.current),abs(b.current))*.1)
         if(loadChanged)return CorrectionVoltageEvidence.LOAD_CHANGE
+        if(a.temp.knownBmsTemperature()==null||b.temp.knownBmsTemperature()==null)return CorrectionVoltageEvidence.UNKNOWN
         if(abs(b.temp.toLong()-a.temp.toLong())>2||abs(b.delta.toLong()-a.delta.toLong())>10)return CorrectionVoltageEvidence.UNKNOWN
         // Pack-dependent tolerance is descriptive, not an electrochemical model or alarm threshold.
         val stable=abs(b.voltage-a.voltage)<=max(.03,max(a.voltage,b.voltage)*.0005)

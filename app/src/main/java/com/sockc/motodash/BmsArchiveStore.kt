@@ -195,7 +195,7 @@ object BmsArchiveStore{
     fun exportTelemetry(context:Context,pack:String,window:HistoryWindow,events:Boolean,writer:java.io.Writer){
         writer.appendLine("time_iso,time_ms,V,A,W,SOC,Ah,delta_mV,temp_C,MOS_C,speed_kmh,source,event,cells_mV,cumulative_charge_Ah,cumulative_discharge_Ah,remaining_change_Ah,integrated_change_Ah")
         visitTelemetry(context,pack,window,events){r->
-            writer.appendLine(listOf(java.time.Instant.ofEpochMilli(r.at),r.at,r.voltage,r.current,r.power,r.soc,r.remaining,r.delta,r.temp,r.mos,r.speed,r.source,r.event,r.cells,r.cumIn,r.cumOut,r.ahChange,r.integratedAh).joinToString(","){csvCell(it)})
+            writer.appendLine(listOf(java.time.Instant.ofEpochMilli(r.at),r.at,r.voltage,r.current,r.power,r.soc,r.remaining,r.delta,r.temp.knownBmsTemperature(),r.mos.knownBmsTemperature(),r.speed,r.source,r.event,r.cells,r.cumIn,r.cumOut,r.ahChange,r.integratedAh).joinToString(","){csvCell(it)})
         }
     }
     fun capacityAnomalies(context:Context,pack:String,records:List<SessionRecord>):Set<String>{

@@ -13,7 +13,7 @@ data class EngineSample(val wall:Long,val at:Long,val current:Double,val voltage
     companion object{
         fun from(wall:Long,at:Long,b:Battery,speed:Double?=null,riding:Boolean=false,charging:Boolean=false,bootCount:Long?=null)=
             EngineSample(wall,at,b.current,b.voltage,b.soc,b.remaining,b.capacity,b.counters.chargeAh,b.counters.dischargeAh,
-                b.cells.size,b.temperatures.maxOrNull(),b.protection!=0L,b.delta,b.cells.minOrNull(),b.cells.maxOrNull(),
+                b.cells.size,b.temperatures.maxOrNull(),b.hasProtection||!b.protectionKnown,b.delta,b.cells.minOrNull(),b.cells.maxOrNull(),
                 speed?.takeIf{it.isFinite()&&it>=0},riding,charging,bootCount)
     }
     val valid get()=wall>0&&at>=0&&current.isFinite()&&abs(current)<=3276.8&&voltage.isFinite()&&voltage in 1.0..200.0&&

@@ -42,7 +42,7 @@ import java.time.LocalDate
                 Triple("余量 Ah",homeNum(old?.remaining,3),homeNum(z.remaining,3)),
                 Triple("端电压 V",homeNum(old?.voltage,2),homeNum(z.voltage,2)),
                 Triple("电流 A",homeNum(old?.current,2),homeNum(z.current,2)),
-                Triple("温度 °C",old?.temp?.toString()?:"—",z.temp.toString()),
+                Triple("温度 °C",old?.temp?.knownBmsTemperature()?.toString()?:"—",z.temp.knownBmsTemperature()?.toString()?:"—"),
                 Triple("压差 mV",old?.delta?.toString()?:"—",z.delta.toString())
             ).forEach{(label,from,to)->
                 Row(Modifier.fillMaxWidth()){
