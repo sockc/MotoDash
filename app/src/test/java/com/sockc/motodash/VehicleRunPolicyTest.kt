@@ -30,8 +30,8 @@ class VehicleRunPolicyTest{
         assertEquals(VehicleRunState.UNKNOWN,VehicleRunPolicy.decide(e.copy(raw=10.0,rawAt=9000,cloud=r.copy(acc=false))).state)
         assertEquals(VehicleRunState.UNKNOWN,VehicleRunPolicy.decide(e.copy(current=-1.0,currentAt=9000)).state)
         val pending=VehicleRunPolicy.decide(e.copy(pending=true))
-        assertEquals(VehicleRunState.CONTROL_PENDING,pending.state);assertNull(pending.actualPower)
-        assertTrue(VehicleRunPolicy.decide(e.copy(pending=true,charge=true)).blocksControl)
+        assertEquals(VehicleRunState.CONTROL_PENDING,pending.state);assertNull(pending.actualPower);assertTrue(pending.blocksControl);assertFalse(pending.pendingHazard)
+        assertTrue(VehicleRunPolicy.decide(e.copy(pending=true,charge=true)).pendingHazard)
         assertTrue(VehicleRunPolicy.decide(e.copy(raw=10.0,rawAt=5000)).blocksControl)
     }
     @Test fun visualChargeHasSeparateAgeAndMotionRequiresActualEvidence(){

@@ -123,7 +123,7 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
             val backdrop=MaterialTheme.colorScheme.background
             Box(Modifier.width(width).height(stageHeight).then(if(showMetrics)Modifier.testTag("home-battery")else Modifier)){
                 Box(Modifier.align(Alignment.TopCenter).offset(y=artTop).size(artWidth,artHeight).clipToBounds()){
-                    HomeFxRing(ringTone,fxMode,fxTheme,Modifier.fillMaxSize(),config)
+                    HomeFxRing(ringTone,fxMode,fxTheme,Modifier.fillMaxSize(),config,steadyGlow=run.state==VehicleRunState.ON&&config.theme(HomeFxMode.STANDBY)!=HomeFxTheme.OFF)
                     HomeVehicleArt(data.vehicleId,appearance,artWidth,Modifier.align(Alignment.Center).offset(y=config.offset.dp).size(artWidth*(config.scale/100f),artHeight*(config.scale/100f)))
                 }
                 if(showMetrics){

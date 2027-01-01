@@ -9,7 +9,7 @@ internal enum class VehicleRunState(val title:String){
     OFF("已关机"),ON("已开机"),RIDING("骑行中"),CHARGING("充电中"),
     HISTORICAL_OFF("历史关机"),HISTORICAL_ON("历史开机"),UNKNOWN("状态待确认"),CONTROL_PENDING("结果待核对")
 }
-internal data class VehicleRunDisplay(val state:VehicleRunState,val reason:String,val source:String,val at:Long?,val confidence:String,val blocksControl:Boolean,val motionConfirmed:Boolean=false){
+internal data class VehicleRunDisplay(val state:VehicleRunState,val reason:String,val source:String,val at:Long?,val confidence:String,val blocksControl:Boolean,val motionConfirmed:Boolean=false,val pendingHazard:Boolean=false){
     val actualPower:Boolean? get()=when(state){VehicleRunState.ON->true;VehicleRunState.OFF->false;else->null}
     val historical get()=state in setOf(VehicleRunState.HISTORICAL_ON,VehicleRunState.HISTORICAL_OFF)
     fun detail()=state.title+" · "+source+" · "+confidence+" · "+reason+(at?.let{" · "+cloudClock(it)}?:"")
@@ -35,7 +35,7 @@ internal object VehicleRunPolicy{
         val recentMotion=e.raw?.let{it>=2&&fresh(e.rawAt,30_000)}==true
         val charging=e.charge||(cloudFresh&&r?.charging==true)||(e.cloudChargeVisual&&e.cloudChargeAt?.let{e.wall-it in 0L until HomeCloudChargePolicy.FRESH_MS}==true)
         fun out(state:VehicleRunState,reason:String,source:String,stamp:Long?,confidence:String,blocked:Boolean)=VehicleRunDisplay(state,reason,source,stamp,confidence,blocked)
-        if(e.pending)return out(VehicleRunState.CONTROL_PENDING,"未决操作不可重发","执行记录",null,"待核对",charging||nativeMoving||e.ride||gpsMoving||recentMotion||powerAid)
+        if(e.pending)return out(VehicleRunState.CONTROL_PENDING,"未决操作不可重发","执行记录",null,"待核对",true).copy(pendingHazard=charging||nativeMoving||e.ride||gpsMoving||recentMotion||powerAid)
         if((charging&&(nativeMoving||e.ride||gpsMoving))||(nativeMoving&&cloudFresh&&r?.acc==false))
             return out(VehicleRunState.UNKNOWN,"运动/充电或电源证据冲突","本地与云端",localAt(e.rawAt)?:at,"冲突",true)
         if(nativeMoving||e.ride)return out(VehicleRunState.RIDING,if(nativeMoving)"可信移动证据" else "活动骑行会话",if(nativeMoving)"本地速度" else "本地会话",localAt(e.rawAt),"已确认",true).copy(motionConfirmed=nativeMoving)

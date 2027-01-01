@@ -91,7 +91,7 @@ internal object HomeFxSettings{
 
 /** Single low-rate draw-only clock. Static image is a separate composable.
  * No animation frame subscription when hidden or in the background. */
-@Composable internal fun HomeFxRing(tone:Color,mode:HomeFxMode?,theme:HomeFxTheme,modifier:Modifier=Modifier,appearance:HomeVehicleAppearance=HomeVehicleAppearance()){
+@Composable internal fun HomeFxRing(tone:Color,mode:HomeFxMode?,theme:HomeFxTheme,modifier:Modifier=Modifier,appearance:HomeVehicleAppearance=HomeVehicleAppearance(),steadyGlow:Boolean=false){
     val view=LocalView.current
     val c=LocalContext.current
     val owner=remember(view){view.findViewTreeLifecycleOwner()}
@@ -129,6 +129,10 @@ internal object HomeFxSettings{
         drawCircle(tone.copy(alpha=.12f*light),r,center,style=Stroke(width=(12f*thickness).dp.toPx()))
         drawCircle(tone.copy(alpha=.35f*light),r*1.08f,center,style=Stroke(width=1.dp.toPx()))
         drawOval(tone.copy(alpha=.09f*light),Offset(size.width*.10f,size.height*.89f),Size(size.width*.82f,size.height*.075f))
+        if(steadyGlow&&!running){
+            drawCircle(tone.copy(alpha=.30f*light),r*.99f,center,style=Stroke(width=(6f*thickness).dp.toPx()))
+            drawCircle(tone.copy(alpha=.50f*light),r*1.09f,center,style=Stroke(width=1.5.dp.toPx()))
+        }
         if(running){
             val t=phase.floatValue
             val wave=(.5+.5*sin(t*2*PI)).toFloat()

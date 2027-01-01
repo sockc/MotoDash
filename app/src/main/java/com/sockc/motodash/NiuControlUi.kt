@@ -149,7 +149,7 @@ private suspend fun saveControlDiagnostic(c:android.content.Context,b:NiuCloudBi
     var phase by remember{mutableStateOf("")}
     var note by remember{mutableStateOf<String?>(null)}
     var task by remember{mutableStateOf<Job?>(null)}
-    val latestSafe by rememberUpdatedState(!run.blocksControl&&!NiuControlPolicy.localConflict(data.d,SystemClock.elapsedRealtime(),VehicleMotion.assess(SystemClock.elapsedRealtime()).possibleMotion()))
+    val latestSafe by rememberUpdatedState((!run.blocksControl||run.state==VehicleRunState.CONTROL_PENDING&&!run.pendingHazard)&&!NiuControlPolicy.localConflict(data.d,SystemClock.elapsedRealtime(),VehicleMotion.assess(SystemClock.elapsedRealtime()).possibleMotion()))
     val latestEnabled by rememberUpdatedState(g.enabled)
     val latestBindingVerified by rememberUpdatedState(bindingVerified)
     val safe=visible&&latestSafe&&bindingVerified&&controlLocallySafe(c,b,revision)
@@ -228,7 +228,7 @@ private suspend fun saveControlDiagnostic(c:android.content.Context,b:NiuCloudBi
             finally{busy=false}
         }
     }
-    val allow=safe&&!busy&&receipts?.unresolved!=true
+    val allow=safe&&!busy&&receipts?.unresolved!=true&&run.state!=VehicleRunState.CONTROL_PENDING
     Column(Modifier.fillMaxWidth().testTag("home-cloud-controls"),verticalArrangement=Arrangement.spacedBy(2.dp)){
         val powerAllowed=g.actions.any{it!=NiuControlAction.SEAT}
         NiuControlButtons(badge,allow&&powerAllowed&&(power!=true||NiuControlAction.OFF in g.actions)&&(power!=false||NiuControlAction.ON in g.actions),
