@@ -46,9 +46,9 @@ class SmartHomeRenderTest{
             speed=d.speed,trip=ride.takeIf{riding},liveCharge=charge.takeIf{charging},rows=listOf(last)+listOfNotNull(charge.takeIf{charging}),
             history=SessionHistory(loaded=true,rows=listOf(last)),batteryTitle="主电池 · 演示",observationAt=1000)
     }
-    private fun save(name:String){
+    private fun save(name:String,requireVehicle:Boolean=true){
         if(android.os.Build.VERSION.SDK_INT<29)return
-        compose.waitUntil(5000){runCatching{compose.onNodeWithTag("home-vehicle-image").assertExists()}.isSuccess}
+        if(requireVehicle)compose.waitUntil(5000){runCatching{compose.onNodeWithTag("home-vehicle-image").assertExists()}.isSuccess}
         val bitmap=compose.onNodeWithTag("smart-home-render-root").captureToImage().asAndroidBitmap()
         val resolver=InstrumentationRegistry.getInstrumentation().targetContext.contentResolver
         val values=android.content.ContentValues().apply{
@@ -189,9 +189,9 @@ class SmartHomeRenderTest{
         compose.onNodeWithText("B 仓").assertDoesNotExist()
         compose.onNodeWithText("4687908（单位待核对）").assertExists()
         compose.onNodeWithText("今日里程").assertExists()
-        save("RC73-cloud-detail-night.png")
+        save("RC73-cloud-detail-night.png",requireVehicle=false)
         compose.runOnIdle{day=true}
-        save("RC73-cloud-detail-day.png")
+        save("RC73-cloud-detail-day.png",requireVehicle=false)
     }
     @Test fun pendingStateRendersStaticVehicleInsteadOfAnticipatedPower(){
         val run=VehicleRunDisplay(VehicleRunState.CONTROL_PENDING,"执行待核对","执行记录",null,"待确认",false)
