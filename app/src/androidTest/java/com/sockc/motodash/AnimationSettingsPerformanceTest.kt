@@ -101,7 +101,7 @@ class AnimationSettingsPerformanceTest {
     }
     private fun click(label:String,forward:Boolean=true){tap(seek(label,forward).rect)}
     private fun visible(label:String)=await(label){node(label)}
-    private fun selected(label:String)=await("selected "+label){nodes().second.firstOrNull{label in it.labels&&it.selected}}
+    private fun selected(label:String)=await("selected "+label){nodes().second.firstOrNull{label in it.labels&&(it.selected||it.state?.lowercase(Locale.ROOT) in setOf("selected","已选择","已选中"))}}
     private fun preview(scene:String):PreviewProof{
         // The real preview Canvas publishes the selected scene as stateDescription.
         // Some accessibility builds suppress non-clickable Canvas nodes, so a
@@ -132,17 +132,22 @@ class AnimationSettingsPerformanceTest {
         action()
         phases+=Phase(label,start,System.nanoTime(),swipes-before,proof)
     }
+    private fun captureSoftware():android.graphics.Bitmap{
+        val shot=checkNotNull(automation.takeScreenshot()){"Preview screenshot unavailable"}
+        if(shot.config==android.graphics.Bitmap.Config.ARGB_8888)return shot
+        return try{checkNotNull(shot.copy(android.graphics.Bitmap.Config.ARGB_8888,false))}finally{shot.recycle()}
+    }
     private fun visiblePhase(label:String,scene:String){
         val start=System.nanoTime();val before=swipes
         val proof=preview(scene)
         phases+=Phase(label+"_scroll",start,System.nanoTime(),swipes-before,proof.scan+":"+proof.bounds.flattenToString())
         // No test-clock stepping, polling or screenshots during the measured window.
         phase(label+"_steady",proof.scan){SystemClock.sleep(2400L)}
-        val image=checkNotNull(automation.takeScreenshot()){"Preview screenshot unavailable"}
+        val image=captureSoftware()
         try{
             File(context.filesDir,"rc41-perf-"+label+".png").outputStream().use{assertTrue(image.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))}
             SystemClock.sleep(430L)
-            val next=checkNotNull(automation.takeScreenshot()){"Second preview screenshot unavailable"}
+            val next=captureSoftware()
             try{
                 val r=Rect(proof.bounds);var tested=0;var changed=0
                 if(r.intersect(0,0,minOf(image.width,next.width),minOf(image.height,next.height))){
@@ -215,7 +220,7 @@ class AnimationSettingsPerformanceTest {
             assertFalse("Synthetic benchmark requires no actual AA projection",MonitorService.data.value.aaConnected)
             assertEquals(StandbyAnimationTheme.FX,SurfaceAnimationOptions.read(context).standbyTheme)
             assertEquals(SurfaceAnimationRate.STANDARD,SurfaceAnimationOptions.read(context).rate)
-            phase("navigate_settings"){click("设置");seek("Android Auto")}
+            phase("navigate_settings"){click("设置");visible("常规");seek("Android Auto")}
             phase("navigate_android_auto"){click("Android Auto");visible("动画配置")}
             phase("cold_animation_entry"){click("动画配置");visible("车机动画主题");visible("开机与待骑行")}
             visiblePhase("fx_wide","待骑行")
