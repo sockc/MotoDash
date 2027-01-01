@@ -135,7 +135,8 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
                     }
                     listOf(false to leftAnchors,true to rightAnchors).forEach{(right,column)->
                         column.forEachIndexed{slot,indexed->
-                            val y=topHeight+rowHeight*slot
+                            val y=topHeight+if(right)rowHeight*slot else if(column.size<=1)0.dp else
+                                (artStageHeight-topHeight-rowHeight-8.dp).coerceAtLeast(0.dp)*slot.toFloat()/(column.size-1).toFloat()
                             HudMetric(indexed.value,Modifier.align(if(right)Alignment.TopEnd else Alignment.TopStart).offset(y=y)
                                 .width(width*(if(compact).34f else .30f)).padding(horizontal=4.dp)
                                 .testTag("home-hud-field-"+indexed.index),right,compact)

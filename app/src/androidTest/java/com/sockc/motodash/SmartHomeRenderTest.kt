@@ -161,6 +161,9 @@ class SmartHomeRenderTest{
             assertTrue("capacity belongs above temperature",rem.bottom<=temp.top+1f)
             assertTrue("right metrics aligned",kotlin.math.abs(rem.right-temp.right)<1f&&kotlin.math.abs(rem.right-current.right)<1f)
             assertTrue("capacity below current",current.bottom<=rem.top+1f)
+            // Preserve the original left-side full-stage spacing.
+            val left=compose.onNodeWithTag("home-hud-field-0",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
+            assertTrue("left and right first row aligned",kotlin.math.abs(left.top-current.top)<1f)
             save("RC71-cloud-charge-controls.png")
             compose.runOnIdle{MonitorService.hasConnectionTarget.value=true}
             compose.onNodeWithTag("home-cloud-charging").assertDoesNotExist()
@@ -189,6 +192,7 @@ class SmartHomeRenderTest{
         compose.onNodeWithText("B 仓").assertDoesNotExist()
         compose.onNodeWithText("4687908（单位待核对）").assertExists()
         compose.onNodeWithText("今日里程").assertExists()
+        compose.onNodeWithTag("cloud-hero-soc").assertTextEquals("72%")
         save("RC73-cloud-detail-night.png",requireVehicle=false)
         compose.runOnIdle{day=true}
         save("RC73-cloud-detail-day.png",requireVehicle=false)

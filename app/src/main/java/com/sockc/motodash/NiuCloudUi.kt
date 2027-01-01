@@ -90,59 +90,91 @@ internal fun cloudRawMetric(raw:Double?,km:Double?=null):String{
     fun clean(n:Double)=java.math.BigDecimal.valueOf(n).stripTrailingZeros().toPlainString()
     return when{km!=null->clean(km)+" km";raw!=null->clean(raw)+"（单位待核对）";else->"—"}
 }
-@Composable internal fun NiuCloudVehicleSummary(read:NiuCloudRead?,cached:Boolean,slot:String?,soc:Int?,source:String,bound:Boolean,run:VehicleRunDisplay?=null){
-    val stale=cached||read?.reportAt?.let{System.currentTimeMillis()-it !in 0L..7_200_000L}!=false
-    val color=if(stale)MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
-    Text(read?.model?.takeIf{it.isNotBlank()}?:"云端车辆",fontSize=18.sp,modifier=Modifier.testTag("cloud-overview-title"))
-    Text((if(bound)"已绑定" else "未绑定")+" · "+cloudFlag(read?.online,"在线","离线")+(if(stale&&read!=null)" · 历史/时间未知" else ""),fontSize=12.sp,color=color)
-    val items=listOf(
-        "当前电量 · $source" to (soc?.let{"$it%"}?:"—"),
-        "云端预计续航" to cloudRawMetric(read?.rangeRaw),
-        "累计里程" to cloudRawMetric(read?.mileageTotalRaw,read?.mileageTotalKm),
-        "今日里程" to cloudRawMetric(read?.mileageTodayRaw,read?.mileageTodayKm)
-    )
-    items.chunked(2).forEach{row->
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            row.forEach{(label,value)->
-                Surface(Modifier.weight(1f),shape=MaterialTheme.shapes.small,color=MaterialTheme.colorScheme.surfaceVariant.copy(alpha=.55f)){
-                    Column(Modifier.padding(horizontal=9.dp,vertical=7.dp)){
-                        Text(label,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=2)
-                        Text(value,fontSize=16.sp,color=if(label.startsWith("当前电量")&&source=="BMS 实时")androidx.compose.ui.graphics.Color(0xff28b98a) else if(label.startsWith("当前电量")&&source=="云端")androidx.compose.ui.graphics.Color(0xff479bdd) else color,maxLines=2)
-                    }
-                }
-            }
+@Composable private fun CloudSection(title:String,content:@Composable ColumnScope.()->Unit){
+    Card(Modifier.fillMaxWidth(),shape=MaterialTheme.shapes.large,
+        colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceVariant.copy(alpha=.72f))){
+        Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+            Text(title,style=MaterialTheme.typography.titleSmall)
+            content()
         }
     }
-    val flags=buildList{
-        add("车辆状态" to (run?.state?.title?:cloudFlag(read?.acc,"通电","未通电")))
-        add("车锁" to cloudFlag(read?.locked,"已锁定","未锁定"))
-        add("充电" to cloudFlag(read?.charging,"充电中","未充电"))
-        add("中控电量" to cloudValue(read?.controllerSoc,"%"))
-        add("前胎压原值" to cloudRawMetric(read?.frontRaw))
-        add("后胎压原值" to cloudRawMetric(read?.rearRaw))
-        if(read?.a?.connected==true||slot=="A")add("A 仓" to cloudValue(read?.a?.soc,"%"))
-        if(read?.b?.connected==true||slot=="B"||read?.b?.soc!=null)add("B 仓" to cloudValue(read?.b?.soc,"%"))
-    }
-    if(read!=null)flags.chunked(2).forEach{row->
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+}
+@Composable private fun CloudMetricGrid(items:List<Pair<String,String>>,color:androidx.compose.ui.graphics.Color){
+    items.chunked(2).forEach{row->
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)){
             row.forEach{(label,value)->
-                Column(Modifier.weight(1f).padding(vertical=2.dp)){
-                    Text(label,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(value,fontSize=13.sp,color=color,maxLines=2)
+                Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)){
+                    Text(label,style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(value,style=MaterialTheme.typography.titleMedium,color=color)
                 }
             }
             if(row.size==1)Spacer(Modifier.weight(1f))
         }
     }
-    run?.let{Text(it.detail(),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.testTag("cloud-run-state"))}
-    if(read!=null){
-        Text("来源：NIU-Monitor · "+if(cached)"本机历史缓存" else if(read.serverCacheHit==true)"服务器缓存" else "云端快照",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        Text("车辆上报：${cloudClock(read.reportAt)} · ${cloudAge(read.reportAt)}",fontSize=11.sp)
-        Text("电池上报：${cloudClock(read.compartment(slot?:"A")?.reportedAt)}"+if(read.compartment(slot?:"A")?.reportedAt==null)" · 同车况快照参考" else "",fontSize=11.sp)
-        if(read.mileageTotalRaw!=null||read.mileageTodayRaw!=null||read.mileageTotalKm!=null||read.mileageTodayKm!=null)
-            Text("里程来源：${read.mileageProvenance?:"未知"} · 上报 ${cloudClock(read.mileageReportedAt)} · 查询 ${cloudClock(read.mileageQueriedAt)}",fontSize=11.sp)
-        Text("查询：${cloudClock(read.queryAt)} · ${cloudDuration(read.clientResponseMs)}",fontSize=11.sp)
-        if(read.serverRefreshing==true)Text("服务器正在更新 · 保留快照",fontSize=11.sp)
+}
+@Composable internal fun NiuCloudVehicleSummary(read:NiuCloudRead?,cached:Boolean,slot:String?,soc:Int?,source:String,bound:Boolean,run:VehicleRunDisplay?=null){
+    val now=System.currentTimeMillis()
+    val stale=cached||read?.reportAt?.let{now-it !in 0L..7_200_000L}!=false
+    val historical=stale||run?.historical==true||run?.state==VehicleRunState.UNKNOWN
+    val muted=MaterialTheme.colorScheme.onSurfaceVariant
+    val color=if(historical)muted else MaterialTheme.colorScheme.onSurface
+    val socTone=when(source){
+        "BMS 实时"->androidx.compose.ui.graphics.Color(0xff28b98a)
+        "云端"->androidx.compose.ui.graphics.Color(0xff479bdd)
+        else->muted
+    }
+    val runTitle=run?.state?.title?:cloudFlag(read?.acc,"通电","未通电")
+    val link=if(!bound)"未绑定" else if(read==null)"等待数据" else if(historical)"历史车况" else "已绑定"
+    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)){
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            Column(Modifier.weight(1f)){
+                Text(read?.model?.takeIf{it.isNotBlank()}?:"云端车辆",style=MaterialTheme.typography.titleLarge,modifier=Modifier.testTag("cloud-overview-title"))
+                Text(if(read==null)link else "$link · 上报 ${cloudClock(read.reportAt)}",style=MaterialTheme.typography.bodySmall,color=muted)
+            }
+            Surface(shape=MaterialTheme.shapes.small,color=MaterialTheme.colorScheme.secondaryContainer){
+                Text(runTitle,Modifier.padding(horizontal=9.dp,vertical=5.dp),style=MaterialTheme.typography.labelMedium,color=color)
+            }
+        }
+        CloudSection("动力电池"){
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically){
+                Column(Modifier.weight(1f)){
+                    Text("当前电量 · $source",style=MaterialTheme.typography.labelMedium,color=muted)
+                    Text(soc?.let{"$it%"}?:"—",style=MaterialTheme.typography.headlineLarge,color=socTone,modifier=Modifier.testTag("cloud-hero-soc"))
+                }
+                Column(Modifier.weight(1f)){
+                    Text("云端预计续航",style=MaterialTheme.typography.labelMedium,color=muted)
+                    Text(cloudRawMetric(read?.rangeRaw),style=MaterialTheme.typography.titleMedium,color=color)
+                }
+            }
+            LinearProgressIndicator(progress={(soc?:0).coerceIn(0,100)/100f},modifier=Modifier.fillMaxWidth(),color=socTone,trackColor=MaterialTheme.colorScheme.surface)
+            if(read!=null)CloudMetricGrid(buildList{
+                if(read.a?.connected==true||slot=="A")add("A 仓" to cloudValue(read.a?.soc,"%"))
+                if(read.b?.connected==true||slot=="B"||read.b?.soc!=null)add("B 仓" to cloudValue(read.b?.soc,"%"))
+                add("中控电量" to cloudValue(read.controllerSoc,"%"))
+            },color)
+        }
+        CloudSection("车辆状态"){
+            CloudMetricGrid(listOf("车辆在线" to cloudFlag(read?.online,"在线","离线"),
+                "车锁" to cloudFlag(read?.locked,"已锁定","未锁定"),
+                "充电" to cloudFlag(read?.charging,"充电中","未充电"),
+                "车辆状态" to runTitle,
+                "前胎压原值" to cloudRawMetric(read?.frontRaw),"后胎压原值" to cloudRawMetric(read?.rearRaw)),color)
+        }
+        CloudSection("里程"){
+            CloudMetricGrid(listOf("累计里程" to cloudRawMetric(read?.mileageTotalRaw,read?.mileageTotalKm),
+                "今日里程" to cloudRawMetric(read?.mileageTodayRaw,read?.mileageTodayKm)),color)
+        }
+        if(read!=null)CloudSection("数据来源与时间"){
+            Text("NIU-Monitor · "+if(cached)"本机历史缓存" else if(read.serverCacheHit==true)"服务器缓存" else "云端快照",style=MaterialTheme.typography.bodySmall,color=muted)
+            Text("车辆上报：${cloudClock(read.reportAt)} · ${cloudAge(read.reportAt)}",style=MaterialTheme.typography.bodySmall)
+            Text("电池上报：${cloudClock(read.compartment(slot?:"A")?.reportedAt)}"+if(read.compartment(slot?:"A")?.reportedAt==null)" · 同车况快照参考" else "",style=MaterialTheme.typography.bodySmall)
+            Text("查询：${cloudClock(read.queryAt)} · ${cloudDuration(read.clientResponseMs)}",style=MaterialTheme.typography.bodySmall)
+            if(read.mileageTotalRaw!=null||read.mileageTodayRaw!=null||read.mileageTotalKm!=null||read.mileageTodayKm!=null)
+                Text("里程来源：${read.mileageProvenance?:"未知"} · 上报 ${cloudClock(read.mileageReportedAt)} · 查询 ${cloudClock(read.mileageQueriedAt)}",style=MaterialTheme.typography.bodySmall)
+            if(read.serverRefreshing==true)Text("服务器正在更新 · 保留快照",style=MaterialTheme.typography.bodySmall)
+            read.serverRefreshError?.let{Text(cloudRefreshError(it),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)}
+            run?.let{Text(it.detail(),style=MaterialTheme.typography.bodySmall,color=muted,modifier=Modifier.testTag("cloud-run-state"))}
+        }
     }
 }
 @Composable internal fun NiuCloudDetails(scope:NiuCloudScope?,bmsBlocked:Boolean,live:Boolean){
