@@ -175,11 +175,15 @@ private object FxBitmapCache {
         } finally {clock.clearSpeed();FullscreenArtDiagnostics.exit()}
     }
     // Neither background nor vehicle animation publishes speed or starts a collector.
-    Box(modifier.then(if(layers!=null)Modifier.testTag("vehicle-fullscreen-art-ready")else Modifier).onGloballyPositioned{
+    Box(modifier.onGloballyPositioned{
         val rect=it.boundsInWindow()
         visible=it.isAttached&&it.size.width>0&&it.size.height>0&&rect.width>=it.size.width*.5f&&rect.height>=it.size.height*.5f
     },contentAlignment=Alignment.Center){
-        Canvas(Modifier.matchParentSize().then(if(rotating)Modifier.testTag("vehicle-fullscreen-wheel-motion")else Modifier)){
+        Canvas(Modifier.matchParentSize().then(when{
+            rotating->Modifier.testTag("vehicle-fullscreen-wheel-motion")
+            layers!=null->Modifier.testTag("vehicle-fullscreen-art-ready")
+            else->Modifier
+        })){
             val frame=seq.longValue // draw-phase observation only
             val start=SystemClock.elapsedRealtimeNanos()
             val w=minOf(pixelWidth.toFloat(),size.width,size.height*FX_W/FX_H)

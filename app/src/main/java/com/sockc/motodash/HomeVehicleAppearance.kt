@@ -251,12 +251,13 @@ internal data class HomeAppearanceState(val config:HomeVehicleAppearance,val rev
 }
 
 /** Only user-requested preview, with no connection, telemetry or saved demo state. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable private fun FullscreenMotionSettings(vehicle:AssetId?,appearance:HomeAppearanceState,onChange:((FullscreenMotionOptions)->FullscreenMotionOptions)->Unit){
     val options=appearance.config.fullscreen
     Text("手机全屏仪表",style=MaterialTheme.typography.titleMedium,modifier=Modifier.testTag("fullscreen-motion-settings"))
     FullscreenOptionSwitch("全屏车辆动画",options.enabled,"fullscreen-animation-enabled"){v->onChange{it.copy(enabled=v)}}
     Text("动画质量",fontSize=13.sp)
-    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+    FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
         FullscreenMotionQuality.entries.forEach{quality->
             FilterChip(options.quality==quality,{onChange{it.copy(quality=quality)}},label={Text(quality.title)},modifier=Modifier.testTag("fullscreen-quality-"+quality.name))
         }
@@ -266,13 +267,13 @@ internal data class HomeAppearanceState(val config:HomeVehicleAppearance,val rev
     FullscreenOptionSwitch("飞驰背景动画",options.background,"fullscreen-background"){v->onChange{it.copy(background=v)}}
     AppearanceSlider("飞驰强度",options.intensity,0..100){v->onChange{it.copy(intensity=v)}}
     Text("充电动画主题",fontSize=13.sp)
-    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+    FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
         FullscreenChargeTheme.entries.forEach{theme->
             FilterChip(options.chargeTheme==theme,{onChange{it.copy(chargeTheme=theme)}},label={Text(theme.title)},modifier=Modifier.testTag("fullscreen-charge-"+theme.name))
         }
     }
     Text("手机仪表主题",fontSize=13.sp)
-    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+    FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
         FullscreenDisplayTheme.entries.forEach{theme->
             FilterChip(options.theme==theme,{onChange{it.copy(theme=theme)}},label={Text(theme.title)},modifier=Modifier.testTag("fullscreen-theme-"+theme.name))
         }
@@ -287,6 +288,7 @@ internal data class HomeAppearanceState(val config:HomeVehicleAppearance,val rev
         Switch(checked,onChange,modifier=Modifier.testTag(tag))
     }
 }
+@OptIn(ExperimentalLayoutApi::class)
 @Composable private fun FullscreenMotionDemo(vehicle:AssetId?,appearance:HomeAppearanceState){
     val scope=HomeAppearanceStore.scope(vehicle)
     val view=LocalView.current
@@ -309,7 +311,7 @@ internal data class HomeAppearanceState(val config:HomeVehicleAppearance,val rev
         playing=false
     }
     Text("轻量预览 · 演示数据",style=MaterialTheme.typography.titleSmall,modifier=Modifier.testTag("fullscreen-motion-demo"))
-    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+    FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
         listOf(FullscreenArtMode.STANDBY to "停车",FullscreenArtMode.RIDE to "骑行",FullscreenArtMode.CHARGING to "充电").forEach{(mode,title)->
             FilterChip(scene==mode,{scene=mode},label={Text(title)},modifier=Modifier.testTag("fullscreen-demo-"+mode.name))
         }

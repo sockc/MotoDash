@@ -71,8 +71,10 @@ internal object FullscreenRenderFixture {
 class VehicleFullscreenRenderTest {
     @get:Rule val compose=createAndroidComposeRule<ComponentActivity>()
     private fun save(name:String) {
+        android.util.Log.i("FullscreenRenderTest","Capturing actual renderer scene $name")
         compose.waitUntil(8000){
             compose.onAllNodesWithTag("vehicle-fullscreen-art-ready",useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty()||
+                compose.onAllNodesWithTag("vehicle-fullscreen-wheel-motion",useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty()||
                 compose.onAllNodesWithTag("home-vehicle-image",useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty()
         }
         val bitmap=compose.onNodeWithTag("vehicle-fullscreen").captureToImage().asAndroidBitmap()

@@ -34,7 +34,20 @@ def github(endpoint):
 def cache_candidate(pin,row,version,destination,meta_file):
     """Only operator-pinned successful workflow commits may provide cache material."""
     rid=int(pin["run_id"]); r=github(f"actions/runs/{rid}")
-    require(r["head_sha"]==pin["sha"] and r["path"]==pin["workflow"] and r["status"]=="completed" and r["conclusion"]=="success", "cache run identity/acceptance mismatch")
+    require(r["head_sha"]==pin["sha"] and r["path"]==pin["workflow"] and r["status"]=="completed", "cache run identity/acceptance mismatch")
+    # A separately pinned successful historical build shard may be reused
+    # even if the candidate later failed an unrelated UI test. This never
+    # accepts a failed candidate or substitutes it for an accepted old source.
+    # The original version's independently accepted CI remains mandatory in main().
+    if r["conclusion"]!="success":
+        jid=(pin.get("history_jobs") or {}).get(str(row["shard"]))
+        require(jid is not None,"cache run failed without exact successful history-job pin")
+        job=github(f"actions/jobs/{int(jid)}")
+        require(job["id"]==jid and job["run_id"]==rid and job["head_sha"]==pin["sha"] and
+                job["name"]==f"history ({row['shard']})" and job["status"]=="completed" and job["conclusion"]=="success",
+                "cache history-job identity/acceptance mismatch")
+        require(any("upload-artifact" in step["name"] and step["conclusion"]=="success" for step in job.get("steps",[])),
+                "cache shard upload was not accepted")
     run("git","merge-base","--is-ancestor",pin["sha"],"HEAD")
     require(r["head_repository"]["full_name"].lower()==os.environ["GITHUB_REPOSITORY"].lower(),"cache fork rejected")
     artifacts=github(f"actions/runs/{rid}/artifacts?per_page=100")["artifacts"]

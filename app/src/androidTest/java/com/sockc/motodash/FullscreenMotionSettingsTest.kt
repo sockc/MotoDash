@@ -39,15 +39,15 @@ class FullscreenMotionSettingsTest {
             compose.onNodeWithTag("fullscreen-animation-enabled").performClick().assertIsOff()
             compose.onNodeWithTag("fullscreen-background").performScrollTo().performClick().assertIsOff()
             compose.onNodeWithTag("fullscreen-wheels").performScrollTo().performClick().assertIsOff()
-            compose.onNodeWithTag("fullscreen-quality-ECONOMY").performScrollTo().performClick().assertIsSelected()
-            compose.onNodeWithTag("fullscreen-theme-LIGHT").performScrollTo().performClick().assertIsSelected()
+            compose.onNodeWithTag("fullscreen-quality-ECONOMY").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
+            compose.onNodeWithTag("fullscreen-theme-LIGHT").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
             val saved=HomeAppearanceStore.read(prefs,scopeA).fullscreen
             assertFalse(saved.enabled)
             assertFalse(saved.background)
             assertFalse(saved.wheels)
             assertEquals(FullscreenMotionQuality.ECONOMY,saved.quality)
             assertEquals(FullscreenDisplayTheme.LIGHT,saved.theme)
-            compose.onNodeWithTag("fullscreen-demo-CHARGING").performScrollTo().performClick().assertIsSelected()
+            compose.onNodeWithTag("fullscreen-demo-CHARGING").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
             compose.onNodeWithTag("fullscreen-motion-demo").assertExists()
             compose.runOnIdle{
                 assertEquals(saved,HomeAppearanceStore.read(prefs,scopeA).fullscreen)
