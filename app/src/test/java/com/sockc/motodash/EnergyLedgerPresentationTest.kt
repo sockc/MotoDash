@@ -7,6 +7,19 @@ class EnergyLedgerPresentationTest{
     private fun record(id:String,kind:SessionKind,pack:String="p",out:Double?=2.0,input:Double=1.0)=
         SessionRecord(id,pack,kind,1_000,41_000,seconds=40.0,km=if(kind==SessionKind.RIDE)2.0 else 0.0,
             dischargeWh=35.0,chargeWh=15.0,chargeAh=input,startSoc=45,endSoc=46,maxDelta=5,maxTemp=20,dischargeAh=out)
+    @Test fun parkingCalendarDayExcludesFutureAndNeverSplitsMidnight(){
+        val zone=java.time.ZoneId.of("Asia/Shanghai")
+        val start=java.time.LocalDate.of(2027,1,2).atStartOfDay(zone).toInstant().toEpochMilli()
+        fun span(a:Long,b:Long,ah:Double)=ParkingSpan(a,b,ah*72,ah,null,null)
+        val past=span(start-2000,start-1000,10.0)
+        val today=span(start+1000,start+2000,2.0)
+        val future=span(start+4000,start+5000,99.0)
+        assertEquals(2.0,ParkingDaySummary.from(listOf(past,today,future),start+3000,zone).ah!!,0.0)
+        assertNull(ParkingDaySummary.from(listOf(past,today,future),start+500,zone).ah)
+        val crossing=ParkingDaySummary.from(listOf(today,span(start-1000,start+1000,1.0)),start+3000,zone)
+        assertTrue(crossing.crossing);assertNull(crossing.ah)
+        assertNull(ParkingDaySummary.from(listOf(today),start+86400000L,zone).ah)
+    }
     @Test fun groupedRowsAreCountedOnceAndUnknownChargeIsNotExternal(){
         val a=record("ride",SessionKind.RIDE)
         val b=record("confirmed",SessionKind.CHARGE)

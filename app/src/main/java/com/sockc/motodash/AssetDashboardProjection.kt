@@ -14,11 +14,12 @@ internal data class AssetDashboardProjection(val catalog:AssetCatalog,val index:
         val live=scope(d.pack)
         val relation=catalog.installedOn(battery)
         val activeBinding=live?.scope?.device?.let(catalog::bound)
-        if(live!=null&&live.scope.battery==battery&&activeBinding?.id==live.scope.binding&&
+        if(live!=null&&live.scope.source==CaptureSource.BMS&&live.scope.battery==battery&&activeBinding?.id==live.scope.binding&&
             relation?.id==live.scope.installation&&(relation==null||relation.vehicle==selectedVehicle))return d.pack
         // A mismatched active frame is not an offline battery snapshot.
         if(d.active)return null
-        return index.scopes.values.filter{it.scope.battery==battery}.maxByOrNull{it.from}?.scope?.storageKey
+        // Vehicle/GPS scopes may carry the same battery ID, but do not contain battery snapshots.
+        return index.scopes.values.filter{it.scope.source==CaptureSource.BMS&&it.scope.battery==battery}.maxByOrNull{it.from}?.scope?.storageKey
     }
     fun carPack(d:Dashboard):String?{
         val v=selectedVehicle?:return null;val b=monitoredBattery?:return null
@@ -39,7 +40,7 @@ internal data class AssetDashboardProjection(val catalog:AssetCatalog,val index:
         if(source.source!=CaptureSource.BMS||source.battery!=monitoredBattery||source.vehicle!=selectedVehicle)return null
         return rangeKey()
     }
-    fun engineKey(pack:String?)=scope(pack)?.scope?.battery?.let(AssetModelKeys::engine)
+    fun engineKey(pack:String?)=scope(pack)?.scope?.takeIf{it.source==CaptureSource.BMS}?.battery?.let(AssetModelKeys::engine)
     fun rideRows(rows:List<SessionRecord>,active:SessionRecord?=null):List<SessionRecord>{
         val v=selectedVehicle?:return emptyList();val b=monitoredBattery?:return emptyList()
         if(catalog.installed(v)?.battery!=b)return emptyList()

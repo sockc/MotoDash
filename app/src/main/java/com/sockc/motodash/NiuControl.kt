@@ -47,8 +47,8 @@ internal object NiuControlPolicy{
         d.session?.kind in setOf(SessionKind.RIDE,SessionKind.CHARGE)||d.aaConnected||
         (d.active&&LiveHistory.fresh(now,d.batteryAt)&&d.battery?.current?.let{it<0}==true)
     fun powerState(r:NiuCloudRead?,now:Long,cached:Boolean):Boolean?=
-        r?.acc?.takeIf{!cached&&!r.vehicleEvidenceUncertain&&r.online==true&&r.reportAt?.let{now-it in 0L..30_000L}==true}
-    fun historicalPower(r:NiuCloudRead?,now:Long):Boolean?=r?.acc?.takeIf{r.reportAt?.let{at->at in 1L..now}==true}
+        r?.acc?.takeIf{!cached&&!r.vehicleEvidenceUncertain&&r.online==true&&r.validVehicleReportAt(now)?.let{now-it in 0L..30_000L}==true}
+    fun historicalPower(r:NiuCloudRead?,now:Long):Boolean?=r?.acc?.takeIf{r.validVehicleReportAt(now)!=null}
     fun validChallenge(c:NiuControlChallenge,now:Long)=now<c.expiresElapsed&&validId(c.requestId)
 }
 internal fun controlScopeCurrent(c:Context,b:NiuCloudBinding,revision:Long):Boolean{

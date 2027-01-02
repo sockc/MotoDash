@@ -65,8 +65,9 @@ internal object HomeCloudChargePolicy{
  * subtrees must still turn gray at the actual report-age boundary. */
 @Composable internal fun rememberCloudTimestampStale(at:Long?,ttl:Long,cached:Boolean=false):Boolean{
     fun stale(now:Long)=cached||at==null||at<=0L||at>now||now-at>=ttl
-    var expired by remember(at,ttl,cached){mutableStateOf(stale(System.currentTimeMillis()))}
-    LaunchedEffect(at,ttl,cached){
+    val wallRevision=rememberWallClockRevision()
+    var expired by remember(at,ttl,cached,wallRevision){mutableStateOf(stale(System.currentTimeMillis()))}
+    LaunchedEffect(at,ttl,cached,wallRevision){
         val stamp=at?:return@LaunchedEffect
         val now=System.currentTimeMillis()
         if(!stale(now)){delay((ttl-(now-stamp)).coerceAtLeast(0L));expired=true}else expired=true

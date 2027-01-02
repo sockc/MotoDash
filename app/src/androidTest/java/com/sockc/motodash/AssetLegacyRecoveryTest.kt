@@ -6,6 +6,39 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AssetLegacyRecoveryTest{
+    @Test fun batterySnapshotNeverSelectsVehicleOrGpsPartition(){
+        val db=SQLiteDatabase.create(null)
+        try{
+            AssetBackupMetadata.prepareSession(db)
+            db.execSQL("CREATE TABLE sessions(id TEXT PRIMARY KEY,pack TEXT,kind TEXT,start INTEGER,end INTEGER,km REAL,ah REAL)")
+            val repo=AssetRepository(db)
+            val v=repo.createVehicle(VehicleAsset(name="FX",createdAt=1000))
+            val b=repo.createBattery(BatteryAsset(name="A",createdAt=1000))
+            val d=repo.createDevice(DeviceAsset(kind=HardwareKind.BMS,name="ANT",bluetoothAddress="AA:BB:CC:DD:EE:01",createdAt=1000))
+            val vd=repo.createDevice(DeviceAsset(kind=HardwareKind.VEHICLE_BLE,name="FX BLE",bluetoothAddress="AA:BB:CC:DD:EE:02",createdAt=1000))
+            repo.bind(DeviceBinding(device=d,owner=AssetRef(AssetKind.BATTERY,b),from=1000))
+            repo.bind(DeviceBinding(device=vd,owner=AssetRef(AssetKind.VEHICLE,v),from=1000))
+            repo.install(BatteryInstallation(vehicle=v,battery=b,from=2000))
+            repo.select(AssetSelection(v,b,b))
+            val topology=CaptureTopology.resolve(repo,3000)
+            val bms=topology.bms!!.scope;val vehicle=topology.vehicle!!.scope;val gps=topology.gps!!.scope
+            fun projection()=AssetDashboardProjection(AssetCatalog.read(repo),AssetHistoryIndex.read(db))
+            AssetCaptureRegistry.register(db,vehicle,4000)
+            AssetCaptureRegistry.register(db,gps,5000)
+            assertNull(projection().currentPack(Dashboard()))
+            AssetCaptureRegistry.register(db,bms,3000)
+            val view=projection()
+            assertEquals(bms.storageKey,view.currentPack(Dashboard()))
+            assertEquals(bms.storageKey,view.carPack(Dashboard()))
+            for(other in listOf(vehicle,gps)){
+                assertNull(view.currentPack(Dashboard(active=true,pack=other.storageKey)))
+                assertEquals(bms.storageKey,view.currentPack(Dashboard(pack=other.storageKey)))
+                assertNull(view.engineKey(other.storageKey))
+            }
+            assertEquals(bms.storageKey,view.currentPack(Dashboard(active=true,pack=bms.storageKey)))
+        }finally{db.close()}
+    }
+
     @Test fun confirmedOldPartitionIsReadOnlyBoundedAndRestorable(){
         val db=SQLiteDatabase.create(null);val shadow=SQLiteDatabase.create(null)
         try{

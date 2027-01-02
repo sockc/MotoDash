@@ -13,6 +13,10 @@ class NiuControlPolicyTest{
         assertNull(NiuControlPolicy.powerState(r,32_000,false))
         assertNull(NiuControlPolicy.powerState(r,30_000,true))
         assertNull(NiuControlPolicy.powerState(r.copy(reportAt=null),30_000,false))
+        assertNull(NiuControlPolicy.powerState(r,1000,false))
+        assertNull(NiuControlPolicy.historicalPower(r,1000))
+        assertNull(NiuControlPolicy.powerState(r.copy(reportAt=1002),30_000,false))
+        assertNull(NiuControlPolicy.historicalPower(r.copy(reportAt=1002),30_000))
     }
     @Test fun historyIsGrayEvenWhenStillFresh(){
         val v=AssetId.new();val b=AssetId.new()

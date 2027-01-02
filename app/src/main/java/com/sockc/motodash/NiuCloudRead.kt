@@ -122,6 +122,8 @@ internal data class NiuCloudRead(val cloudVehicle:String,val model:String,val re
     val lastRideDistanceM:Double?=null,val lastRideDurationSeconds:Long?=null){
     fun compartment(slot:String)=if(slot=="A")a else if(slot=="B")b else null
     fun snapshotSocAt(slot:String)=compartment(slot)?.reportedAt?:reportAt
+    // A previously valid cached response may become future-dated after a wall-clock change.
+    fun validVehicleReportAt(now:Long):Long?=reportAt?.takeIf{queryAt in 1L..now&&it in 1L..queryAt}
     /** A newer HTTP query can carry an older server snapshot. Compare the
      * independent evidence clocks, never substitute query time for reporting. */
     fun regresses(previous:NiuCloudRead):Boolean{

@@ -26,12 +26,12 @@ internal object VehicleRunPolicy{
         fun speed(v:Double?,at:Long?)=v?.takeIf{it.isFinite()&&it in 0.0..216.0&&fresh(at,2999)}
         fun localAt(at:Long?)=at?.takeIf{it>0&&it<=e.now}?.let{e.wall-(e.now-it)}
         val r=e.cloud?.takeIf{e.scoped}
-        val at=r?.reportAt?.takeIf{it in 1..e.wall}
+        val at=r?.validVehicleReportAt(e.wall)
         val recentCloud=r?.online==true&&at?.let{e.wall-it<=30_000L}==true
         val cloudFresh=recentCloud&&!e.cached&&r?.vehicleEvidenceUncertain!=true
         // A recent charging indication remains a reason to refuse control
         // when the read is uncertain, not evidence of live charging.
-        val uncertainCharge=recentCloud&&!cloudFresh&&r?.charging==true
+        val uncertainCharge=r?.charging==true&&((recentCloud&&!cloudFresh)||at==null)
         val raw=speed(e.raw,e.rawAt);val gps=speed(e.gps,e.gpsAt)
         val nativeMoving=raw?.let{it>=2}==true||e.rideMotion
         val gpsMoving=gps?.let{it>=3}==true
@@ -57,9 +57,10 @@ internal object VehicleRunPolicy{
 @Composable internal fun rememberVehicleRunDisplay(binding:NiuCloudBinding?,read:NiuCloudRead?,cached:Boolean,receipt:NiuControlReceipt?,d:Dashboard,evidence:SmartHomeEvidence?=null,cloudCharge:HomeCloudCharge?=null,cloudChargeAllowed:Boolean=false):VehicleRunDisplay{
     val native by MonitorService.verifiedVehicleSpeed.collectAsState()
     val gps by MonitorService.gpsReference.collectAsState()
-    var clock by remember(binding?.generation,read,native,gps,d.batteryAt,cloudCharge){mutableLongStateOf(0L)}
+    val wallRevision=rememberWallClockRevision()
+    var clock by remember(binding?.generation,read,native,gps,d.batteryAt,cloudCharge,wallRevision){mutableLongStateOf(0L)}
     // Local, bounded expiry only: no network work or always-on poll.
-    LaunchedEffect(binding?.generation,read,native,gps,d.batteryAt,cloudCharge){
+    LaunchedEffect(binding?.generation,read,native,gps,d.batteryAt,cloudCharge,wallRevision){
         val elapsed=SystemClock.elapsedRealtime();val wall=System.currentTimeMillis()
         val deadlines=listOfNotNull(native?.at?.plus(3000),native?.at?.plus(30001),gps?.at?.plus(3000),
             d.batteryAt.takeIf{it>0}?.plus(3000),read?.reportAt?.let{elapsed+(it+30001-wall)},cloudCharge?.vehicleReportedAt?.let{elapsed+(it+HomeCloudChargePolicy.FRESH_MS+1-wall)})

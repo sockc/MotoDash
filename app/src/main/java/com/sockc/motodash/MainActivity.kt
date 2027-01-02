@@ -3981,17 +3981,18 @@ private fun writeChargeCosts(w:java.io.Writer,rows:List<SessionRecord>,bills:Map
     HorizontalDivider()
     Text("停车耗电 · RC6 核对",fontWeight=FontWeight.Bold)
     val parking=ledger?.parkingSpans.orEmpty()
-    val latest=parking.maxByOrNull{it.end}
-    val todayStart=remember(refresh){java.time.LocalDate.now().atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()}
-    val today=parking.filter{it.start>=todayStart}
-    val crossing=parking.any{it.start<todayStart&&it.end>todayStart}
+    val wallRevision=rememberWallClockRevision()
+    val now=remember(refresh,parking,wallRevision){System.currentTimeMillis()}
+    val latest=parking.filter{it.start<it.end&&it.end<=now}.maxByOrNull{it.end}
+    val today=ParkingDaySummary.from(parking,now,java.time.ZoneId.systemDefault())
+    val crossing=today.crossing
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
         StatsMetric("最近观测时长",latest?.let{chargeDuration((it.end-it.start)/1000.0)}?:"—",Modifier.weight(1f))
         StatsMetric("最近停车耗电",energyAmount(latest?.ah,"Ah"),Modifier.weight(1f))
         StatsMetric("平均待机功率",energyAmount(latest?.takeIf{it.end>it.start}?.let{it.wh*3600000/(it.end-it.start)},"W",2),Modifier.weight(1f))
     }
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-        StatsMetric("今日停车耗电",energyAmount(today.takeIf{it.isNotEmpty()&&!crossing}?.sumOf{it.ah},"Ah"),Modifier.weight(1f))
+        StatsMetric("今日停车耗电",energyAmount(today.ah,"Ah"),Modifier.weight(1f))
         StatsMetric("核对累计停车耗电",energyAmount(ledger?.parkingMeasuredAh.takeIf{(ledger?.parkingSeconds?:0.0)>0},"Ah"),Modifier.weight(1f))
     }
     Text("仅可信在线观测 · "+energyAmount(ledger?.parkingMeasuredWh.takeIf{(ledger?.parkingSeconds?:0.0)>0},"Wh")+" · 跨日或未知边界不分摊"+if(crossing)"，今日待核对"else "",fontSize=11.sp,color=muted)

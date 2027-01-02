@@ -67,3 +67,18 @@ internal fun chargeRecordSource(record:SessionRecord, raw:List<SessionRecord>):S
 }
 internal fun energyAmount(v:Double?,unit:String,digits:Int=3):String=
     v?.takeIf(Double::isFinite)?.let{String.format(java.util.Locale.ROOT,"%.${digits}f",it)+" "+unit}?:"—"
+
+/** Calendar-day projection only. Never prorate a span across midnight or a clock correction. */
+internal data class ParkingDaySummary(val ah:Double?,val crossing:Boolean){
+    companion object{
+        fun from(spans:List<ParkingSpan>,now:Long,zone:java.time.ZoneId):ParkingDaySummary{
+            val date=java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+            val start=date.atStartOfDay(zone).toInstant().toEpochMilli()
+            val end=date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+            val valid=spans.filter{it.start<it.end&&it.end<=now&&it.ah.isFinite()&&it.ah>=0}
+            val crossing=valid.any{it.start<start&&it.end>start}
+            val today=valid.filter{it.start>=start&&it.end<=end}
+            return ParkingDaySummary(today.takeIf{it.isNotEmpty()&&!crossing}?.sumOf{it.ah}?.takeIf(Double::isFinite),crossing)
+        }
+    }
+}

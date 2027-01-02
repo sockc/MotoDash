@@ -23,6 +23,13 @@ class VehicleRunPolicyTest{
         assertEquals(false,off.actualPower)
         assertEquals(VehicleRunState.HISTORICAL_OFF,VehicleRunPolicy.decide(e.copy(cloud=r.copy(acc=false),cached=true)).state)
     }
+    @Test fun futureOrInvertedCloudClockNeverConfirmsPower(){
+        assertEquals(VehicleRunState.UNKNOWN,VehicleRunPolicy.decide(e.copy(wall=100_500)).state)
+        assertEquals(VehicleRunState.UNKNOWN,VehicleRunPolicy.decide(e.copy(cloud=r.copy(reportAt=101_001))).state)
+        val unsafe=VehicleRunPolicy.decide(e.copy(wall=100_500,cloud=r.copy(charging=true)))
+        assertEquals(VehicleRunState.UNKNOWN,unsafe.state);assertTrue(unsafe.blocksControl)
+        assertEquals(VehicleRunState.RIDING,VehicleRunPolicy.decide(e.copy(wall=100_500,raw=15.0,rawAt=9_000)).state)
+    }
     @Test fun chargeMotionAndReceiptsBlockWithoutActuation(){
         assertEquals(VehicleRunState.CHARGING,VehicleRunPolicy.decide(e.copy(charge=true)).state)
         assertTrue(VehicleRunPolicy.decide(e.copy(cloud=r.copy(charging=true))).blocksControl)
