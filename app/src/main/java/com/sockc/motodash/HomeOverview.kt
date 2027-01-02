@@ -382,12 +382,14 @@ internal enum class HomeMonitorPage(val title:String){OVERVIEW("首页"),INSTRUM
         SmartHomeSafety(data,onAlarms,onNotices)
         // User-actionable capacity prompts are independent of module customization.
         CapacityHomePrompt(data.pack,data.battery!=null,data.prefs.ratedAh)
-        val completed=HomeSceneUi.recentCompletion(data,evidence,System.currentTimeMillis())
-        val modules=HomeSceneUi.modules(layout,scene,evidence,completed)
         val run=rememberHomeRunDisplay(data,evidence)
-        val eta=if(scene==SmartHomeScene.CHARGING&&evidence?.bmsLive==true&&evidence.chargeActive&&!evidence.chargePaused&&!evidence.rideActive)
+        val visual=rememberPhoneChargeVisual(data,evidence).takeIf{HomeFxPolicy.permitsVisual(run)}?:PhoneChargeVisual.NONE
+        val completed=if(visual==PhoneChargeVisual.NONE)HomeSceneUi.recentCompletion(data,evidence,System.currentTimeMillis())else null
+        val displayScene=if(visual!=PhoneChargeVisual.NONE)SmartHomeScene.CHARGING else scene
+        val modules=HomeSceneUi.modules(layout,displayScene,evidence,completed)
+        val eta=if(displayScene==SmartHomeScene.CHARGING&&evidence?.bmsLive==true&&evidence.chargeActive&&!evidence.chargePaused&&!evidence.rideActive)
             ChargeEtaProjection.project(data.d,data.pack,evidence.motion,evidence.now,System.currentTimeMillis())else null
-        SmartHomeVehicleHud(data,layout,scene,SmartHomeModule.BATTERY in modules,onBattery,onEnergy,onInstrument,onCharge,evidence,completed,onSoc={if(data.cloudScope!=null)onDeviceFocus("cloud") else onBattery()},runDisplay=run,chargeEta=eta,onVehicleFullscreen=onVehicleFullscreen)
+        SmartHomeVehicleHud(data,layout,displayScene,SmartHomeModule.BATTERY in modules,onBattery,onEnergy,onInstrument,onCharge,evidence,completed,onSoc={if(data.cloudScope!=null)onDeviceFocus("cloud") else onBattery()},runDisplay=run,chargeEta=eta,onVehicleFullscreen=onVehicleFullscreen,chargeVisual=visual)
         // Vehicle controls remain phone-only, and only an independent authorized binding renders a row.
         NiuHomeControls(data,run){onDeviceFocus("cloud")}
         SmartHomeParkingProvider(data,showEvidence=modules.any{it==SmartHomeModule.RECENT||(it==SmartHomeModule.PARKING&&scene==SmartHomeScene.PARKED)}){
@@ -395,7 +397,7 @@ internal enum class HomeMonitorPage(val title:String){OVERVIEW("首页"),INSTRUM
             key(module){
                 when(module){
                     SmartHomeModule.BATTERY->Unit // The vehicle HUD is always at the top; metric visibility remains configurable.
-                    SmartHomeModule.PREPARATION->if(scene in setOf(SmartHomeScene.APPROACHING,SmartHomeScene.PREPARING))SmartHomePreparation(data,evidence,presence,onDiagnostic)
+                    SmartHomeModule.PREPARATION->if(displayScene in setOf(SmartHomeScene.APPROACHING,SmartHomeScene.PREPARING))SmartHomePreparation(data,evidence,presence,onDiagnostic)
                     SmartHomeModule.RIDE->if(scene in setOf(SmartHomeScene.RIDING,SmartHomeScene.TEMPORARY_STOP)||data.trip!=null)SmartHomeRideCard(data,showCore=SmartHomeModule.BATTERY !in modules||scene !in setOf(SmartHomeScene.RIDING,SmartHomeScene.TEMPORARY_STOP),onRide=onRide)
                     SmartHomeModule.PARKING->if(scene==SmartHomeScene.PARKED)SmartHomeParkingCard(data,onLastRide)
                     SmartHomeModule.CHARGE->if(completed?.kind==SessionKind.CHARGE)SmartHomeCompletionCard(completed,data,onCharge)

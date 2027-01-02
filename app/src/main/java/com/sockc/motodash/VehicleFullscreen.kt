@@ -92,7 +92,7 @@ internal data class VehicleFullscreenPresentation(
 )
 /** The UI uses the already-admitted session, current observation and run presentation.
  * It never admits/ends a session and does not treat history, ACC or an unknown speed as moving. */
-internal fun vehicleFullscreenPresentation(data:HomeData,e:SmartHomeEvidence,scene:SmartHomeScene,run:VehicleRunDisplay,wall:Long):VehicleFullscreenPresentation{
+internal fun vehicleFullscreenPresentation(data:HomeData,e:SmartHomeEvidence,scene:SmartHomeScene,run:VehicleRunDisplay,wall:Long,visual:PhoneChargeVisual=PhoneChargeVisual.NONE):VehicleFullscreenPresentation{
     val b=data.battery.takeIf{e.bmsLive}
     val flow=b!=null&&b.current<-.1&&b.power< -10
     val conflict=e.rideActive&&(e.chargeActive||e.chargeAwaitingObservation)||
@@ -110,11 +110,13 @@ internal fun vehicleFullscreenPresentation(data:HomeData,e:SmartHomeEvidence,sce
         !e.rideActive&&!e.chargeActive&&!e.chargeAwaitingObservation&&!conflict
     val chargeScene=SurfaceAnimationPolicy.chargeScene(active?.evidence?.chargeProof?.phase,e.bmsLive,flow,e.motion,e.rideActive,true)
     val confirmedCharge=run.state==VehicleRunState.CHARGING&&chargeScene==SurfaceAnimationScene.CHARGING&&!conflict
-    val chargePending=!conflict&&(e.chargeActive||e.chargeAwaitingObservation)&&!confirmedCharge
+    val observed=visual!=PhoneChargeVisual.NONE&&HomeFxPolicy.permitsVisual(run)&&!conflict&&flow&&
+        HomeFxPolicy.localCharge(e,b?.current,b?.power?.toDouble(),visual==PhoneChargeVisual.DETECTING)!=PhoneChargeVisual.NONE
+    val chargePending=!conflict&&(e.chargeActive||e.chargeAwaitingObservation)&&!confirmedCharge&&!observed
     val paused=chargePending&&chargeScene==SurfaceAnimationScene.PAUSED
     val mode=when{
         conflict->FullscreenArtMode.UNKNOWN
-        confirmedCharge||cloudCharge->FullscreenArtMode.CHARGING
+        confirmedCharge||observed||cloudCharge->FullscreenArtMode.CHARGING
         completed!=null->FullscreenArtMode.FULL
         chargePending->FullscreenArtMode.PAUSED
         run.state==VehicleRunState.RIDING->FullscreenArtMode.RIDE
@@ -135,6 +137,7 @@ internal fun vehicleFullscreenPresentation(data:HomeData,e:SmartHomeEvidence,sce
         paused->"充电暂停"
         chargePending->"充电状态待确认"
         cloudCharge->"云端充电"
+        observed&&!confirmedCharge->if(visual==PhoneChargeVisual.DETECTING)"充电检测中" else "充电中"
         mode==FullscreenArtMode.STANDBY->"待骑行"
         temporaryStop->"临时停车"
         regen->"动能回收"
@@ -143,8 +146,8 @@ internal fun vehicleFullscreenPresentation(data:HomeData,e:SmartHomeEvidence,sce
         else->run.state.title
     }
     val eta=if(confirmedCharge)ChargeEtaProjection.project(data.d,data.pack,e.motion,e.now,wall)else null
-    return VehicleFullscreenPresentation(mode,status,motionSpeed,confirmedCharge||cloudCharge||chargePending||completed!=null,
-        confirmedCharge,if(completed!=null)completed else active.takeIf{!conflict&&(confirmedCharge||chargePending)},eta,
+    return VehicleFullscreenPresentation(mode,status,motionSpeed,confirmedCharge||observed||cloudCharge||chargePending||completed!=null,
+        confirmedCharge||observed,if(completed!=null)completed else active.takeIf{!conflict&&(confirmedCharge||chargePending)},eta,
         measured?:estimated,if(estimated!=null)"预估时速" else if(measured!=null)data.d.speedSource?.label?:"时速" else "时速",
         regen,temporaryStop)
 }
@@ -158,7 +161,8 @@ internal fun vehicleFullscreenPresentation(data:HomeData,e:SmartHomeEvidence,sce
     val live=data.battery.takeIf{evidence.bmsLive}
     val soc=HomeHudSocPolicy.select(live?.soc,NiuCloudPolicy.blocks(data.d,live!=null,target),
         data.vehicleId,data.batteryId,data.cloudSoc,data.snapshot?.battery?.soc,data.snapshot?.capturedAt,now,data.cloudLegacyWitness)
-    VehicleFullscreenDashboard(data,evidence,vehicleFullscreenPresentation(data,evidence,scene,run,now),
+    val visual=rememberPhoneChargeVisual(data,evidence)
+    VehicleFullscreenDashboard(data,evidence,vehicleFullscreenPresentation(data,evidence,scene,run,now,visual),
         appearance,soc,foreground,data.d.aaConnected||projection.carConnected,now,onExit)
 }
 

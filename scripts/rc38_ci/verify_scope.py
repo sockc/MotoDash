@@ -8,6 +8,11 @@ paths=set(subprocess.check_output(["git","diff","--name-only",BASE,"HEAD"],text=
 allowed={
     '.github/workflows/v0.38-rc3.yml',
     'app/build.gradle.kts',
+    'app/src/main/java/com/sockc/motodash/HomeFxEffects.kt',
+    'app/src/main/java/com/sockc/motodash/HomeOverview.kt',
+    'app/src/main/java/com/sockc/motodash/SmartHomeVehicleHud.kt',
+    'app/src/test/java/com/sockc/motodash/HomeFxPolicyTest.kt',
+    'app/src/androidTest/java/com/sockc/motodash/SmartHomeRenderTest.kt',
     'app/src/androidTest/java/com/sockc/motodash/FullscreenMotionSettingsTest.kt',
     'app/src/androidTest/java/com/sockc/motodash/VehicleFullscreenLayoutTest.kt',
     'app/src/androidTest/java/com/sockc/motodash/VehicleFullscreenPerformanceTest.kt',

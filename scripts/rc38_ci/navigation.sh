@@ -73,7 +73,7 @@ adb shell run-as com.sockc.motodash cat files/asset_rc8_review_upgrade_marker | 
 adb shell run-as com.sockc.motodash sha256sum files/asset_rc8_review_upgrade_marker files/asset-controlled-stage-v1.json files/asset-runtime-cutover-v1.json files/asset_release_upgrade_fixture > "$RUNNER_TEMP/rc2-to-rc3-before.txt"
 test -s "$RUNNER_TEMP/rc2-to-rc3-before.txt"
 adb install -r "$RUNNER_TEMP/current-apks/app.apk"
-adb shell dumpsys package com.sockc.motodash | grep 'versionCode=173'
+adb shell dumpsys package com.sockc.motodash | grep 'versionCode=174'
 adb shell run-as com.sockc.motodash sha256sum files/asset_rc8_review_upgrade_marker files/asset-controlled-stage-v1.json files/asset-runtime-cutover-v1.json files/asset_release_upgrade_fixture > "$RUNNER_TEMP/rc2-to-rc3-after.txt"
 diff "$RUNNER_TEMP/rc2-to-rc3-before.txt" "$RUNNER_TEMP/rc2-to-rc3-after.txt"
 adb shell run-as com.sockc.motodash cat files/asset_rc8_review_upgrade_marker | grep v034-existing-appdata
@@ -90,6 +90,7 @@ adb shell run-as com.sockc.motodash rm files/asset_release_upgrade_fixture files
 adb shell am instrument -w -e class com.sockc.motodash.Rc4WakeIntegrationTest com.sockc.motodash.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/rc4-wake-result.txt"
 cat "$RUNNER_TEMP/rc4-wake-result.txt"
 grep -F 'OK (1 test)' "$RUNNER_TEMP/rc4-wake-result.txt"
+adb shell settings put global animator_duration_scale 1
 bash scripts/rc38_ci/instrument.sh "$RUNNER_TEMP/api35-regression.txt" "$(paste -sd, scripts/rc38_ci/api35-classes.txt)"
 bash scripts/export_v183_renders.sh
 for layout in wide split; do for theme in HALO MECHANICAL PULSE DIGITAL; do f="RC834-$layout-standby-$theme.png"; adb pull "/sdcard/Download/MotoDashV182/$f" "theme-render/$f"; test -s "theme-render/$f"; done; for theme in LIQUID RING MATRIX BAR; do f="RC834-$layout-charge-$theme.png"; adb pull "/sdcard/Download/MotoDashV182/$f" "theme-render/$f"; test -s "theme-render/$f"; done; done
@@ -123,7 +124,7 @@ for pkg in com.sockc.motodash.test com.sockc.motodash; do
   echo "Fresh-install preparation PASS: $pkg absent"
 done
 adb install "$RUNNER_TEMP/current-apks/app.apk"
-adb shell dumpsys package com.sockc.motodash | grep 'versionCode=173'
+adb shell dumpsys package com.sockc.motodash | grep 'versionCode=174'
 adb shell am start -W -n com.sockc.motodash/.MainActivity | tee "$RUNNER_TEMP/fresh-install.txt"
 grep -F 'Status: ok' "$RUNNER_TEMP/fresh-install.txt"
 sleep 2

@@ -148,14 +148,14 @@ jobs:
           [[ "$actual" == "$EXPECTED" ]]
           [[ "$actual" == "28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33" ]]
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > dist/badging.txt
-          grep -F "package: name='com.sockc.motodash' versionCode='173' versionName='0.38-rc3.1'" dist/badging.txt
-          cp "$apk" dist/MotoDash-v0.38-rc3.1.apk
-          (cd dist && sha256sum MotoDash-v0.38-rc3.1.apk > SHA256SUMS)
+          grep -F "package: name='com.sockc.motodash' versionCode='174' versionName='0.38-rc3.2'" dist/badging.txt
+          cp "$apk" dist/MotoDash-v0.38-rc3.2.apk
+          (cd dist && sha256sum MotoDash-v0.38-rc3.2.apk > SHA256SUMS)
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: steps.signed.outputs.signed == 'true'
         with:
-          name: MotoDash-v0.38-rc3.1-fixed-signed
+          name: MotoDash-v0.38-rc3.2-fixed-signed
           path: dist/
           if-no-files-found: error
   history:
@@ -354,7 +354,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: MotoDash-v0.38-rc3.1-fixed-signed
+          name: MotoDash-v0.38-rc3.2-fixed-signed
           path: dist
       - name: Verify candidate integrity after all CI gates
         run: |
@@ -363,7 +363,7 @@ jobs:
           printf 'commit=%s\nrun=%s\nbase_rc2_run=53282548046\nall_automated_gates=PASS\nphysical_vehicle_acceptance=NOT_TESTED\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > ACCEPTANCE.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: MotoDash-v0.38-rc3.1-verified-candidate
+          name: MotoDash-v0.38-rc3.2-verified-candidate
           path: dist/
           if-no-files-found: error
   ci-timing:

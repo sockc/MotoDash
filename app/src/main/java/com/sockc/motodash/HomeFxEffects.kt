@@ -33,12 +33,32 @@ internal enum class HomeFxMode(val title:String){STANDBY("待骑行"),RIDE("骑�
 internal enum class HomeFxTheme(val title:String){OFF("静态"),HALO("呼吸光环"),ARC("能量环"),PULSE("流光")}
 
 /** Pure UI admission. No collector, remote command, wake, session or AA mutation. */
+internal enum class PhoneChargeVisual { NONE, SESSION, DETECTING }
+
+/** This projection never admits a charge, changes a record, or authorizes control.
+ * A fresh scoped capacity detector can corroborate the input before the ordinary
+ * charge tracker publishes its qualified record. Unknown motion is not zero speed. */
 internal object HomeFxPolicy{
+    fun localCharge(e:SmartHomeEvidence?,current:Double?,power:Double?,detectorFresh:Boolean):PhoneChargeVisual{
+        if(e==null||!e.monitorActive||!e.bmsLive||e.rideActive||e.chargePaused||e.chargeAwaitingObservation||
+            e.motion in setOf(SmartHomeMotion.MOVING,SmartHomeMotion.POSSIBLE_MOVING))return PhoneChargeVisual.NONE
+        if(current==null||power==null||!current.isFinite()||!power.isFinite()||current>=-.1||power>=-10)return PhoneChargeVisual.NONE
+        if(e.chargeActive)return PhoneChargeVisual.SESSION
+        // A strong input with a live detector or a measured stationary vehicle
+        // is a visual detection only, never an admitted external-charge session.
+        return if(current< -1&&power< -100&&(detectorFresh||e.motion==SmartHomeMotion.STATIONARY&&e.speedFresh))
+            PhoneChargeVisual.DETECTING else PhoneChargeVisual.NONE
+    }
+    fun detectorFresh(run:CapacityRun?,wall:Long):Boolean=run!=null&&run.charge&&!run.finished&&
+        run.start>0L&&run.end>=run.start&&wall-run.end in 0L..5000L&&run.totals.inAh.isFinite()&&run.totals.inAh>0
+    fun permitsVisual(run:VehicleRunDisplay)=run.confidence!="冲突"&&run.state !in setOf(VehicleRunState.RIDING,VehicleRunState.CONTROL_PENDING)
+
     const val FRAME_DELAY_MS=100L
-    fun mode(scene:SmartHomeScene,e:SmartHomeEvidence?,current:Double?,aa:Boolean):HomeFxMode?{
+    fun mode(scene:SmartHomeScene,e:SmartHomeEvidence?,current:Double?,aa:Boolean,visual:PhoneChargeVisual=PhoneChargeVisual.NONE):HomeFxMode?{
         if(e==null||aa||e.aaConnected||!e.bmsLive||!e.monitorActive)return null
         if(e.chargeAwaitingObservation||e.chargePaused||e.chargeActive&&e.rideActive)return null
-        if(scene==SmartHomeScene.CHARGING&&e.chargeActive&&e.motion==SmartHomeMotion.STATIONARY&&current?.let{it.isFinite()&&it < -0.5}==true)return HomeFxMode.CHARGE
+        if((visual!=PhoneChargeVisual.NONE||scene==SmartHomeScene.CHARGING&&e.chargeActive)&&!e.rideActive&&
+            e.motion !in setOf(SmartHomeMotion.MOVING,SmartHomeMotion.POSSIBLE_MOVING)&&current?.let{it.isFinite()&&it < -.1}==true)return HomeFxMode.CHARGE
         if(scene==SmartHomeScene.RIDING&&e.rideActive&&e.motion==SmartHomeMotion.MOVING&&!e.chargeActive)return HomeFxMode.RIDE
         if(scene in setOf(SmartHomeScene.PARKED,SmartHomeScene.PREPARING,SmartHomeScene.UNKNOWN)&&
             e.vehicleConnected&&e.vehicleRx&&e.motion==SmartHomeMotion.STATIONARY&&!e.rideActive&&!e.chargeActive)return HomeFxMode.STANDBY
@@ -51,6 +71,17 @@ internal object HomeFxPolicy{
         val minutes=ceil((capacity-remaining)/-current*60)
         return minutes.takeIf{it.isFinite()&&it in 1.0..10080.0}?.toLong()
     }
+}
+
+@Composable internal fun rememberPhoneChargeVisual(data:HomeData,e:SmartHomeEvidence?):PhoneChargeVisual{
+    val states by AdvancedStore.state.collectAsState()
+    val pack=data.pack
+    // Both the battery endpoint and capacity detector must belong to the same
+    // currently selected storage scope; never use an offline/cache battery.
+    val live=data.battery?.takeIf{pack!=null&&data.d.pack==pack&&data.d.active&&e?.bmsLive==true&&!data.d.recording}
+    val detector=pack?.let{states[it]}?.takeIf{it.error==null}?.run
+    return HomeFxPolicy.localCharge(e,live?.current,live?.power?.toDouble(),
+        live!=null&&HomeFxPolicy.detectorFresh(detector,System.currentTimeMillis()))
 }
 
 internal object HomeFxSettings{
@@ -139,6 +170,19 @@ internal object HomeFxSettings{
             val rr=r*1.01f
             val origin=Offset(center.x-rr,center.y-rr)
             val extent=Size(rr*2,rr*2)
+            // The charge layer surrounds the real car, not only the SOC
+            // gauge. Keep it behind the vehicle image and theme-specific.
+            if(mode==HomeFxMode.CHARGE){
+                drawCircle(tone.copy(alpha=(.14f+wave*.16f)*light),r*1.035f,center,style=Stroke(width=(16f*thickness).dp.toPx()))
+                repeat(10){i->
+                    val a=(t+i*.618034f)%1f
+                    val side=if(i%2==0)-1f else 1f
+                    val x=center.x+side*r*(.76f+.10f*(i%3))
+                    val y=center.y+r*(.86f-1.72f*a)
+                    val fade=sin(a*PI).toFloat()
+                    drawCircle(tone.copy(alpha=(fade*.8f*light).coerceIn(0f,1f)),((2f+2f*(1f-a))*thickness).dp.toPx(),Offset(x,y))
+                }
+            }
             when(theme){
                 HomeFxTheme.HALO->{
                     drawCircle(tone.copy(alpha=(.16f+wave*.32f)*light),r*(.98f+wave*.07f),center,style=Stroke(width=((5f+wave*3f)*thickness).dp.toPx()))
@@ -146,7 +190,7 @@ internal object HomeFxSettings{
                 }
                 HomeFxTheme.ARC->{
                     drawArc(tone.copy(alpha=.22f*light),-90f,360f,false,origin,extent,style=Stroke((7f*thickness).dp.toPx()))
-                    repeat(3){i->drawArc(tone.copy(alpha=(.76f-i*.18f)*light),t*360f+i*120f-90f,54f,false,origin,extent,style=Stroke((6f*thickness).dp.toPx(),cap=StrokeCap.Round))}
+                    repeat(3){i->drawArc(tone.copy(alpha=(.94f-i*.18f)*light),t*360f+i*120f-90f,if(mode==HomeFxMode.CHARGE)80f else 54f,false,origin,extent,style=Stroke(((if(mode==HomeFxMode.CHARGE)9f else 6f)*thickness).dp.toPx(),cap=StrokeCap.Round))}
                 }
                 HomeFxTheme.PULSE->{
                     repeat(8){i->

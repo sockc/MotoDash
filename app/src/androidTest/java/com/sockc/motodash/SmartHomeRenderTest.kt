@@ -216,4 +216,54 @@ class SmartHomeRenderTest{
         compose.onNodeWithTag("home-cloud-power").assertIsNotEnabled()
         compose.onNodeWithText("结果待核对").assertExists()
     }
+    @Test fun independentChargeBeforeQualifiedSessionDisplaysMovingGreenHalo(){
+        val oldVisible=MonitorService.phoneVisible.value
+        val oldAdvanced=AdvancedStore.state.value
+        val pack="fixture"
+        val now=System.currentTimeMillis()
+        val detector=CapacityRun(now-70_000,now,true,135.0,74,82,99.0,109.3,null,null,null,null,Measure(inAh=.606,seconds=70.0))
+        val original=fixture(SmartHomeScene.CHARGING)
+        val battery=checkNotNull(original.battery).copy(current=-31.3,power=-2510)
+        val data=original.copy(d=original.d.copy(battery=battery,session=null),battery=battery,liveCharge=null)
+        val run=VehicleRunDisplay(VehicleRunState.UNKNOWN,"充电辅助证据","本地辅助",null,"待确认",true)
+        var evidence by mutableStateOf(SmartHomeEvidence(1000L,pack,monitorActive=true,bmsLive=true,bmsConnected=true,motion=SmartHomeMotion.UNKNOWN))
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs=HomeAppearanceStore.prefs(context)
+        val scope=HomeAppearanceStore.scope(data.vehicleId)
+        val oldAppearance=HomeAppearanceStore.read(prefs,scope)
+        try{
+            HomeAppearanceStore.update(prefs,scope){it.copy(charge=HomeFxTheme.ARC,brightness=100)}
+            MonitorService.phoneVisible.value=true
+            AdvancedStore.state.value=oldAdvanced+(pack to AdvancedState(run=detector))
+            compose.setContent{
+                DashTheme(RidePreferences(day=false)){
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).testTag("smart-home-render-root")){
+                        SmartHomeVehicleHud(data,SmartHomeLayout(),SmartHomeScene.PREPARING,true,{},{},{},{},evidence,runDisplay=run)
+                    }
+                }
+            }
+            compose.runOnIdle{
+                AdvancedStore.state.value=oldAdvanced+(pack to AdvancedState(run=detector.copy(end=System.currentTimeMillis())))
+            }
+            compose.onNodeWithText("充电检测中").assertExists()
+            compose.onNodeWithText("充电功率").assertExists()
+            compose.waitUntil(5000){compose.onAllNodesWithTag("home-fx-running").fetchSemanticsNodes().isNotEmpty()}
+            val first=compose.onNodeWithTag("home-fx-running").captureToImage().asAndroidBitmap()
+            android.os.SystemClock.sleep(360)
+            compose.mainClock.advanceTimeBy(400)
+            val second=compose.onNodeWithTag("home-fx-running").captureToImage().asAndroidBitmap()
+            assertEquals(first.width,second.width);assertEquals(first.height,second.height)
+            var changed=0
+            for(y in 0 until first.height*3/4 step 3)for(x in 0 until first.width step 3)
+                if(first.getPixel(x,y)!=second.getPixel(x,y))changed++
+            assertTrue("No visible home charging motion: "+changed,changed>10)
+            compose.runOnIdle{evidence=evidence.copy(chargePaused=true)}
+            compose.onNodeWithTag("home-fx-static").assertExists()
+            compose.onNodeWithTag("home-fx-running").assertDoesNotExist()
+        }finally{
+            MonitorService.phoneVisible.value=oldVisible
+            AdvancedStore.state.value=oldAdvanced
+            HomeAppearanceStore.update(prefs,scope){oldAppearance}
+        }
+    }
 }

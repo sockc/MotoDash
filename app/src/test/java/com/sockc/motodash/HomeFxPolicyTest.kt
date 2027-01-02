@@ -35,4 +35,26 @@ class HomeFxPolicyTest{
         assertNull(HomeFxPolicy.remainingMinutes(135.0,Double.NaN,-12.5))
         assertNull(HomeFxPolicy.remainingMinutes(135.0,110.0,-.1))
     }
+    @Test fun phoneChargeVisualDoesNotWaitForQualifiedRecordOrMeasuredZeroWithFreshDetector(){
+        val unknown=e.copy(motion=SmartHomeMotion.UNKNOWN)
+        assertEquals(PhoneChargeVisual.DETECTING,HomeFxPolicy.localCharge(unknown,-31.3,-2510.0,true))
+        assertEquals(PhoneChargeVisual.NONE,HomeFxPolicy.localCharge(unknown,-31.3,-2510.0,false))
+        assertEquals(PhoneChargeVisual.SESSION,HomeFxPolicy.localCharge(unknown.copy(chargeActive=true),-31.3,-2510.0,false))
+        assertEquals(HomeFxMode.CHARGE,HomeFxPolicy.mode(SmartHomeScene.PREPARING,unknown,-31.3,false,PhoneChargeVisual.DETECTING))
+        assertEquals(HomeFxMode.CHARGE,HomeFxPolicy.mode(SmartHomeScene.CHARGING,unknown.copy(chargeActive=true),-31.3,false))
+        assertNull(HomeFxPolicy.mode(SmartHomeScene.CHARGING,unknown.copy(chargeActive=true),-31.3,true))
+        for(x in listOf(unknown.copy(bmsLive=false),unknown.copy(monitorActive=false),unknown.copy(rideActive=true),
+            unknown.copy(chargePaused=true),unknown.copy(chargeAwaitingObservation=true),unknown.copy(motion=SmartHomeMotion.MOVING),
+            unknown.copy(motion=SmartHomeMotion.POSSIBLE_MOVING)))
+            assertEquals(PhoneChargeVisual.NONE,HomeFxPolicy.localCharge(x,-31.3,-2510.0,true))
+        assertEquals(PhoneChargeVisual.NONE,HomeFxPolicy.localCharge(unknown,-31.3,2510.0,true))
+        assertEquals(PhoneChargeVisual.NONE,HomeFxPolicy.localCharge(unknown,0.0,0.0,true))
+        val detector=CapacityRun(1_000,5_000,true,135.0,74,82,99.0,109.3,null,null,null,null,Measure(inAh=.606,seconds=70.0))
+        assertTrue(HomeFxPolicy.detectorFresh(detector,5_100))
+        assertFalse(HomeFxPolicy.detectorFresh(detector,10_001))
+        assertFalse(HomeFxPolicy.detectorFresh(detector,4_999))
+        assertFalse(HomeFxPolicy.detectorFresh(detector.copy(finished=true),5_100))
+        assertFalse(HomeFxPolicy.detectorFresh(detector.copy(charge=false),5_100))
+        assertFalse(HomeFxPolicy.detectorFresh(detector.copy(totals=Measure()),5_100))
+    }
 }
