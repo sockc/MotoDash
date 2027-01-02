@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Resolve exact historical debug APKs. No release keys, cache restores or arbitrary URLs."""
-import argparse, hashlib, json, os, pathlib, re, shutil, subprocess, tempfile, time, zipfile
+import argparse, contextlib, hashlib, json, os, pathlib, re, shutil, subprocess, tempfile, time, zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent
 MANIFEST = json.loads((ROOT / "history.json").read_text())
@@ -31,7 +31,69 @@ def verify(apk,row,version,cert=None):
     return meta
 def github(endpoint):
     return json.loads(run("gh","api","repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+endpoint))
-def cache_candidate(pin,row,version,destination,meta_file):
+def accepted_artifact(pin,name):
+    """Strictly pin archive identity and successful in-repository run."""
+    rid=int(pin["run_id"])
+    r=github(f"actions/runs/{rid}")
+    require(r["head_sha"]==pin["sha"] and r["path"]==pin["workflow"] and r["status"]=="completed" and r["conclusion"]=="success","accepted artifact run mismatch")
+    run("git","merge-base","--is-ancestor",pin["sha"],"HEAD")
+    require(r["head_repository"]["full_name"].lower()==os.environ["GITHUB_REPOSITORY"].lower(),"artifact fork rejected")
+    matches=[a for a in github(f"actions/runs/{rid}/artifacts?per_page=100")["artifacts"] if a["name"]==name and not a["expired"]]
+    require(len(matches)==1,"missing unique accepted artifact")
+    a=matches[0]; expected=pin["artifacts"][name]
+    require(a["id"]==expected["id"] and a.get("digest")==expected["digest"],"pinned artifact ID/digest mismatch")
+    require(a["workflow_run"]["id"]==rid and a["workflow_run"]["head_sha"]==pin["sha"],"artifact source mismatch")
+    return a
+
+def verified_archive(a,archive):
+    """Within a job download each shard archive once; recheck raw digest on reuse."""
+    expected=a.get("digest") or ""
+    require(re.fullmatch(r"sha256:[0-9a-f]{64}",expected),"archive digest unavailable")
+    if archive.exists() and sha(archive)!=expected.split(":")[1]:
+        archive.unlink()
+    if not archive.exists():
+        try:
+            with archive.open("wb") as f:
+                subprocess.run(["gh","api",f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts/{a['id']}/zip"],stdout=f,check=True)
+            require(sha(archive)==expected.split(":")[1],"artifact archive digest mismatch")
+        except BaseException:
+            archive.unlink(missing_ok=True)
+            raise
+    require(sha(archive)==expected.split(":")[1],"artifact archive digest mismatch")
+
+def cache_current(pin,row,version,destination,meta_file,archive_dir=None):
+    """Accepted RC2 current app/test artifact is not a history shard."""
+    require(row["sha"]==pin["sha"] and row["accepted_run"]==pin["run_id"],"current artifact source mismatch")
+    a=accepted_artifact(pin,"rc38-rc2-current-debug-test")
+    with (tempfile.TemporaryDirectory() if archive_dir is None else contextlib.nullcontext(str(archive_dir))) as tmp:
+        archive=pathlib.Path(tmp)/f"{a['id']}.zip"
+        verified_archive(a,archive)
+        with zipfile.ZipFile(archive) as z:
+            allowed={"app.apk","test.apk","provenance.json","source-apk-provenance.json"}
+            require(len(z.namelist())==len(set(z.namelist())) and set(z.namelist())==allowed,"unexpected current archive layout")
+            proof=json.loads(z.read("provenance.json"))
+            source_proof=json.loads(z.read("source-apk-provenance.json"))
+            require(proof["commit"]==row["sha"] and source_proof["commit"]==row["sha"],"current source mismatch")
+            require(re.fullmatch(r"[0-9a-f]{64}",proof["cert"]),"bad original debug signer")
+            with z.open("app.apk") as src,destination.open("wb") as dst: shutil.copyfileobj(src,dst)
+            require(proof["app"]==sha(destination),"current raw APK digest mismatch")
+            verify(destination,row,version,proof["cert"])
+            # The accepted app/test pair is bound to the same original signer.
+            import hashlib
+            with z.open("test.apk") as test_stream:
+                require(hashlib.file_digest(test_stream,"sha256").hexdigest()==proof["test"],"current test APK digest mismatch")
+            # Inspect the test APK's embedded signer as well, rather than merely its hash.
+            with tempfile.TemporaryDirectory() as test_dir:
+                test_path=pathlib.Path(test_dir)/"test.apk"
+                with z.open("test.apk") as src,test_path.open("wb") as dst: shutil.copyfileobj(src,dst)
+                test_meta=sdk_meta(test_path)
+                require(test_meta["package"]=="com.sockc.motodash.test" and test_meta["cert"]==proof["cert"],"current test APK identity mismatch")
+            meta_file.write_text(json.dumps(proof))
+    return {"kind":"accepted-current-debug","run":pin["run_id"],"artifact":a["id"],"sha256":proof["app"],"cert":proof["cert"]}
+
+def cache_candidate(pin,row,version,destination,meta_file,archive_dir=None):
+    if row["name"]=="rc38-2-upgrade":
+        return cache_current(pin,row,version,destination,meta_file,archive_dir)
     """Only operator-pinned successful workflow commits may provide cache material."""
     rid=int(pin["run_id"]); r=github(f"actions/runs/{rid}")
     require(r["head_sha"]==pin["sha"] and r["path"]==pin["workflow"] and r["status"]=="completed", "cache run identity/acceptance mismatch")
@@ -55,13 +117,14 @@ def cache_candidate(pin,row,version,destination,meta_file):
     matches=[a for a in artifacts if a["name"]==name and not a["expired"]]
     require(len(matches)==1,"missing unique cache artifact")
     a=matches[0]; aid=a["id"]
+    if pin.get("artifacts"):
+        expected=pin["artifacts"][name]
+        require(aid==expected["id"] and a.get("digest")==expected["digest"],"pinned historical artifact ID/digest mismatch")
     require(a["workflow_run"]["id"]==rid and a["workflow_run"]["head_sha"]==pin["sha"],"artifact source mismatch")
     require(re.fullmatch(r"sha256:[0-9a-f]{64}",(a.get("digest") or "")),"archive digest unavailable")
-    with tempfile.TemporaryDirectory() as tmp:
-        archive=pathlib.Path(tmp)/"archive.zip"
-        with archive.open("wb") as f:
-            subprocess.run(["gh","api",f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts/{aid}/zip"],stdout=f,check=True)
-        require(sha(archive)==a["digest"].split(":")[1],"artifact archive digest mismatch")
+    with (tempfile.TemporaryDirectory() if archive_dir is None else contextlib.nullcontext(str(archive_dir))) as tmp:
+        archive=pathlib.Path(tmp)/f"{aid}.zip"
+        verified_archive(a,archive)
         with zipfile.ZipFile(archive) as z:
             prefix=row["name"]+"/"
             # Verify the exact artifact layout, including the optional v4
@@ -82,6 +145,7 @@ def resign(source,destination,keystore):
 def main():
     p=argparse.ArgumentParser();p.add_argument("--shard",type=int,required=True);p.add_argument("--out",type=pathlib.Path,required=True);p.add_argument("--keystore",type=pathlib.Path,required=True);p.add_argument("--cert",required=True);args=p.parse_args()
     require(re.fullmatch(r"[0-9a-f]{64}",args.cert),"missing expected CI debug cert")
+    archive_dir=tempfile.TemporaryDirectory(prefix="motodash-verified-archives-")
     for row in MANIFEST["baselines"]:
         if row["shard"]!=args.shard: continue
         start=time.monotonic(); version=version_from_source(row)
@@ -93,7 +157,7 @@ def main():
         origin=None
         for pin in MANIFEST["cache_runs"]:
             try:
-                origin=cache_candidate(pin,row,version,source,meta)
+                origin=cache_candidate(pin,row,version,source,meta,pathlib.Path(archive_dir.name))
                 print(f"Verified cache hit {row['name']} {origin}",flush=True)
                 break
             except (ValueError,KeyError,IndexError,TypeError,subprocess.CalledProcessError,OSError,zipfile.BadZipFile) as e:
@@ -127,4 +191,5 @@ def main():
         proof=dict(schema=1,source_sha=row["sha"],build_run=int(os.environ["GITHUB_RUN_ID"]),build_commit=os.environ["GITHUB_SHA"],raw_sha256=sha(dest),seconds=round(time.monotonic()-start,3),origin=origin or "exact-source-build",**validated)
         (out/"provenance.json").write_text(json.dumps(proof,indent=2)+"\n")
         print(json.dumps(proof),flush=True)
+    archive_dir.cleanup()
 if __name__=="__main__":main()

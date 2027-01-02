@@ -120,18 +120,46 @@
       "shard": 2,
       "accepted_run": 53271701718,
       "version_name": "0.38-rc1"
+    },
+    {
+      "name": "rc38-2-upgrade",
+      "sha": "964df52d602784879bacffd4b920a981390ca184",
+      "version_code": 171,
+      "shard": 3,
+      "accepted_run": 53282548046,
+      "version_name": "0.38-rc2"
     }
   ],
   "cache_runs": [
     {
-      "run_id": 53279196107,
-      "sha": "55b039c00dfc85dfb250c69233f98b4d0d185bd6",
+      "run_id": 53282548046,
+      "sha": "964df52d602784879bacffd4b920a981390ca184",
       "workflow": ".github/workflows/v0.38-rc2.yml",
-      "history_jobs": {
-        "0": 164997810453,
-        "1": 164997810450,
-        "2": 164997810436,
-        "3": 164997810448
+      "artifacts": {
+        "history-cache-shard-0": {
+          "id": 18459935610,
+          "digest": "sha256:6b2f428616df4a647fe9ea0ce52b55765794721005aab17cbf8a37f93dcca3e5"
+        },
+        "history-cache-shard-1": {
+          "id": 18460145405,
+          "digest": "sha256:b8b94040e87f33927251fa1c044ce9338214b29d9c5351adb8433c67da4976b9"
+        },
+        "history-cache-shard-2": {
+          "id": 18459194330,
+          "digest": "sha256:470f3a94fd588f0461242fe1164e9f693e68883b028533450f0bfb7a48368928"
+        },
+        "history-cache-shard-3": {
+          "id": 18459294116,
+          "digest": "sha256:2822d5bba0cbbf9f0868a277422f4680578ac6c288f1a9d34a0a59660d99fc23"
+        },
+        "rc38-rc2-current-debug-test": {
+          "id": 18459168231,
+          "digest": "sha256:86a15ce84130aa105eee2f5a2c4251498f9cf6617a245c49386fe1f415ec0b32"
+        },
+        "v0.38-rc2-fullscreen-render-performance": {
+          "id": 18459697002,
+          "digest": "sha256:10937ce3f4103cca09546354834203d56de8756482137c8ecf6f88d2272a4640"
+        }
       }
     }
   ]

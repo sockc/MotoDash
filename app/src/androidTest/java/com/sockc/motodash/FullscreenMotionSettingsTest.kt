@@ -47,6 +47,11 @@ class FullscreenMotionSettingsTest {
             assertFalse(saved.wheels)
             assertEquals(FullscreenMotionQuality.ECONOMY,saved.quality)
             assertEquals(FullscreenDisplayTheme.LIGHT,saved.theme)
+            listOf(0,10,30,50,80).forEach{preset->
+                compose.onNodeWithTag("fullscreen-demo-speed-$preset").performScrollTo().assertIsDisplayed()
+                    .performClick().assertIsSelected()
+            }
+            compose.runOnIdle{assertEquals(saved,HomeAppearanceStore.read(prefs,scopeA).fullscreen)}
             compose.onNodeWithTag("fullscreen-demo-CHARGING").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
             compose.onNodeWithTag("fullscreen-motion-demo").assertExists()
             compose.runOnIdle{

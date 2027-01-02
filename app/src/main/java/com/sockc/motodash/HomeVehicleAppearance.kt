@@ -316,7 +316,16 @@ internal data class HomeAppearanceState(val config:HomeVehicleAppearance,val rev
             FilterChip(scene==mode,{scene=mode},label={Text(title)},modifier=Modifier.testTag("fullscreen-demo-"+mode.name))
         }
     }
-    if(scene==FullscreenArtMode.RIDE)AppearanceSlider("模拟车速 km/h",speed,0..80){speed=it}
+    if(scene==FullscreenArtMode.RIDE){
+        // Presets are transient demonstration state, never a vehicle speed or preference.
+        FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+            listOf(0,10,30,50,80).forEach{preset->
+                FilterChip(speed==preset,{speed=preset},label={Text("$preset")},
+                    modifier=Modifier.testTag("fullscreen-demo-speed-$preset"))
+            }
+        }
+        AppearanceSlider("模拟车速 km/h",speed,0..80){speed=it}
+    }
     val light=when(options.theme){
         FullscreenDisplayTheme.LIGHT->true
         FullscreenDisplayTheme.DARK->false

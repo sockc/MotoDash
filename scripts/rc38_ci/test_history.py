@@ -12,8 +12,8 @@ PIN=dict(run_id=RUN,sha=COMMIT,workflow=".github/workflows/v0.38-rc2.yml")
 class HistoryTests(unittest.TestCase):
     def test_all_exact_versions(self):
         rows=history.MANIFEST["baselines"]
-        self.assertEqual([r["version_code"] for r in rows],[91,142,157,*range(159,171)])
-        self.assertEqual(len({r["sha"] for r in rows}),15)
+        self.assertEqual([r["version_code"] for r in rows],[91,142,157,*range(159,172)])
+        self.assertEqual(len({r["sha"] for r in rows}),16)
         self.assertEqual(set(r["shard"] for r in rows),{0,1,2,3})
         self.assertTrue(all(len(r["sha"])==40 and r["accepted_run"] for r in rows))
     def test_verify_rejects_untrusted_identity(self):
@@ -67,4 +67,30 @@ class HistoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.fixture(unexpected=True)
     def test_corrupt_archive_rejected(self):
         with self.assertRaises(ValueError):self.fixture(tamper_archive=True)
+    def current_fixture(self,change=None,wrong_test_signer=False):
+        row=history.MANIFEST["baselines"][-1]
+        pin=history.MANIFEST["cache_runs"][0]
+        app=b"accepted rc2 debug app";test=b"accepted rc2 test app"
+        proof=dict(commit=row["sha"],cert=CERT,app=hashlib.sha256(app).hexdigest(),test=hashlib.sha256(test).hexdigest())
+        if change:proof.update(change)
+        blob=io.BytesIO()
+        with zipfile.ZipFile(blob,"w") as z:
+            z.writestr("app.apk",app);z.writestr("test.apk",test)
+            z.writestr("provenance.json",json.dumps(proof))
+            z.writestr("source-apk-provenance.json",json.dumps({"commit":row["sha"]}))
+        raw=blob.getvalue();artifact={"id":101,"digest":"sha256:"+hashlib.sha256(raw).hexdigest()}
+        meta=dict(package=history.PKG,version_code=171,version_name="0.38-rc2",cert=CERT,debuggable=True)
+        test_meta=dict(package="com.sockc.motodash.test",version_code=None,version_name="",cert=("f"*64 if wrong_test_signer else CERT),debuggable=True)
+        with tempfile.TemporaryDirectory() as tmp,patch.object(history,"accepted_artifact",return_value=artifact),patch.object(history,"sdk_meta",side_effect=[meta,test_meta]):
+            root=pathlib.Path(tmp)
+            (root/"101.zip").write_bytes(raw)
+            # Existing verified archive path must not redownload.
+            with patch.object(history.subprocess,"run",side_effect=AssertionError("unexpected duplicate download")):
+                return history.cache_current(pin,row,row["version_name"],root/"app.apk",root/"meta.json",root)
+    def test_accepted_rc2_current_debug_archive(self):
+        self.assertEqual(self.current_fixture()["kind"],"accepted-current-debug")
+    def test_accepted_rc2_current_debug_rejects_raw_hash_and_signer(self):
+        for change in ({"app":"f"*64},{"test":"f"*64},{"commit":"f"*40}):
+            with self.assertRaises(ValueError):self.current_fixture(change)
+        with self.assertRaises(ValueError):self.current_fixture(wrong_test_signer=True)
 if __name__=="__main__":unittest.main()

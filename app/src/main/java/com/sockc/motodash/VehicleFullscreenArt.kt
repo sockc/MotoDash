@@ -33,8 +33,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlin.math.*
@@ -48,26 +50,32 @@ private const val MAX_DECODE_WIDTH=768
 internal data class FullscreenArtMetrics(
     val frameCount:Long,val averageDrawMs:Double,val p95DrawMs:Double,val maxDrawMs:Double,
     val activeTasks:Int,val cacheBytes:Int,val bitmapDecodes:Long,val droppedFrames:Long,
-    val currentFpsCap:Int,val failedDraws:Long
+    val currentFpsCap:Int,val failedDraws:Long,
+    val backgroundFrames:Long,val wheelFrames:Long,val aaThrottledFrames:Long,val aaPriorityReason:String
 )
 internal object FullscreenArtDiagnostics {
     private val recent=LongArray(512)
     private var count=0L;private var sum=0.0;private var max=0L
     private var active=0;private var decodes=0L;private var drops=0L;private var cap=0;private var failures=0L
-    @Synchronized fun resetFrameMetrics(){count=0;sum=0.0;max=0;drops=0;failures=0;recent.fill(0)}
+    private var backgroundFrames=0L;private var wheelFrames=0L;private var aaThrottledFrames=0L;private var aaReason=FullscreenAaPriorityReason.NONE
+    @Synchronized fun resetFrameMetrics(){count=0;sum=0.0;max=0;drops=0;failures=0;backgroundFrames=0L;wheelFrames=0L;aaThrottledFrames=0L;recent.fill(0)}
     @Synchronized fun snapshot():FullscreenArtMetrics {
         val n=minOf(count,recent.size.toLong()).toInt()
         val p95=if(n==0)0L else recent.copyOf(n).apply{sort()}[(ceil(n*.95).toInt()-1).coerceAtLeast(0)]
-        return FullscreenArtMetrics(count,if(count==0L)0.0 else sum/count/1e6,p95/1e6,max/1e6,active,FxBitmapCache.bytes(),decodes,drops,cap,failures)
+        return FullscreenArtMetrics(count,if(count==0L)0.0 else sum/count/1e6,p95/1e6,max/1e6,active,FxBitmapCache.bytes(),decodes,drops,cap,failures,backgroundFrames,wheelFrames,aaThrottledFrames,aaReason.name)
     }
     @Synchronized internal fun enter(fps:Int){active++;cap=fps}
-    @Synchronized internal fun exit(){active=(active-1).coerceAtLeast(0);if(active==0)cap=0}
+    @Synchronized internal fun exit(){active=(active-1).coerceAtLeast(0);if(active==0){cap=0;aaReason=FullscreenAaPriorityReason.NONE}}
     @Synchronized internal fun decoded(){decodes++}
     @Synchronized internal fun failed(){failures++}
-    @Synchronized internal fun frame(ns:Long,dropped:Boolean,fps:Int){
+    @Synchronized internal fun frame(ns:Long,dropped:Boolean,fps:Int,road:Boolean,wheels:Boolean,reason:FullscreenAaPriorityReason,aaLimited:Boolean){
         recent[(count%recent.size).toInt()]=ns;count++;sum+=ns;max=maxOf(max,ns)
         if(dropped)drops++
         cap=fps
+        if(road)backgroundFrames++
+        if(wheels)wheelFrames++
+        if(aaLimited)aaThrottledFrames++
+        aaReason=reason
     }
     internal fun clearCache(){FxBitmapCache.clear()}
 }
@@ -79,12 +87,15 @@ private object FxBitmapCache {
     private val cache=object:LruCache<Int,FxLayers>(32*1024*1024){override fun sizeOf(key:Int,value:FxLayers)=value.bytes}
     fun bytes()=cache.size()
     fun clear()=cache.evictAll()
+    fun peek(width:Int):FxLayers?=cache.get(width)
     fun key(width:Int) = ((width.coerceIn(128,MAX_DECODE_WIDTH)+63)/64*64).coerceAtMost(MAX_DECODE_WIDTH)
     // The caller runs on IO. One loader at a time even when the preview changes rapidly.
-    @Synchronized fun load(context:Context,width:Int):FxLayers? {
+    @Synchronized fun load(context:Context,width:Int,checkCancellation:()->Unit):FxLayers? {
+        checkCancellation()
         cache.get(width)?.let{return it}
         val height=(width*FX_H/FX_W).roundToInt()
         fun bitmap(name:String):Bitmap {
+            checkCancellation()
             val id=context.resources.getIdentifier(name,"drawable",context.packageName)
             require(id!=0){"FX layer unavailable"}
             val sample=if(width<=322)4 else if(width<=645)2 else 1
@@ -94,14 +105,29 @@ private object FxBitmapCache {
             val scaled=Bitmap.createScaledBitmap(raw,width,height,true)
             if(raw!==scaled)raw.recycle()
             FullscreenArtDiagnostics.decoded()
+            checkCancellation()
             return scaled
         }
         fun wheel(name:String)=WheelImage(bitmap("fx_motion_${name}_texture"),bitmap("fx_motion_${name}_mask"))
         return try {
             FxLayers(bitmap("home_fx_vehicle"),bitmap("fx_motion_body"),bitmap("fx_motion_occlusion"),
                 wheel("front_tire"),wheel("front_hub"),wheel("rear_tire"),wheel("rear_hub")).also{cache.put(width,it)}
-        } catch(_:Exception){null} catch(_:OutOfMemoryError){cache.evictAll();null}
+        } catch(cancel:CancellationException){throw cancel} catch(_:Exception){null} catch(_:OutOfMemoryError){cache.evictAll();null}
     }
+}
+private fun currentAaSample():FullscreenAaSample {
+    val d=SurfaceProbeDiagnostics.state.value
+    val t=d.trace
+    val startup=maxOf(t.serviceAt?:0L,t.sessionAt?:0L,t.screenAt?:0L,t.registrationAt?:0L,t.surfaceAt?:0L,t.layoutAt?:0L).takeIf{it>0L}
+    val hasCost=t.paintMs!=null&&t.postMs!=null
+    // Failure/close must not hold a startup priority from a historical timestamp.
+    val startupAllowed=d.stage.contains("已创建")||d.stage.contains("已建立")||d.stage.contains("Surface")||
+        d.stage=="区域更新"||d.stage.contains("可见")||d.stage.contains("稳定")||d.stage.contains("布局")||d.stage.contains("等待")
+    val canStart=startupAllowed&&!d.stage.contains("失败")&&!d.stage.contains("关闭")&&!d.stage.contains("离开")&&!d.stage.contains("销毁")
+    return FullscreenAaSample(d.frames,startup.takeIf{canStart},t.normalFirstAt,
+        d.stage=="绘制中"&&d.width>0&&d.height>0,
+        if(hasCost)(t.sampleMs?:0)+(t.lockMs?:0)+t.paintMs!!+t.postMs!! else null,
+        t.surfaceAt?:t.sessionAt?:t.serviceAt)
 }
 /** Screen-off cancels rather than merely polling an animation clock. */
 @Composable private fun rememberFullscreenInteractive():Boolean {
@@ -123,7 +149,7 @@ private object FxBitmapCache {
 
 @Composable internal fun VehicleFullscreenArt(
     vehicle:AssetId?,appearance:HomeAppearanceState,artWidth:Dp,speedKmh:Double,mode:FullscreenArtMode,
-    foreground:Boolean,options:FullscreenMotionOptions,regen:Boolean=false,modifier:Modifier=Modifier,light:Boolean=false,socPercent:Int?=null
+    foreground:Boolean,options:FullscreenMotionOptions,regen:Boolean=false,modifier:Modifier=Modifier,light:Boolean=false,socPercent:Int?=null,temporaryStop:Boolean=false
 ){
     val context=LocalContext.current
     val pixelWidth=with(LocalDensity.current){artWidth.roundToPx()}
@@ -142,10 +168,21 @@ private object FxBitmapCache {
     }
     val animated=FullscreenKinematics.active(mode,speed,options.enabled&&hasEffect,options.quality.maxFps,visible,
         foreground,interactive&&ValueAnimator.areAnimatorsEnabled(),failed||reducedStatic)
+    val aaPriority=remember(vehicle,mode,options.quality,animated){
+        FullscreenAaPriority().apply{if(animated)observe(SystemClock.elapsedRealtime(),currentAaSample())}
+    }
+    var firstNormalPending by remember(aaPriority){mutableStateOf(aaPriority.reason==FullscreenAaPriorityReason.FIRST_NORMAL_PENDING)}
     val needLayers=animated&&options.wheels&&!appearance.custom&&mode==FullscreenArtMode.RIDE&&speed>0.0
     val layers=key(cacheKey,vehicle,appearance.revision,appearance.custom){
-        val loaded by produceState<FxLayers?>(null,needLayers){
-            if(needLayers)value=withContext(Dispatchers.IO){FxBitmapCache.load(context.applicationContext,cacheKey)}
+        val cached=remember { if(appearance.custom)null else FxBitmapCache.peek(cacheKey) }
+        val loaded by produceState<FxLayers?>(cached,needLayers,firstNormalPending){
+            // Existing wheel assets continue rendering. Only postpone expensive
+            // uncached bitmap preparation while AA has an actual bounded
+            // first-normal-frame startup observation.
+            if(needLayers&&value==null&&!firstNormalPending)value=withContext(Dispatchers.IO){
+                val worker=coroutineContext
+                FxBitmapCache.load(context.applicationContext,cacheKey){worker.ensureActive()}
+            }
         }
         loaded
     }
@@ -160,8 +197,14 @@ private object FxBitmapCache {
         FullscreenArtDiagnostics.enter(budget.fps)
         try {
             var previous=0L
+            var aaCheckedAt=Long.MIN_VALUE
             while(isActive&&budget.fps>0){
                 withFrameNanos{ now->
+                    val elapsed=SystemClock.elapsedRealtime()
+                    if(aaCheckedAt==Long.MIN_VALUE||elapsed-aaCheckedAt>=200L){
+                        aaCheckedAt=elapsed;aaPriority.observe(elapsed,currentAaSample())
+                        firstNormalPending=aaPriority.reason==FullscreenAaPriorityReason.FIRST_NORMAL_PENDING
+                    }
                     if(previous>0L){
                         lastGapNs=now-previous
                         clock.step(currentSpeed,mode,lastGapNs/1e9)
@@ -169,7 +212,8 @@ private object FxBitmapCache {
                     }
                     previous=now
                 }
-                if(budget.fps>0)delay((1000L/budget.fps-3L).coerceAtLeast(1L))
+                val cap=aaPriority.cap(budget.fps)
+                if(cap>0)delay((1000L/cap-3L).coerceAtLeast(1L))
             }
             if(budget.fps==0)reducedStatic=true
         } finally {clock.clearSpeed();FullscreenArtDiagnostics.exit()}
@@ -193,8 +237,8 @@ private object FxBitmapCache {
             drawIntoCanvas{ac->
                 val c=ac.nativeCanvas
                 try {
-                    painter.background(c,size.width,size.height,l,t,w,h,clock,animated,mode,options,regen,light,socPercent)
-                    if(rotating){layers?.let{painter.vehicle(c,it,l,t,w,h,clock)}}else layers?.let{painter.fallback(c,it.original,l,t,w,h)}
+                    painter.background(c,size.width,size.height,l,t,w,h,clock,animated,mode,options,regen,light,socPercent,temporaryStop&&speed==0.0)
+                    if(rotating){layers?.let{painter.vehicle(c,it,l,t,w,h,clock,lastGapNs/1e9)}}else layers?.let{painter.fallback(c,it.original,l,t,w,h)}
                 } catch(_:Exception) {
                     if(!failed){failed=true;FullscreenArtDiagnostics.failed()}
                     layers?.let{painter.fallback(c,it.original,l,t,w,h)}
@@ -207,8 +251,12 @@ private object FxBitmapCache {
                 painter.lastFrame=frame
                 val cost=SystemClock.elapsedRealtimeNanos()-start
                 val prior=budget.dropped
-                budget.observe(cost,lastGapNs)
-                FullscreenArtDiagnostics.frame(cost,budget.dropped!=prior,budget.fps)
+                val cap=aaPriority.cap(budget.fps)
+                val aaLimited=cap<budget.fps
+                budget.observe(cost,lastGapNs,cap)
+                FullscreenArtDiagnostics.frame(cost,budget.dropped!=prior,aaPriority.cap(budget.fps),
+                    mode==FullscreenArtMode.RIDE&&options.background&&options.intensity>0&&clock.speed>0&&!failed,
+                    rotating&&!failed,aaPriority.reason,aaLimited)
             }
         }
         if(layers==null)HomeVehicleArt(vehicle,appearance,artWidth,Modifier.size(artWidth,artWidth*(FX_H/FX_W)))
@@ -228,28 +276,31 @@ private class FullscreenArtPainter {
     private val m=FloatArray(9)
     private val frontBounds=RectF(60f,830f,438f,1219f)
     private val rearBounds=RectF(910f,875f,1200f,1160f)
+    private val rideBackground=FullscreenRidingBackground()
+    private val rideProfile=FullscreenRideProfile()
     var lastFrame=-1L
     private fun color(rgb:Int,alpha:Float){paint.color=(rgb and 0x00ffffff) or ((alpha.coerceIn(0f,1f)*255).toInt() shl 24)}
     fun fallback(c:NativeCanvas,b:Bitmap,x:Float,y:Float,w:Float,h:Float){
         paint.reset();paint.isFilterBitmap=true
         temp.set(x,y,x+w,y+h);c.drawBitmap(b,null,temp,paint)
     }
-    fun vehicle(c:NativeCanvas,b:FxLayers,x:Float,y:Float,w:Float,h:Float,k:FullscreenMotionClock){
+    fun vehicle(c:NativeCanvas,b:FxLayers,x:Float,y:Float,w:Float,h:Float,k:FullscreenMotionClock,frameSeconds:Double){
         val checkpoint=c.save()
         try {
             c.translate(x,y);c.scale(w/FX_W,h/FX_H)
             paint.style=Paint.Style.FILL;paint.alpha=255
             c.drawBitmap(b.body,null,bitmapRect,paint)
-            val blur=FullscreenKinematics.blur(k.speed)
-            wheel(c,b.frontTire,277f,993f,108f,-33f,143f,k.front.toFloat(),blur,frontBounds)
-            wheel(c,b.frontHub,277f,993f,108f,-33f,143f,k.front.toFloat(),blur,frontBounds)
-            wheel(c,b.rearTire,1067f,970f,85f,-23f,118f,k.rear.toFloat(),blur,rearBounds)
-            wheel(c,b.rearHub,1067f,970f,85f,-23f,118f,k.rear.toFloat(),blur,rearBounds)
+            val frontExposure=FullscreenKinematics.wheelExposure(k.speed,FullscreenKinematics.FRONT_VISUAL_CIRCUMFERENCE_M,frameSeconds)
+            val rearExposure=FullscreenKinematics.wheelExposure(k.speed,FullscreenKinematics.REAR_VISUAL_CIRCUMFERENCE_M,frameSeconds)
+            wheel(c,b.frontTire,277f,993f,108f,-33f,143f,k.front.toFloat(),frontExposure,frontBounds)
+            wheel(c,b.frontHub,277f,993f,108f,-33f,143f,k.front.toFloat(),frontExposure,frontBounds)
+            wheel(c,b.rearTire,1067f,970f,85f,-23f,118f,k.rear.toFloat(),rearExposure,rearBounds)
+            wheel(c,b.rearHub,1067f,970f,85f,-23f,118f,k.rear.toFloat(),rearExposure,rearBounds)
             paint.alpha=255;c.drawBitmap(b.occlusion,null,bitmapRect,paint)
         } finally{c.restoreToCount(checkpoint)}
     }
     // A*R*A^-1 conjugates planar rotation through the calibrated oblique wheel plane.
-    private fun wheel(c:NativeCanvas,b:WheelImage,cx:Float,cy:Float,rx:Float,skew:Float,ry:Float,angle:Float,blur:Float,bounds:RectF){
+    private fun wheel(c:NativeCanvas,b:WheelImage,cx:Float,cy:Float,rx:Float,skew:Float,ry:Float,angle:Float,exposure:Float,bounds:RectF){
         val layer=c.saveLayer(bounds,null)
         try{
             fun texture(a:Float,alpha:Int){
@@ -266,15 +317,21 @@ private class FullscreenArtPainter {
                 try{c.concat(matrix);paint.alpha=alpha;c.drawBitmap(b.texture,null,bitmapRect,paint)}finally{c.restoreToCount(checkpoint)}
             }
             texture(angle,255)
-            // Two temporal samples integrated in the same fixed silhouette, not extra rims.
-            if(blur>.025f)texture(angle-20f*blur,(75f*blur).roundToInt())
+            // Direction/sign is unchanged. Integrate several angular samples over
+            // a bounded display shutter so high-RPM spokes do not appear to reverse
+            // or strobe. All samples remain clipped to the one fixed wheel outline.
+            if(exposure>1f){
+                val weight=(exposure/70f).coerceIn(.05f,1f)
+                texture(angle-exposure*.40f,(120f*weight).roundToInt())
+                texture(angle-exposure*.72f,(84f*weight).roundToInt())
+                if(exposure>70f)texture(angle-exposure,(64f*weight).roundToInt())
+            }
             c.drawBitmap(b.mask,null,bitmapRect,maskPaint)
         }finally{paint.alpha=255;c.restoreToCount(layer)}
     }
-    fun background(c:NativeCanvas,screenW:Float,screenH:Float,x:Float,y:Float,w:Float,h:Float,k:FullscreenMotionClock,moving:Boolean,mode:FullscreenArtMode,o:FullscreenMotionOptions,regen:Boolean,light:Boolean,socPercent:Int?){
+    fun background(c:NativeCanvas,screenW:Float,screenH:Float,x:Float,y:Float,w:Float,h:Float,k:FullscreenMotionClock,moving:Boolean,mode:FullscreenArtMode,o:FullscreenMotionOptions,regen:Boolean,light:Boolean,socPercent:Int?,temporaryStop:Boolean){
         paint.isAntiAlias=true;paint.isFilterBitmap=true
         val groundY=(y+h*.965f).coerceAtMost(screenH-1f)
-        val cyan=if(regen)0xff25c999.toInt() else if(light)0xff227bab.toInt() else 0xff69d3f7.toInt()
         val neon=if(light)0xff16886f.toInt() else 0xff35d8b0.toInt()
         val strength=o.intensity.coerceIn(0,100)/100f
         // Stable contact shadow even when stopped. Softly layered ellipses respect perspective.
@@ -286,49 +343,36 @@ private class FullscreenArtPainter {
             c.drawOval(temp,paint)
         }
         if(mode==FullscreenArtMode.RIDE&&moving&&o.background&&strength>0f){
-            val v=FullscreenKinematics.intensity(k.speed)*strength
-            if(v>0f){
-                val phase=k.road.toFloat()
-                val horizon=y+h*.62f
-                // Lane projections run beneath, not across the data columns.
-                paint.strokeWidth=maxOf(1f,w*.002f)
-                color(cyan,.09f*v)
-                val left=x-w*.09f;val right=x+w*1.09f
-                c.drawLine(x+w*.36f,horizon,left,groundY,paint)
-                c.drawLine(x+w*.66f,horizon,right,groundY,paint)
-                for(i in 0..8){
-                    val d=((i/9f+phase)%1f)
-                    val depth=d*d
-                    val lineY=horizon+(groundY-horizon)*depth
-                    val half=w*(.16f+.43f*depth)
-                    color(cyan,(.025f+.12f*depth)*v)
-                    paint.strokeWidth=maxOf(1f,w*(.001f+.003f*depth))
-                    c.drawLine(x+w*.5f-half,lineY,x+w*.5f+half,lineY,paint)
-                }
-                for(i in 0..9){
-                    val p=((i*.137f+phase)%1f)
-                    val row=i%3
-                    val start=x-w*.07f+p*w*1.10f
-                    val lineEnd=(start+w*(.055f+.22f*v)).coerceAtMost(right)
-                    val lineY=groundY-(.045f+row*.13f)*h
-                    color(cyan,.05f+v*.15f)
-                    paint.strokeWidth=maxOf(1f,w*.002f)
-                    if(lineEnd>start)c.drawLine(start,lineY,lineEnd,lineY,paint)
-                }
-            }
+            // A separate native painter only affects the central vehicle zone.
+            // Body, wheels, fixed shadow and dashboard remain independent.
+            rideBackground.draw(c,x,y,w,h,k,rideProfile.update(k.speed,o.intensity,true),light,regen)
         }
         val charge=mode==FullscreenArtMode.CHARGING||mode==FullscreenArtMode.PAUSED||mode==FullscreenArtMode.FULL
-        val standby=mode==FullscreenArtMode.STANDBY
+        val standby=mode==FullscreenArtMode.STANDBY||(temporaryStop&&mode==FullscreenArtMode.RIDE&&!moving)
         val fraction=socPercent?.takeIf{it in 0..100}?.div(100f)
         if((charge||standby)&&strength>0f){
             val phase=if(moving)k.glow.toFloat() else 0f
-            val alpha=if(mode==FullscreenArtMode.PAUSED).26f else if(mode==FullscreenArtMode.FULL).58f else .42f
+            val alpha=if(temporaryStop).20f else if(mode==FullscreenArtMode.PAUSED).26f else if(mode==FullscreenArtMode.FULL).58f else .42f
             val glow=if(moving)(.8f+.2f*sin(phase*2f*PI).toFloat()) else .85f
             paint.style=Paint.Style.STROKE;paint.strokeWidth=maxOf(1f,w*.009f)
             temp.set(x+w*.08f,groundY-h*.045f,x+w*.94f,groundY+h*.042f)
             color(neon,if(charge)alpha*strength*.26f else alpha*strength*glow)
             c.drawOval(temp,paint)
             if(charge){
+                // Six low-opacity rising energy particles, independent of SOC
+                // values. Only confirmed active charging may move them; pause,
+                // complete and stale data use the existing static charge theme.
+                if(mode==FullscreenArtMode.CHARGING&&moving){
+                    paint.style=Paint.Style.FILL
+                    for(i in 0..5){
+                        val progress=(phase+i*.381966f)%1f
+                        val px=x+w*(if(i%2==0).09f+.048f*(i/2) else .91f-.048f*(i/2))
+                        val py=groundY-h*(.03f+.31f*progress)
+                        color(neon,.56f*strength*FullscreenKinematics.loopFade(progress))
+                        c.drawCircle(px,py,maxOf(1f,w*.006f*(1f-progress*.35f)),paint)
+                    }
+                    paint.style=Paint.Style.STROKE
+                }
                 when(o.chargeTheme){
                     FullscreenChargeTheme.RING->{
                         if(fraction!=null&&fraction>0f){

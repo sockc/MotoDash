@@ -12,7 +12,7 @@ def report(rid):
         rows.append(dict(id=j["id"],name=j["name"],conclusion=j["conclusion"],seconds=seconds(j["started_at"],j["completed_at"]),steps=[dict(name=s["name"],seconds=seconds(s.get("started_at"),s.get("completed_at")),conclusion=s.get("conclusion")) for s in j.get("steps",[])]))
     complete=all(j["completed_at"] for j in jobs)
     return dict(run_id=rid,all_jobs_completed=complete,gate_wall_seconds=seconds(min(j["started_at"] for j in jobs if j["started_at"]),max(j["completed_at"] for j in jobs if j["completed_at"])) if complete else None,runner_seconds=sum(x["seconds"] or 0 for x in rows),jobs=rows)
-before=report(53271701718);after=report(int(os.environ["GITHUB_RUN_ID"]))
+before=report(53282548046);after=report(int(os.environ["GITHUB_RUN_ID"]))
 change=None if not (before["gate_wall_seconds"] and after["gate_wall_seconds"]) else round(before["gate_wall_seconds"]-after["gate_wall_seconds"],2)
 r=dict(baseline=before,current=after,gate_wall_seconds_saved=change,notes="Observed earliest job start to final CI gate completion, excludes timing-report job; runner seconds are separate from elapsed wall time. Failed/skipped gates not equivalent acceptance.")
 pathlib.Path("ci-timing.json").write_text(json.dumps(r,indent=2)+"\n")

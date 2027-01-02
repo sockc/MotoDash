@@ -1,61 +1,34 @@
 #!/usr/bin/env python3
 import subprocess
-BASE="b974e6a4167bf9284ff00fa50c6f7f74a8c1bfc5"
+BASE="964df52d602784879bacffd4b920a981390ca184"
 subprocess.run(["git","merge-base","--is-ancestor",BASE,"HEAD"],check=True)
 paths=set(subprocess.check_output(["git","diff","--name-only",BASE,"HEAD"],text=True).splitlines())
 # Exact allowlist: all collection, protocol, store, asset capture, cloud/control,
 # service, history and Android Auto Surface implementation files must remain unchanged.
 allowed={
-    '.github/workflows/v0.38-rc2.yml',
+    '.github/workflows/v0.38-rc3.yml',
     'app/build.gradle.kts',
-    'app/src/androidTest/java/com/sockc/motodash/AnimationSettingsUiTest.kt',
     'app/src/androidTest/java/com/sockc/motodash/FullscreenMotionSettingsTest.kt',
-    'app/src/androidTest/java/com/sockc/motodash/HomeAppearanceBackupTest.kt',
+    'app/src/androidTest/java/com/sockc/motodash/VehicleFullscreenLayoutTest.kt',
     'app/src/androidTest/java/com/sockc/motodash/VehicleFullscreenPerformanceTest.kt',
-    'app/src/androidTest/java/com/sockc/motodash/VehicleFullscreenRenderTest.kt',
-    'app/src/androidTest/java/com/sockc/motodash/VehicleFullscreenUiTest.kt',
     'app/src/main/java/com/sockc/motodash/FullscreenKinematics.kt',
-    'app/src/main/java/com/sockc/motodash/FullscreenMotionOptions.kt',
+    'app/src/main/java/com/sockc/motodash/FullscreenRidingBackground.kt',
     'app/src/main/java/com/sockc/motodash/HomeVehicleAppearance.kt',
-    'app/src/main/java/com/sockc/motodash/SurfaceAnimationSettings.kt',
     'app/src/main/java/com/sockc/motodash/VehicleFullscreen.kt',
     'app/src/main/java/com/sockc/motodash/VehicleFullscreenArt.kt',
-    'app/src/main/res/drawable-nodpi/fx_motion_body.png',
-    'app/src/main/res/drawable-nodpi/fx_motion_front_hub.png',
-    'app/src/main/res/drawable-nodpi/fx_motion_front_hub_mask.png',
-    'app/src/main/res/drawable-nodpi/fx_motion_front_hub_texture.png',
-    'app/src/main/res/drawable-nodpi/fx_motion_front_tire.png',
-    'app/src/main/res/drawable-nodpi/fx_motion_front_tire_mask.png',
-    'app/src/main/res/drawable-nodpi/fx_motion_front_tire_texture.png',
-    'app/src/main/res/drawable-nodpi/fx_motion_occlusion.png',
-    'app/src/main/res/drawable-nodpi/fx_motion_rear_hub.png',
-    'app/src/main/res/drawable-nodpi/fx_motion_rear_hub_mask.png',
-    'app/src/main/res/drawable-nodpi/fx_motion_rear_hub_texture.png',
-    'app/src/main/res/drawable-nodpi/fx_motion_rear_tire.png',
-    'app/src/main/res/drawable-nodpi/fx_motion_rear_tire_mask.png',
-    'app/src/main/res/drawable-nodpi/fx_motion_rear_tire_texture.png',
     'app/src/test/java/com/sockc/motodash/FullscreenKinematicsTest.kt',
-    'app/src/test/java/com/sockc/motodash/HomeAppearancePolicyTest.kt',
-    'app/src/test/java/com/sockc/motodash/VehicleFullscreenMotionTest.kt',
-    'docs/v0.38-rc2-ci.md',
-    'scripts/rc38_assets/README.md',
-    'scripts/rc38_assets/asset-sha256.txt',
-    'scripts/rc38_assets/check_rotations.py',
-    'scripts/rc38_assets/generate_fx_layers.py',
-    'scripts/rc38_assets/rotation-test.txt',
-    'scripts/rc38_ci/api35-classes.txt',
+    'docs/RC3_FULLSCREEN_ACCEPTANCE.md',
+    'docs/v0.38-rc3-ci.md',
     'scripts/rc38_ci/fullscreen.sh',
     'scripts/rc38_ci/history.json',
     'scripts/rc38_ci/history.py',
-    'scripts/rc38_ci/instrument.sh',
+    'scripts/rc38_ci/layout_comparison.py',
     'scripts/rc38_ci/navigation.sh',
-    'scripts/rc38_ci/sdk.sh',
     'scripts/rc38_ci/test_history.py',
     'scripts/rc38_ci/timing.py',
     'scripts/rc38_ci/verify_current.py',
-    'scripts/rc38_ci/verify_history.py',
     'scripts/rc38_ci/verify_scope.py',
- }
-if unexpected:=paths-allowed: raise SystemExit("Unexpected RC2 source scope: "+repr(sorted(unexpected)))
-if not paths: raise SystemExit("RC2 diff empty")
-print(f"PASS exact RC2 source scope: {len(paths)} files")
+}
+if unexpected:=paths-allowed: raise SystemExit("Unexpected RC3 source scope: "+repr(sorted(unexpected)))
+if not paths: raise SystemExit("RC3 diff empty")
+print(f"PASS exact RC3 source scope: {len(paths)} files")

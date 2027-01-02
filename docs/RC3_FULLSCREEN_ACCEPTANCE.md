@@ -1,0 +1,23 @@
+# V0.38 RC3 fullscreen render evidence
+
+RC2 comparison source: exact RC2 run 53282548046, artifact 18459697002. The artifact contains 16 actual simulator PNGs, a 25-phase performance report (PASS), and an H.264 demo MP4 of 57.840622 s/1168 frames. FFprobe identifies the recording stream as **320×640 portrait**, not landscape; decoded sample frames show a letterboxed landscape dashboard occupying only the middle band, and later blank/screen-off frames. This is an actual recording limitation, even though the simulator UI itself is landscape.
+
+Selected RC2 standard quality measured renderer results (emulator, not a physical vehicle):
+- 10 km/h: 29.1 FPS / 0.114094 ms renderer draw P95.
+- 30 km/h: 29.8 FPS / 0.104784 ms.
+- 50 km/h: 29.1 FPS / 0.106849 ms.
+- 80 km/h: 29.8 FPS / 0.111617 ms.
+- High-frequency display inputs: 25.8 FPS / 0.141956 ms.
+- AA display-state fixture (does not connect a head unit): 29.7 FPS / 0.098055 ms.
+
+RC3 must export independently measured Window FrameMetrics and actual renderer CPU/frame metrics, including sampled process heap/native/PSS, cache size/decode reuse, active resource release and new per-effect draw counters. The additional concurrent native AA software Canvas-render workload is explicitly a synthetic rendering-pressure fixture, not a physical AA connection or measured CarAppService/registered Surface.
+
+`VehicleFullscreenPerformanceTest#actualFullscreenDemonstration` is a clean, uninterrupted actual-screen sequence. On an emulator with recording enabled it emits a ready file **after** a landscape screenshot is available. The host should then start landscape screenrecord and create the start marker; the test emits phase offsets and PNG frame pairs. The background-only phase disables wheel animation explicitly to test that real changing screen pixels are not just rotating wheel pixels. Simulated displayed speeds and SOC are not written into BLE/GPS collectors or history. The recording test is not used as the performance benchmark. Physical vehicle/BMS/AA acceptance remains NOT_TESTED.
+
+Export paths under debug app private files:
+- `fullscreen-performance.json`
+- `fullscreen-recording-run.json`
+- `rc3-demo-ready.png`, `rc3-demo-<phase>-a.png`, `rc3-demo-<phase>-b.png`
+- Markers: `fullscreen-demo-ready`, `fullscreen-demo-start` (temporary; removed after test).
+
+No RC3 measurements are claimed here before the actual RC3 CI run.
