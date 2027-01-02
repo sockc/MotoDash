@@ -137,7 +137,7 @@ private suspend fun saveControlDiagnostic(c:android.content.Context,b:NiuCloudBi
     val read=stateMap[b.generation]
     val bindingVerified=read?.authPaused!=true
     val currentRead=read?.read?.takeIf{r->receipts==null||(r.reportAt?:0L)>=receipts.at}
-    val run=runDisplay?:rememberVehicleRunDisplay(b,currentRead,read?.cached!=false,receipts,data.d)
+    val run=runDisplay?:rememberVehicleRunDisplay(b,currentRead,read?.vehicleEvidenceUncertain!=false,receipts,data.d)
     val badge=NiuPowerBadge(run.actualPower,run.state.title,run.historical,run.state)
     val power=badge.actual
     val work=rememberCoroutineScope()

@@ -27,7 +27,11 @@ internal object VehicleRunPolicy{
         fun localAt(at:Long?)=at?.takeIf{it>0&&it<=e.now}?.let{e.wall-(e.now-it)}
         val r=e.cloud?.takeIf{e.scoped}
         val at=r?.reportAt?.takeIf{it in 1..e.wall}
-        val cloudFresh=!e.cached&&r?.online==true&&at?.let{e.wall-it<=30_000L}==true
+        val recentCloud=r?.online==true&&at?.let{e.wall-it<=30_000L}==true
+        val cloudFresh=recentCloud&&!e.cached&&r?.vehicleEvidenceUncertain!=true
+        // A recent charging indication remains a reason to refuse control
+        // when the read is uncertain, not evidence of live charging.
+        val uncertainCharge=recentCloud&&!cloudFresh&&r?.charging==true
         val raw=speed(e.raw,e.rawAt);val gps=speed(e.gps,e.gpsAt)
         val nativeMoving=raw?.let{it>=2}==true||e.rideMotion
         val gpsMoving=gps?.let{it>=3}==true
@@ -35,11 +39,12 @@ internal object VehicleRunPolicy{
         val recentMotion=e.raw?.let{it>=2&&fresh(e.rawAt,30_000)}==true
         val charging=e.charge||(cloudFresh&&r?.charging==true)||(e.cloudChargeVisual&&e.cloudChargeAt?.let{e.wall-it in 0L until HomeCloudChargePolicy.FRESH_MS}==true)
         fun out(state:VehicleRunState,reason:String,source:String,stamp:Long?,confidence:String,blocked:Boolean)=VehicleRunDisplay(state,reason,source,stamp,confidence,blocked)
-        if(e.pending)return out(VehicleRunState.CONTROL_PENDING,"未决操作不可重发","执行记录",null,"待核对",true).copy(pendingHazard=charging||nativeMoving||e.ride||gpsMoving||recentMotion||powerAid)
+        if(e.pending)return out(VehicleRunState.CONTROL_PENDING,"未决操作不可重发","执行记录",null,"待核对",true).copy(pendingHazard=charging||uncertainCharge||nativeMoving||e.ride||gpsMoving||recentMotion||powerAid)
         if((charging&&(nativeMoving||e.ride||gpsMoving))||(nativeMoving&&cloudFresh&&r?.acc==false))
             return out(VehicleRunState.UNKNOWN,"运动/充电或电源证据冲突","本地与云端",localAt(e.rawAt)?:at,"冲突",true)
         if(nativeMoving||e.ride)return out(VehicleRunState.RIDING,if(nativeMoving)"可信移动证据" else "活动骑行会话",if(nativeMoving)"本地速度" else "本地会话",localAt(e.rawAt),"已确认",true).copy(motionConfirmed=nativeMoving)
         if(charging)return out(VehicleRunState.CHARGING,if(e.charge)"活动充电会话" else "云端上报充电",if(e.charge)"本地会话" else "云端",if(e.charge)localAt(e.currentAt) else at?:e.cloudChargeAt,if(e.charge)"已确认" else "云端上报",true)
+        if(uncertainCharge)return out(VehicleRunState.UNKNOWN,"近期充电上报尚未核验","云端历史",at,"待确认",true)
         if(gpsMoving||raw?.let{it>0}==true||recentMotion||powerAid)
             return out(VehicleRunState.UNKNOWN,"移动或充电辅助证据尚未解除","本地辅助",localAt(e.rawAt?:e.gpsAt?:e.currentAt),"待确认",true)
         if(cloudFresh&&r?.acc!=null)return out(if(r.acc)VehicleRunState.ON else VehicleRunState.OFF,
@@ -82,5 +87,5 @@ internal object VehicleRunPolicy{
         evidence?.chargeAwaitingObservation==true||evidence?.chargePaused==true||evidence?.motion in setOf(SmartHomeMotion.MOVING,SmartHomeMotion.POSSIBLE_MOVING)
     val cloudChargeAllowed=current?.authPaused!=true&&HomeCloudChargePolicy.eligible(data.cloudCharge,data.cloudScope,System.currentTimeMillis(),
         NiuCloudPolicy.blocks(data.d,data.battery!=null,target)||evidence?.bmsLive==true||evidence?.bmsConnected==true,localConflict)
-    return rememberVehicleRunDisplay(b,current?.read,current?.cached!=false,receipt,data.d,evidence,data.cloudCharge,cloudChargeAllowed)
+    return rememberVehicleRunDisplay(b,current?.read,current?.vehicleEvidenceUncertain!=false,receipt,data.d,evidence,data.cloudCharge,cloudChargeAllowed)
 }

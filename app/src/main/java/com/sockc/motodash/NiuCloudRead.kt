@@ -122,6 +122,16 @@ internal data class NiuCloudRead(val cloudVehicle:String,val model:String,val re
     val lastRideDistanceM:Double?=null,val lastRideDurationSeconds:Long?=null){
     fun compartment(slot:String)=if(slot=="A")a else if(slot=="B")b else null
     fun snapshotSocAt(slot:String)=compartment(slot)?.reportedAt?:reportAt
+    /** A newer HTTP query can carry an older server snapshot. Compare the
+     * independent evidence clocks, never substitute query time for reporting. */
+    fun regresses(previous:NiuCloudRead):Boolean{
+        fun older(next:Long?,prior:Long?)=next!=null&&prior!=null&&next<prior
+        return queryAt<previous.queryAt||older(reportAt,previous.reportAt)||
+            older(a?.reportedAt,previous.a?.reportedAt)||older(b?.reportedAt,previous.b?.reportedAt)||
+            older(mileageReportedAt,previous.mileageReportedAt)||older(mileageQueriedAt,previous.mileageQueriedAt)
+    }
+    val upstreamDegraded get()=serverRefreshError in setOf("upstream_retry","upstream_unavailable")
+    val vehicleEvidenceUncertain get()=serverRefreshing==true||serverRefreshError!=null
     fun encode():JSONObject{
         fun slot(x:NiuCloudCompartment?)=x?.let{JSONObject().put("connected",it.connected?:JSONObject.NULL).put("soc",it.soc?:JSONObject.NULL).put("reportedAt",it.reportedAt?:JSONObject.NULL)}?:JSONObject.NULL
         return JSONObject().put("schema",1).put("vehicle",cloudVehicle).put("model",model).put("vehicleReportedAt",reportAt?:JSONObject.NULL)
@@ -341,7 +351,9 @@ internal object NiuCloudClient{
 internal data class NiuCloudRuntimeState(val read:NiuCloudRead?=null,val requests:Int=0,val failures:Int=0,val streak:Int=0,
     val lastError:String?=null,val nextElapsed:Long=0,val busy:Boolean=false,val rejected:Int=0,val authPaused:Boolean=false,val ticket:Long=0,
     val bindingRequests:Int=0,val manualRequests:Int=0,val automaticRequests:Int=0,val cached:Boolean=false,val successElapsed:Long?=null,
-    val responseMs:Long?=null,val refreshPending:Boolean=false,val pendingCount:Int=0,val coalesced:Int=0,val retryNotBefore:Long?=null)
+    val responseMs:Long?=null,val refreshPending:Boolean=false,val pendingCount:Int=0,val coalesced:Int=0,val retryNotBefore:Long?=null){
+    val vehicleEvidenceUncertain get()=cached||authPaused||refreshPending||streak>0||lastError!=null||read?.vehicleEvidenceUncertain==true
+}
 /** Private, display-only cache; binding generation, installation witness, cloud identity and compartment
  * must all match. Never restored by ordinary configuration backup or read by collectors. */
 internal object NiuCloudCache {
@@ -385,7 +397,8 @@ internal object NiuCloudCache {
                 // regress newer evidence or shorten the newer request's server hold.
                 if(old?.optBoolean("authPaused",false)==true)return@ifCurrent false
                 val oldQuery=oldRead?.optLong("queriedAt",0L)?:0L
-                if((old?.optInt("requests",0)?:0)>s.requests||r!=null&&oldQuery>r.queryAt)return@ifCurrent false
+                val oldSnapshot=oldRead?.let{runCatching{NiuCloudRead.parse(it.toString(),System.currentTimeMillis())}.getOrNull()}
+                if((old?.optInt("requests",0)?:0)>s.requests||r!=null&&(oldQuery>r.queryAt||oldSnapshot?.let(r::regresses)==true))return@ifCurrent false
             }
             val wall=System.currentTimeMillis()
             val j=JSONObject().put("witness",b.scope.witness).put("generation",b.generation).put("cloud",b.cloudVehicle).put("slot",b.slot)
@@ -426,9 +439,11 @@ internal object NiuCloudRuntime{
     suspend fun seed(c:Context,b:NiuCloudBinding,r:NiuCloudRead,attempts:Int=1,failures:Int=0){
         if(r.cloudVehicle!=b.cloudVehicle)return
         val now=SystemClock.elapsedRealtime()
-        val pending=r.serverRefreshing==true||r.serverRefreshError=="refresh_pending"
-        update(b){it.copy(read=r,requests=attempts,bindingRequests=attempts,failures=failures,
-            nextElapsed=now+(if(pending)NiuCloudPolicy.pendingDelaySeconds(r.responseRetryAfter,1)else b.interval)*1000L,
+        val degraded=r.upstreamDegraded
+        val pending=!degraded&&(r.serverRefreshing==true||r.serverRefreshError=="refresh_pending")
+        val wait=if(degraded)NiuCloudPolicy.delaySeconds(1,r.responseRetryAfter) else if(pending)NiuCloudPolicy.pendingDelaySeconds(r.responseRetryAfter,1)else b.interval
+        update(b){it.copy(read=r,requests=attempts,bindingRequests=attempts,failures=failures+(if(degraded)1 else 0),streak=if(degraded)1 else 0,
+            lastError=if(degraded)"上游暂不可用 · 等待退避" else null,nextElapsed=now+wait*1000L,
             successElapsed=now,refreshPending=pending,pendingCount=if(pending)1 else 0,responseMs=r.clientResponseMs,
             retryNotBefore=r.responseRetryAfter?.coerceIn(1,3600)?.let{now+it*1000L})}
         withContext(Dispatchers.IO){NiuCloudCache.save(c,b,get(b))}
@@ -508,8 +523,12 @@ internal object NiuCloudRuntime{
         val ticket=reserve(b,manual)?:return
         try{
             val r=fetcher()
-            if(r.cloudVehicle!=b.cloudVehicle){
+            if(r.cloudVehicle!=b.cloudVehicle||r.serverRefreshError=="vehicle_changed"){
                 invalidate(c,b,ticket,"云端车辆已变化 · 需重新确认",r.clientResponseMs,true)
+                return
+            }
+            if(r.serverRefreshError=="upstream_auth"){
+                invalidate(c,b,ticket,"认证或授权失效",r.clientResponseMs,false)
                 return
             }
             currentCoroutineContext().ensureActive()
@@ -519,11 +538,14 @@ internal object NiuCloudRuntime{
             }
             finish(b,ticket){s->
                 val now=SystemClock.elapsedRealtime()
-                val pending=r.serverRefreshing==true||r.serverRefreshError=="refresh_pending"
+                val degraded=r.upstreamDegraded
+                val pending=!degraded&&(r.serverRefreshing==true||r.serverRefreshError=="refresh_pending")
                 val count=if(pending)(s.pendingCount+1).coerceAtMost(1_000_000) else 0
-                val older=s.read?.let{r.queryAt<it.queryAt}==true
-                val wait=(if(pending)NiuCloudPolicy.pendingDelaySeconds(r.responseRetryAfter,count)else b.interval)*1000L
-                s.copy(read=if(older)s.read else r,streak=0,lastError=if(older)"服务器返回较旧快照 · 保留当前记录" else null,
+                val older=s.read?.let(r::regresses)==true
+                val streak=if(degraded)(s.streak+1).coerceAtMost(1_000_000) else 0
+                val wait=(if(degraded)NiuCloudPolicy.delaySeconds(streak,r.responseRetryAfter) else if(pending)NiuCloudPolicy.pendingDelaySeconds(r.responseRetryAfter,count)else b.interval)*1000L
+                s.copy(read=if(older)s.read else r,streak=streak,failures=s.failures+(if(degraded)1 else 0),
+                    lastError=when{older->"服务器返回较旧上报或快照 · 保留当前记录";degraded->"上游暂不可用 · 等待退避";else->null},
                     nextElapsed=now+wait,busy=false,cached=if(older)s.cached else false,successElapsed=now,
                     refreshPending=pending,pendingCount=count,responseMs=r.clientResponseMs,rejected=s.rejected+(if(older)1 else 0),
                     retryNotBefore=r.responseRetryAfter?.coerceIn(1,3600)?.let{now+it*1000L})
@@ -556,7 +578,7 @@ internal object NiuCloudRuntime{
         val r=state.read?.takeIf{it.cloudVehicle==binding.cloudVehicle}?:return null
         // An async refresh, failed query or upstream retry can retain a SOC snapshot,
         // but cannot animate charging as if its old state had been observed again.
-        val uncertain=state.cached||state.refreshPending||state.streak>0||state.lastError!=null||r.serverRefreshing==true||r.serverRefreshError!=null
+        val uncertain=state.vehicleEvidenceUncertain
         return HomeCloudPresentation(soc(binding,state),HomeCloudCharge(binding.scope,r.charging,r.online,r.reportAt,r.queryAt,uncertain))
     }
     fun soc(b:NiuCloudBinding?,s:NiuCloudRuntimeState?):HomeCloudSoc?{

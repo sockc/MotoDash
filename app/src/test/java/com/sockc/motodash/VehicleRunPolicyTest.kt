@@ -34,6 +34,17 @@ class VehicleRunPolicyTest{
         assertTrue(VehicleRunPolicy.decide(e.copy(pending=true,charge=true)).pendingHazard)
         assertTrue(VehicleRunPolicy.decide(e.copy(raw=10.0,rawAt=5000)).blocksControl)
     }
+    @Test fun upstreamUncertainNeverConfirmsPowerAndRecentChargeStillBlocks(){
+        for(read in listOf(r.copy(serverRefreshing=true),r.copy(serverRefreshError="upstream_retry"))){
+            val state=VehicleRunPolicy.decide(e.copy(cloud=read))
+            assertEquals(VehicleRunState.HISTORICAL_ON,state.state)
+            assertNull(state.actualPower)
+            val charging=VehicleRunPolicy.decide(e.copy(cloud=read.copy(charging=true)))
+            assertEquals(VehicleRunState.UNKNOWN,charging.state);assertTrue(charging.blocksControl)
+            assertTrue(VehicleRunPolicy.decide(e.copy(cloud=read.copy(charging=true),pending=true)).pendingHazard)
+        }
+        assertEquals(VehicleRunState.HISTORICAL_ON,VehicleRunPolicy.decide(e.copy(cached=true)).state)
+    }
     @Test fun visualChargeHasSeparateAgeAndMotionRequiresActualEvidence(){
         val old=e.copy(wall=581_000,cloudChargeVisual=true,cloudChargeAt=100_000)
         assertEquals(VehicleRunState.CHARGING,VehicleRunPolicy.decide(old).state)

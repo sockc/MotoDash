@@ -131,6 +131,41 @@ class NiuCloudCachePerfTest{
         }
     }
 
+    @Test fun newerQueryWithOlderVehicleOrBatteryReportCannotReplaceGoodSnapshot(){
+        runBlocking{
+            val c=context();val b=binding()
+            try{
+                assertTrue(NiuCloudStore.save(c,b))
+                val old=snapshot(b).let{it.copy(a=it.a!!.copy(reportedAt=it.reportAt))}
+                NiuCloudRuntime.seed(c,b,old)
+                val staleReport=old.copy(queryAt=old.queryAt+100,reportAt=old.reportAt!!-1000,a=old.a!!.copy(soc=10))
+                NiuCloudRuntime.request(c,b,{true},manual=true){staleReport}
+                assertEquals(old,state(b).read);assertEquals(1,state(b).rejected)
+                assertTrue(state(b).vehicleEvidenceUncertain)
+                val staleBattery=old.copy(queryAt=old.queryAt+200,a=old.a!!.copy(soc=11,reportedAt=old.a!!.reportedAt!!-1000))
+                NiuCloudRuntime.request(c,b,{true},manual=true){staleBattery}
+                assertEquals(old,state(b).read);assertEquals(2,state(b).rejected)
+                NiuCloudCache.save(c,b,state(b).copy(read=staleBattery))
+                assertEquals(78,NiuCloudCache.restore(c,b)?.read?.a?.soc)
+            }finally{cleanup(c,b)}
+        }
+    }
+    @Test fun successfulHttpWithUpstreamErrorHonorsRetryAndKeepsEvidenceUncertain(){
+        runBlocking{
+            val c=context();val b=binding()
+            try{
+                assertTrue(NiuCloudStore.save(c,b))
+                val old=snapshot(b);NiuCloudRuntime.seed(c,b,old)
+                NiuCloudRuntime.request(c,b,{true},manual=true){old.copy(serverRefreshError="upstream_retry",responseRetryAfter=120)}
+                val s=state(b)
+                assertEquals(1,s.streak);assertEquals(1,s.failures)
+                assertTrue(s.vehicleEvidenceUncertain);assertTrue(NiuCloudRuntime.due(b,true)>100_000L)
+                assertFalse(HomeCloudChargePolicy.eligible(NiuCloudRuntime.presentation(b,s)!!.charge,b.scope,System.currentTimeMillis(),false,false))
+                NiuCloudRuntime.clear(b);NiuCloudRuntime.restore(c,b)
+                assertTrue(state(b).vehicleEvidenceUncertain);assertTrue(NiuCloudRuntime.due(b,true)>100_000L)
+            }finally{cleanup(c,b)}
+        }
+    }
     @Test fun lateResultAfterAdmissionLossCannotReplaceCache(){
         runBlocking{
             val c=context();val b=binding()

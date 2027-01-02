@@ -237,6 +237,16 @@ internal fun cloudTotalKm(read:NiuCloudRead?)=read?.mileageTotalKm?:read?.mileag
     var interval by remember(binding){mutableStateOf((binding?.interval?:60).toString())}
     var note by remember(scope){mutableStateOf<String?>(null)}
     val work=rememberCoroutineScope()
+    // Display the shared monotonic cooldown locally; no network polling.
+    val manualHold by produceState(0L,binding,state,visible){
+        val b=binding?:return@produceState
+        while(visible){
+            value=NiuCloudRuntime.due(b,true)
+            if(value==0L||value==Long.MAX_VALUE)break
+            delay(minOf(value,1000L))
+        }
+        if(!visible)value=0L
+    }
     if(scope==null){
         Text("请先确认当前车辆与安装电池；旧版需保存原车和 BMS 连接。",fontSize=12.sp)
         return
@@ -274,16 +284,17 @@ internal fun cloudTotalKm(read:NiuCloudRead?)=read?.mileageTotalKm?:read?.mileag
         val source=when(shown.source){HomeHudSocSource.BMS->"BMS 实时";HomeHudSocSource.CLOUD->if(socStale)"云端历史/未知时间" else "云端";HomeHudSocSource.HISTORY->"BMS 历史";HomeHudSocSource.NONE->"无有效电量"}
         val control=binding?.let{rememberControlLocal(it)}
         val cloudCharge=NiuCloudRuntime.presentation(binding,state)?.charge
-        val run=rememberVehicleRunDisplay(binding,read,state?.cached!=false,control?.receipt,d,cloudCharge=cloudCharge,
+        val run=rememberVehicleRunDisplay(binding,read,state?.vehicleEvidenceUncertain!=false,control?.receipt,d,cloudCharge=cloudCharge,
             cloudChargeAllowed=HomeCloudChargePolicy.eligible(cloudCharge,scope,System.currentTimeMillis(),blocked,NiuControlPolicy.localConflict(d,SystemClock.elapsedRealtime(),VehicleMotion.assess(SystemClock.elapsedRealtime()).possibleMotion())))
         NiuCloudVehicleSummary(read,state?.cached==true,binding?.slot,shown.percent,source,binding!=null,run)
         if(shown.source==HomeHudSocSource.BMS)Text("BMS 更新：${cloudClock(System.currentTimeMillis()-(SystemClock.elapsedRealtime()-d.batteryAt).coerceAtLeast(0))}",fontSize=11.sp)
         if(shown.source==HomeHudSocSource.HISTORY)Text("BMS 历史采样：${cloudClock(older?.capturedAt)}",fontSize=11.sp)
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
             Button({showEditor=true},enabled=allowed,modifier=Modifier.weight(1f).testTag("cloud-bind")){Text(if(binding==null)"绑定服务器" else "重新核验")}
-            OutlinedButton({refresh++},enabled=allowed&&binding!=null&&!manualRunning&&state?.busy!=true&&state?.authPaused!=true,modifier=Modifier.weight(1f).testTag("cloud-refresh")){Text(if(manualRunning||state?.busy==true)"查询中" else "刷新")}
+            OutlinedButton({refresh++},enabled=allowed&&binding!=null&&!manualRunning&&state?.busy!=true&&state?.authPaused!=true&&manualHold==0L,modifier=Modifier.weight(1f).testTag("cloud-refresh")){Text(if(manualRunning||state?.busy==true)"查询中" else "刷新")}
         }
         if(blocked)Text("BMS 优先 · 已暂停云端查询",fontSize=12.sp,color=MaterialTheme.colorScheme.primary)
+        else if(manualHold in 1L until Long.MAX_VALUE)Text("服务器退避 · "+((manualHold+999L)/1000L)+" 秒后可刷新",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.testTag("cloud-manual-hold"))
 
         if(state?.refreshPending==true)Text("服务器正在异步更新 · ${if(read!=null)"暂保留原快照" else "等待首个快照"}",fontSize=12.sp,color=MaterialTheme.colorScheme.tertiary,modifier=Modifier.testTag("cloud-refresh-pending"))
         Text("上次响应：${cloudDuration(state?.responseMs)}",fontSize=11.sp,modifier=Modifier.testTag("cloud-response-duration"))
@@ -310,7 +321,7 @@ internal fun cloudTotalKm(read:NiuCloudRead?)=read?.mileageTotalKm?:read?.mileag
             if(controlsExpanded)NiuControlSettings(binding,catalogRevision)
         }
         val next=if(state?.authPaused==true)"需重新授权/核验" else if(state==null||state.nextElapsed==0L)"—" else ((binding?.let{NiuCloudRuntime.due(it)}?:0L)/1000).toString()+" 秒"
-        val report=listOf("MotoDash 云端 RC7.3","电量来源：$source","查询次数：${state?.requests?:0}","绑定/测试：${state?.bindingRequests?:0}","手动：${state?.manualRequests?:0}","自动：${state?.automaticRequests?:0}","失败：${state?.failures?:0}","迟到/取消：${state?.rejected?:0}","重复请求合并：${state?.coalesced?:0}", "客户端上次响应：${cloudDuration(state?.responseMs)}","服务器更新中：${state?.refreshPending==true}",
+        val report=listOf("MotoDash V0.37 RC7 · 云端诊断","电量来源：$source","查询次数：${state?.requests?:0}","绑定/测试：${state?.bindingRequests?:0}","手动：${state?.manualRequests?:0}","自动：${state?.automaticRequests?:0}","失败：${state?.failures?:0}","迟到/取消：${state?.rejected?:0}","重复请求合并：${state?.coalesced?:0}", "客户端上次响应：${cloudDuration(state?.responseMs)}","服务器更新中：${state?.refreshPending==true}",
             "服务器缓存命中：${cloudFlag(read?.serverCacheHit,"是","否")}","服务器缓存时间：${cloudClock(read?.serverCachedAt)}","服务器缓存年龄：${cloudAge(read?.serverCachedAt)}","服务器更新状态：${cloudRefreshError(read?.serverRefreshError)}",
             "车辆上报时间：${cloudClock(read?.reportAt)}","电池独立上报时间：${cloudClock(read?.compartment(binding?.slot?:"A")?.reportedAt)}","查询时间：${cloudClock(read?.queryAt)}","数据年龄（电池上报或同车况快照）：${cloudAge(read?.snapshotSocAt(binding?.slot?:"A"))}",
             "最近错误：${state?.lastError?:"—"}","下一允许查询：$next","暂停原因：${if(blocked)"BMS 优先" else "详情页不自动刷新"}").joinToString("\n")
