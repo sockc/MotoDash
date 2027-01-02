@@ -27,7 +27,13 @@ class AssetLegacyRecoveryTest{
             AssetCaptureRegistry.register(db,gps,5000)
             assertNull(projection().currentPack(Dashboard()))
             AssetCaptureRegistry.register(db,bms,3000)
-            val view=projection()
+            val normal=projection()
+            assertEquals(setOf(bms.storageKey),normal.index.scopes.keys)
+            // Repository already filters out non-BMS scopes. Exercise the new
+            // projection-level fence independently with an overbroad index.
+            val view=normal.copy(index=AssetHistoryIndex(normal.index.scopes+mapOf(
+                vehicle.storageKey to ScopeWindow(vehicle,4000,null),
+                gps.storageKey to ScopeWindow(gps,5000,null)),emptyMap()))
             assertEquals(bms.storageKey,view.currentPack(Dashboard()))
             assertEquals(bms.storageKey,view.carPack(Dashboard()))
             for(other in listOf(vehicle,gps)){
