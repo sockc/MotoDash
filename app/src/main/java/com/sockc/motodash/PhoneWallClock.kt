@@ -8,24 +8,47 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 
-/** UI-only time invalidation. No network, polling, alarms, or background service. */
+/** All visible consumers share one main-thread receiver. No permanent listener,
+ * activity reference, network work, polling, alarms, or background service. */
+private object PhoneWallClockSource{
+    var revision by mutableLongStateOf(0L)
+        private set
+    private var users=0
+    private val receiver=object:BroadcastReceiver(){
+        override fun onReceive(context:Context?,intent:Intent?){revision++}
+    }
+    fun attach(context:Context):()->Unit{
+        val app=context.applicationContext
+        if(users==0){
+            val filter=IntentFilter().apply{
+                addAction(Intent.ACTION_TIME_CHANGED)
+                addAction(Intent.ACTION_TIMEZONE_CHANGED)
+                addAction(Intent.ACTION_DATE_CHANGED)
+            }
+            ContextCompat.registerReceiver(app,receiver,filter,ContextCompat.RECEIVER_NOT_EXPORTED)
+            revision++
+        }
+        users++
+        return {
+            check(users>0)
+            users--
+            if(users==0)app.unregisterReceiver(receiver)
+        }
+    }
+}
 @Composable internal fun rememberWallClockRevision():Long{
     val context=LocalContext.current
     val visible by MonitorService.phoneVisible.collectAsState()
-    var revision by remember{mutableLongStateOf(0L)}
     DisposableEffect(context,visible){
         if(!visible)return@DisposableEffect onDispose{}
-        val receiver=object:BroadcastReceiver(){
-            override fun onReceive(context:Context?,intent:Intent?){revision++}
-        }
-        val filter=IntentFilter().apply{
-            addAction(Intent.ACTION_TIME_CHANGED)
-            addAction(Intent.ACTION_TIMEZONE_CHANGED)
-            addAction(Intent.ACTION_DATE_CHANGED)
-        }
-        ContextCompat.registerReceiver(context,receiver,filter,ContextCompat.RECEIVER_NOT_EXPORTED)
-        revision++
-        onDispose{context.unregisterReceiver(receiver)}
+        val detach=PhoneWallClockSource.attach(context)
+        onDispose{detach()}
     }
-    return revision
+    return PhoneWallClockSource.revision
+}
+
+/** Read the clock in this composition scope and invalidate on system changes. */
+@Composable internal fun currentPhoneWallTime():Long{
+    rememberWallClockRevision()
+    return System.currentTimeMillis()
 }

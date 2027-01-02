@@ -136,8 +136,7 @@ internal fun cloudTotalKm(read:NiuCloudRead?)=read?.mileageTotalKm?:read?.mileag
     }
 }
 @Composable internal fun NiuCloudVehicleSummary(read:NiuCloudRead?,cached:Boolean,slot:String?,soc:Int?,source:String,bound:Boolean,run:VehicleRunDisplay?=null){
-    val now=System.currentTimeMillis()
-    val stale=rememberCloudTimestampStale(read?.reportAt,HomeHudSocPolicy.FRESH_MS,cached)
+    val stale=rememberCloudTimestampStale(read?.reportAt,HomeHudSocPolicy.FRESH_MS,cached,read?.queryAt)
     val historical=stale||run?.historical==true||run?.state==VehicleRunState.UNKNOWN
     val muted=MaterialTheme.colorScheme.onSurfaceVariant
     val color=if(historical)muted else MaterialTheme.colorScheme.onSurface
@@ -188,7 +187,7 @@ internal fun cloudTotalKm(read:NiuCloudRead?)=read?.mileageTotalKm?:read?.mileag
         }
         CloudSection("云端骑行统计"){
             val rideStamp=read?.mileageQueriedAt
-            val rideColor=if(rideStamp==null||now-rideStamp !in 0L..7_200_000L)muted else MaterialTheme.colorScheme.onSurface
+            val rideColor=if(rememberCloudTimestampStale(rideStamp,HomeHudSocPolicy.FRESH_MS,cached))muted else MaterialTheme.colorScheme.onSurface
             CloudMetricGrid(buildList{
                 add("累计里程" to cloudKm(cloudTotalKm(read)))
                 add("最近骑行距离" to cloudKm(read?.lastRideDistanceM?.div(1000.0)))
@@ -279,13 +278,14 @@ internal fun cloudTotalKm(read:NiuCloudRead?)=read?.mileageTotalKm?:read?.mileag
     Column(Modifier.fillMaxWidth().testTag("niu-cloud-details"),verticalArrangement=Arrangement.spacedBy(6.dp)){
         val soc=NiuCloudRuntime.soc(binding,state)
         val older=stored?.takeIf{!live&&it.first==pack}?.second?.takeIf{it.battery.family==d.bmsFamily}
-        val shown=HomeHudSocPolicy.select(raw?.soc,blocked,scope.vehicle,scope.battery,soc,older?.battery?.soc,older?.capturedAt,System.currentTimeMillis(),scope.witness.takeIf{scope.vehicle==null})
+        val wall=currentPhoneWallTime()
+        val shown=HomeHudSocPolicy.select(raw?.soc,blocked,scope.vehicle,scope.battery,soc,older?.battery?.soc,older?.capturedAt,wall,scope.witness.takeIf{scope.vehicle==null})
         val socStale=rememberHudSocStale(shown)
         val source=when(shown.source){HomeHudSocSource.BMS->"BMS 实时";HomeHudSocSource.CLOUD->if(socStale)"云端历史/未知时间" else "云端";HomeHudSocSource.HISTORY->"BMS 历史";HomeHudSocSource.NONE->"无有效电量"}
         val control=binding?.let{rememberControlLocal(it)}
         val cloudCharge=NiuCloudRuntime.presentation(binding,state)?.charge
         val run=rememberVehicleRunDisplay(binding,read,state?.vehicleEvidenceUncertain!=false,control?.receipt,d,cloudCharge=cloudCharge,
-            cloudChargeAllowed=HomeCloudChargePolicy.eligible(cloudCharge,scope,System.currentTimeMillis(),blocked,NiuControlPolicy.localConflict(d,SystemClock.elapsedRealtime(),VehicleMotion.assess(SystemClock.elapsedRealtime()).possibleMotion())))
+            cloudChargeAllowed=HomeCloudChargePolicy.eligible(cloudCharge,scope,wall,blocked,NiuControlPolicy.localConflict(d,SystemClock.elapsedRealtime(),VehicleMotion.assess(SystemClock.elapsedRealtime()).possibleMotion())))
         NiuCloudVehicleSummary(read,state?.cached==true,binding?.slot,shown.percent,source,binding!=null,run)
         if(shown.source==HomeHudSocSource.BMS)Text("BMS 更新：${cloudClock(System.currentTimeMillis()-(SystemClock.elapsedRealtime()-d.batteryAt).coerceAtLeast(0))}",fontSize=11.sp)
         if(shown.source==HomeHudSocSource.HISTORY)Text("BMS 历史采样：${cloudClock(older?.capturedAt)}",fontSize=11.sp)

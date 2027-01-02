@@ -45,24 +45,19 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
     val saved=data.snapshot
     val shown=live?:saved?.battery
     val target by MonitorService.hasConnectionTarget.collectAsState()
+    val wall=currentPhoneWallTime()
     val soc=HomeHudSocPolicy.select(live?.soc,NiuCloudPolicy.blocks(data.d,live!=null,target),data.vehicleId,data.batteryId,data.cloudSoc,
-        saved?.battery?.soc,saved?.capturedAt,System.currentTimeMillis(),data.cloudLegacyWitness)
+        saved?.battery?.soc,saved?.capturedAt,wall,data.cloudLegacyWitness)
     val isRiding=(scene==SmartHomeScene.RIDING||scene==SmartHomeScene.TEMPORARY_STOP)&&completed==null&&(evidence==null||evidence.rideActive)
     val isCharging=(scene==SmartHomeScene.CHARGING||scene==SmartHomeScene.CHARGE_PAUSED)&&completed==null&&(evidence==null||evidence.chargeActive||evidence.chargeAwaitingObservation)
     val flowing=scene==SmartHomeScene.CHARGING&&live?.current?.let{it<0}==true
     val appearance=rememberHomeAppearance(data.vehicleId)
     val config=appearance.config
     val chargeEvidence=data.cloudCharge
-    var cloudExpired by remember(chargeEvidence){mutableStateOf(false)}
-    LaunchedEffect(chargeEvidence){
-        val at=chargeEvidence?.vehicleReportedAt?:return@LaunchedEffect
-        val now=System.currentTimeMillis()
-        if(at in 1L..now)kotlinx.coroutines.delay((HomeCloudChargePolicy.FRESH_MS-(now-at)).coerceAtLeast(0L))
-        cloudExpired=true
-    }
+    val cloudExpired=rememberCloudTimestampStale(chargeEvidence?.vehicleReportedAt,HomeCloudChargePolicy.FRESH_MS,chargeEvidence?.cached!=false,chargeEvidence?.queriedAt)
     val localConflict=data.d.aaConnected||data.d.recording||isRiding||isCharging||evidence?.rideActive==true||evidence?.chargeActive==true||evidence?.chargeAwaitingObservation==true||evidence?.chargePaused==true||evidence?.motion in setOf(SmartHomeMotion.MOVING,SmartHomeMotion.POSSIBLE_MOVING)
     val run=runDisplay?:rememberHomeRunDisplay(data,evidence)
-    val cloudCharging=run.state==VehicleRunState.CHARGING&&!cloudExpired&&HomeCloudChargePolicy.eligible(chargeEvidence,data.cloudScope,System.currentTimeMillis(),NiuCloudPolicy.blocks(data.d,live!=null,target)||evidence?.bmsLive==true||evidence?.bmsConnected==true,localConflict)
+    val cloudCharging=run.state==VehicleRunState.CHARGING&&!cloudExpired&&HomeCloudChargePolicy.eligible(chargeEvidence,data.cloudScope,wall,NiuCloudPolicy.blocks(data.d,live!=null,target)||evidence?.bmsLive==true||evidence?.bmsConnected==true,localConflict)
     val admittedFx=HomeFxPolicy.mode(scene,evidence,live?.current,data.d.aaConnected)
     val fxMode=when(run.state){
         VehicleRunState.RIDING->admittedFx?.takeIf{it==HomeFxMode.RIDE&&run.motionConfirmed}

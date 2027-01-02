@@ -18,7 +18,7 @@ internal data class VehicleRunEvidence(
     val now:Long,val wall:Long,val raw:Double?=null,val rawAt:Long?=null,val gps:Double?=null,val gpsAt:Long?=null,
     val ride:Boolean=false,val charge:Boolean=false,val current:Double?=null,val currentAt:Long?=null,
     val cloud:NiuCloudRead?=null,val cached:Boolean=true,val scoped:Boolean=false,val pending:Boolean=false,
-    val cloudChargeVisual:Boolean=false,val cloudChargeAt:Long?=null,val rideMotion:Boolean=false
+    val cloudChargeVisual:Boolean=false,val cloudChargeAt:Long?=null,val rideMotion:Boolean=false,val cloudChargeQueriedAt:Long?=null
 )
 internal object VehicleRunPolicy{
     fun decide(e:VehicleRunEvidence):VehicleRunDisplay{
@@ -37,7 +37,7 @@ internal object VehicleRunPolicy{
         val gpsMoving=gps?.let{it>=3}==true
         val powerAid=e.current?.let{it.isFinite()&&it<0&&fresh(e.currentAt,2999)}==true
         val recentMotion=e.raw?.let{it>=2&&fresh(e.rawAt,30_000)}==true
-        val charging=e.charge||(cloudFresh&&r?.charging==true)||(e.cloudChargeVisual&&e.cloudChargeAt?.let{e.wall-it in 0L until HomeCloudChargePolicy.FRESH_MS}==true)
+        val charging=e.charge||(cloudFresh&&r?.charging==true)||(e.cloudChargeVisual&&e.cloudChargeQueriedAt!=null&&!cloudTimestampStale(e.cloudChargeAt,HomeCloudChargePolicy.FRESH_MS,false,e.wall,e.cloudChargeQueriedAt))
         fun out(state:VehicleRunState,reason:String,source:String,stamp:Long?,confidence:String,blocked:Boolean)=VehicleRunDisplay(state,reason,source,stamp,confidence,blocked)
         if(e.pending)return out(VehicleRunState.CONTROL_PENDING,"未决操作不可重发","执行记录",null,"待核对",true).copy(pendingHazard=charging||uncertainCharge||nativeMoving||e.ride||gpsMoving||recentMotion||powerAid)
         if((charging&&(nativeMoving||e.ride||gpsMoving))||(nativeMoving&&cloudFresh&&r?.acc==false))
@@ -75,7 +75,7 @@ internal object VehicleRunPolicy{
     val newer=read?.takeIf{receipt==null||(it.reportAt?:0L)>=receipt.at}
     return VehicleRunPolicy.decide(VehicleRunEvidence(now,System.currentTimeMillis(),native?.kmh,native?.at,gps?.kmh,gps?.at,
         ride||evidence?.rideActive==true,charge||evidence?.chargeActive==true,d.battery?.current?.takeIf{d.active},d.batteryAt,newer,cached,scoped,receipt?.unresolved==true,
-        cloudChargeAllowed,cloudCharge?.vehicleReportedAt,evidence?.rideActive==true&&evidence.motion==SmartHomeMotion.MOVING))
+        cloudChargeAllowed,cloudCharge?.vehicleReportedAt,evidence?.rideActive==true&&evidence.motion==SmartHomeMotion.MOVING,cloudCharge?.queriedAt))
 }
 
 @Composable internal fun rememberHomeRunDisplay(data:HomeData,evidence:SmartHomeEvidence?):VehicleRunDisplay{
@@ -86,7 +86,8 @@ internal object VehicleRunPolicy{
     val target by MonitorService.hasConnectionTarget.collectAsState()
     val localConflict=data.d.aaConnected||data.d.recording||evidence?.rideActive==true||evidence?.chargeActive==true||
         evidence?.chargeAwaitingObservation==true||evidence?.chargePaused==true||evidence?.motion in setOf(SmartHomeMotion.MOVING,SmartHomeMotion.POSSIBLE_MOVING)
-    val cloudChargeAllowed=current?.authPaused!=true&&HomeCloudChargePolicy.eligible(data.cloudCharge,data.cloudScope,System.currentTimeMillis(),
+    val wall=currentPhoneWallTime()
+    val cloudChargeAllowed=current?.authPaused!=true&&HomeCloudChargePolicy.eligible(data.cloudCharge,data.cloudScope,wall,
         NiuCloudPolicy.blocks(data.d,data.battery!=null,target)||evidence?.bmsLive==true||evidence?.bmsConnected==true,localConflict)
     return rememberVehicleRunDisplay(b,current?.read,current?.vehicleEvidenceUncertain!=false,receipt,data.d,evidence,data.cloudCharge,cloudChargeAllowed)
 }

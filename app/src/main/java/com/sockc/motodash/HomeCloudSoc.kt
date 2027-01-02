@@ -10,11 +10,11 @@ internal data class HomeCloudSoc(
     val reportedAt:Long?,val queriedAt:Long,val legacyWitness:String?=null,val cached:Boolean=false
 )
 internal enum class HomeHudSocSource { BMS, CLOUD, HISTORY, NONE }
-internal data class HomeHudSoc(val percent:Int?,val source:HomeHudSocSource,val at:Long?=null,val cached:Boolean=false){
+internal data class HomeHudSoc(val percent:Int?,val source:HomeHudSocSource,val at:Long?=null,val cached:Boolean=false,val queriedAt:Long?=null){
     /** Freshness is about the measurement/report, never the cloud query. */
     fun stale(now:Long):Boolean=when(source){
         HomeHudSocSource.BMS->false // caller supplies only fresh BMS frames
-        HomeHudSocSource.CLOUD->cached||at==null||at<=0||at>now||now-at>=HomeHudSocPolicy.FRESH_MS
+        HomeHudSocSource.CLOUD->cloudTimestampStale(at,HomeHudSocPolicy.FRESH_MS,cached,now,queriedAt)
         HomeHudSocSource.HISTORY->true
         HomeHudSocSource.NONE->true
     }
@@ -35,7 +35,7 @@ internal object HomeHudSocPolicy {
             (vehicle==null&&battery==null&&legacyWitness!=null&&cloud.vehicle==null&&cloud.battery==null&&cloud.legacyWitness==legacyWitness))
         if(!connectedOrConnecting&&scopeMatches&&cloud!=null&&
             cloud.percent in 0..100&&cloud.queriedAt in 1L..now&&(cloud.reportedAt==null||cloud.reportedAt in 1L..cloud.queriedAt))
-            return HomeHudSoc(cloud.percent,HomeHudSocSource.CLOUD,cloud.reportedAt,cloud.cached)
+            return HomeHudSoc(cloud.percent,HomeHudSocSource.CLOUD,cloud.reportedAt,cloud.cached,cloud.queriedAt)
         if(history!=null&&history in 0..100)return HomeHudSoc(history,HomeHudSocSource.HISTORY,historyAt)
         return HomeHudSoc(null,HomeHudSocSource.NONE)
     }
@@ -61,13 +61,18 @@ internal object HomeCloudChargePolicy{
     }
 }
 
+/** Query time is an admission fence, not measurement freshness. */
+internal fun cloudTimestampStale(at:Long?,ttl:Long,cached:Boolean,now:Long,queriedAt:Long?=null):Boolean=
+    cached||at==null||at<=0L||at>now||now-at>=ttl||
+        (queriedAt!=null&&(queriedAt !in 1L..now||at>queriedAt))
+
 /** One bounded local expiry, not a polling loop/network refresh. Stable Compose
  * subtrees must still turn gray at the actual report-age boundary. */
-@Composable internal fun rememberCloudTimestampStale(at:Long?,ttl:Long,cached:Boolean=false):Boolean{
-    fun stale(now:Long)=cached||at==null||at<=0L||at>now||now-at>=ttl
+@Composable internal fun rememberCloudTimestampStale(at:Long?,ttl:Long,cached:Boolean=false,queriedAt:Long?=null):Boolean{
+    fun stale(now:Long)=cloudTimestampStale(at,ttl,cached,now,queriedAt)
     val wallRevision=rememberWallClockRevision()
-    var expired by remember(at,ttl,cached,wallRevision){mutableStateOf(stale(System.currentTimeMillis()))}
-    LaunchedEffect(at,ttl,cached,wallRevision){
+    var expired by remember(at,ttl,cached,queriedAt,wallRevision){mutableStateOf(stale(System.currentTimeMillis()))}
+    LaunchedEffect(at,ttl,cached,queriedAt,wallRevision){
         val stamp=at?:return@LaunchedEffect
         val now=System.currentTimeMillis()
         if(!stale(now)){delay((ttl-(now-stamp)).coerceAtLeast(0L));expired=true}else expired=true
@@ -75,5 +80,5 @@ internal object HomeCloudChargePolicy{
     return expired||stale(System.currentTimeMillis())
 }
 @Composable internal fun rememberHudSocStale(soc:HomeHudSoc):Boolean=
-    if(soc.source==HomeHudSocSource.CLOUD)rememberCloudTimestampStale(soc.at,HomeHudSocPolicy.FRESH_MS,soc.cached)
+    if(soc.source==HomeHudSocSource.CLOUD)rememberCloudTimestampStale(soc.at,HomeHudSocPolicy.FRESH_MS,soc.cached,soc.queriedAt)
     else soc.stale(System.currentTimeMillis())

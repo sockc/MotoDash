@@ -53,8 +53,11 @@ class VehicleRunPolicyTest{
         assertEquals(VehicleRunState.HISTORICAL_ON,VehicleRunPolicy.decide(e.copy(cached=true)).state)
     }
     @Test fun visualChargeHasSeparateAgeAndMotionRequiresActualEvidence(){
-        val old=e.copy(wall=581_000,cloudChargeVisual=true,cloudChargeAt=100_000)
+        val old=e.copy(wall=581_000,cloudChargeVisual=true,cloudChargeAt=100_000,cloudChargeQueriedAt=101_000)
         assertEquals(VehicleRunState.CHARGING,VehicleRunPolicy.decide(old).state)
+        assertEquals(VehicleRunState.HISTORICAL_ON,VehicleRunPolicy.decide(old.copy(cloudChargeQueriedAt=600_000)).state)
+        assertEquals(VehicleRunState.HISTORICAL_ON,VehicleRunPolicy.decide(old.copy(cloudChargeQueriedAt=null)).state)
+        assertEquals(VehicleRunState.HISTORICAL_ON,VehicleRunPolicy.decide(old.copy(cloudChargeQueriedAt=99_999)).state)
         assertEquals(VehicleRunState.HISTORICAL_ON,VehicleRunPolicy.decide(old.copy(wall=700_000)).state)
         assertEquals(VehicleRunState.CONTROL_PENDING,VehicleRunPolicy.decide(old.copy(pending=true)).state)
         assertFalse(VehicleRunPolicy.decide(e.copy(ride=true)).motionConfirmed)
