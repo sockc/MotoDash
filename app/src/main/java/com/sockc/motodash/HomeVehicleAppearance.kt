@@ -265,7 +265,17 @@ internal data class HomeAppearanceState(val config:HomeVehicleAppearance,val rev
     Text("实际帧率随设备负载调整",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
     FullscreenOptionSwitch("车轮动画",options.wheels,"fullscreen-wheels"){v->onChange{it.copy(wheels=v)}}
     FullscreenOptionSwitch("飞驰背景动画",options.background,"fullscreen-background"){v->onChange{it.copy(background=v)}}
+
+    FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+        listOf(35 to "低",65 to "中",100 to "高").forEach{(strength,title)->
+            FilterChip(options.intensity==strength,{onChange{it.copy(intensity=strength)}},label={Text(title)},modifier=Modifier.testTag("fullscreen-intensity-$strength"))
+        }
+    }
     AppearanceSlider("飞驰强度",options.intensity,0..100){v->onChange{it.copy(intensity=v)}}
+    var diagnostics by remember(vehicle){mutableStateOf<FullscreenArtMetrics?>(null)}
+    TextButton(onClick={diagnostics=FullscreenArtDiagnostics.snapshot()},modifier=Modifier.testTag("fullscreen-animation-diagnostics")){Text("查看本次动画诊断")}
+    diagnostics?.let{m->Text("活动任务 ${m.activeTasks} · 帧 ${m.frameCount} · P95 ${homeNum(m.p95DrawMs,1)} ms · 丢帧 ${m.droppedFrames} · 错误 ${m.failedDraws}\n车轮 ${m.wheelFrames} · 背景 ${m.backgroundFrames} · 车机限频 ${m.aaThrottledFrames} · ${m.aaPriorityReason}",fontSize=11.sp,modifier=Modifier.testTag("fullscreen-animation-diagnostics-result"))}
+
     Text("充电动画主题",fontSize=13.sp)
     FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
         FullscreenChargeTheme.entries.forEach{theme->

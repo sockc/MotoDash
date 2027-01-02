@@ -39,9 +39,13 @@ class FullscreenMotionSettingsTest {
             compose.onNodeWithTag("fullscreen-animation-enabled").performClick().assertIsOff()
             compose.onNodeWithTag("fullscreen-background").performScrollTo().performClick().assertIsOff()
             compose.onNodeWithTag("fullscreen-wheels").performScrollTo().performClick().assertIsOff()
+            compose.onNodeWithTag("fullscreen-intensity-35").performScrollTo().performClick().assertIsSelected()
+            compose.onNodeWithTag("fullscreen-animation-diagnostics").performScrollTo().performClick()
+            compose.onNodeWithTag("fullscreen-animation-diagnostics-result").performScrollTo().assertIsDisplayed()
             compose.onNodeWithTag("fullscreen-quality-ECONOMY").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
             compose.onNodeWithTag("fullscreen-theme-LIGHT").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
             val saved=HomeAppearanceStore.read(prefs,scopeA).fullscreen
+            assertEquals(35,saved.intensity)
             assertFalse(saved.enabled)
             assertFalse(saved.background)
             assertFalse(saved.wheels)

@@ -132,7 +132,7 @@ private fun currentAaSample():FullscreenAaSample {
         t.surfaceAt?:t.sessionAt?:t.serviceAt)
 }
 /** Screen-off cancels rather than merely polling an animation clock. */
-@Composable private fun rememberFullscreenInteractive():Boolean {
+@Composable internal fun rememberFullscreenInteractive():Boolean {
     val c=LocalContext.current
     val power=remember(c){c.getSystemService(PowerManager::class.java)}
     val keyguard=remember(c){c.getSystemService(KeyguardManager::class.java)}

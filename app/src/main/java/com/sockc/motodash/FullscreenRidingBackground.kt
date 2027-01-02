@@ -49,7 +49,7 @@ internal class FullscreenRidingBackground {
         val slow=clock.far.toFloat()
         val near=clock.near.toFloat()
         val blue=if(light)0xff246b9a.toInt() else 0xff77c9f5.toInt()
-        val mint=if(light)0xff17866b.toInt() else 0xff40dfb1.toInt()
+        val mint=if(light)0xff147bb0.toInt() else 0xff73d8ff.toInt()
         val line=if(regen)mint else blue
         val checkpoint=c.save()
         try{
@@ -75,6 +75,17 @@ internal class FullscreenRidingBackground {
                 color(blue,(.25f+.38f*profile.streak)*visibility*fade)
                 paint.strokeWidth=max(.0032f,pxWidth(if(i%4==0)3f else 2f,w,h))
                 c.drawLine(sx,sy,sx+len,sy+.006f,paint)
+            }
+
+            // Long side-light trails, depth-faded into the horizon. No new objects per frame.
+            for(i in 0..5){
+                val u=phase(near+i*.271f)
+                val len=.12f+.40f*profile.streak
+                val sx=-len+u*(1f+len)
+                val sy=.13f+i*.12f
+                color(line,(.12f+.32f*profile.streak)*visibility*FullscreenKinematics.loopFade(u))
+                paint.strokeWidth=pxWidth(1.5f+2f*profile.streak,w,h)
+                c.drawLine(sx,sy,sx+len,sy+.015f,paint)
             }
 
             // Ground perspective running sideways. Cross-road joints recede
@@ -114,7 +125,7 @@ internal class FullscreenRidingBackground {
                 c.drawLine(sx,sy,min(1f,sx+len),sy+.012f*i,paint)
             }
             if(regen){
-                // A constant green halo is a discreet cue; no extra high-speed
+                // A constant blue halo is a discreet cue; no extra high-speed
                 // flashing or inferred energy value. Regen flag is admitted upstream.
                 color(mint,.18f*p);paint.strokeWidth=pxWidth(2f,w,h)
                 c.drawLine(.73f,.84f,.96f,.84f,paint)

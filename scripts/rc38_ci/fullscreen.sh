@@ -113,7 +113,7 @@ files=list(pathlib.Path("fullscreen-render").glob("rc3-demo-*.png"))
 import json
 report=json.load(open("fullscreen-render/fullscreen-recording-run.json"))
 phases="OFFLINE READY RIDE_0 RIDE_10 RIDE_30 RIDE_50 RIDE_80 BACKGROUND_ONLY REGEN TEMP_STOP CHARGING PAUSED FULL AA_RIDE LIGHT".split()
-assert report["status"]=="PASS" and report["appVersion"]=="0.38-rc3.2",report
+assert report["status"]=="PASS" and report["appVersion"]=="0.38-rc4",report
 assert [p["phase"] for p in report["actualScreenshotPairs"]]==phases,report
 expected={"rc3-demo-ready.png"} | {f"rc3-demo-{phase}-{side}.png" for phase in phases for side in ("a","b")}
 assert {p.name for p in files}==expected,"Missing actual demo frame pairs"

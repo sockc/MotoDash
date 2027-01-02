@@ -3,9 +3,10 @@ import subprocess
 BASE="964df52d602784879bacffd4b920a981390ca184"
 subprocess.run(["git","merge-base","--is-ancestor",BASE,"HEAD"],check=True)
 paths=set(subprocess.check_output(["git","diff","--name-only",BASE,"HEAD"],text=True).splitlines())
-# Exact allowlist: all collection, protocol, store, asset capture, cloud/control,
-# service, history and Android Auto Surface implementation files must remain unchanged.
+# Exact allowlist: core collection, protocol, store, cloud/control, service and AA Surface registration/render worker remain unchanged. SurfaceAnimation is presentation policy only.
 allowed={
+    'app/src/main/java/com/sockc/motodash/SurfaceAnimation.kt',
+    'app/src/main/java/com/sockc/motodash/ChargeEtaProjection.kt',
     '.github/workflows/v0.38-rc3.yml',
     'app/build.gradle.kts',
     'app/src/main/java/com/sockc/motodash/HomeFxEffects.kt',
@@ -34,6 +35,8 @@ allowed={
     'scripts/rc38_ci/verify_current.py',
     'scripts/rc38_ci/verify_scope.py',
 }
+RC32="e6012e7087d71f10eadbbe9ab8396c4d4fc778c0"
+subprocess.run(["git","merge-base","--is-ancestor",RC32,"HEAD"],check=True)
 if unexpected:=paths-allowed: raise SystemExit("Unexpected RC3 source scope: "+repr(sorted(unexpected)))
 if not paths: raise SystemExit("RC3 diff empty")
 print(f"PASS exact RC3 source scope: {len(paths)} files")

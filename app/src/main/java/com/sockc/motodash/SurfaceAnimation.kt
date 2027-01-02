@@ -43,8 +43,11 @@ data class SurfaceAnimationFrame(val scene:SurfaceAnimationScene,val options:Sur
     }
 }
 internal object SurfaceAnimationPolicy{
+    /** Common evidence predicates for all three renderers; no new observations. */
+    fun motionConflicts(motion:SmartHomeMotion)=motion==SmartHomeMotion.MOVING||motion==SmartHomeMotion.POSSIBLE_MOVING
+    fun chargeFlow(current:Double?,power:Double?)=current!=null&&power!=null&&current.isFinite()&&power.isFinite()&&current<-.1&&power< -10
     fun chargeScene(phase:ChargePhase?,live:Boolean,flow:Boolean,motion:SmartHomeMotion,ride:Boolean,enabled:Boolean):SurfaceAnimationScene?{
-        if(!enabled||ride||motion==SmartHomeMotion.MOVING||motion==SmartHomeMotion.POSSIBLE_MOVING)return null
+        if(!enabled||ride||motionConflicts(motion))return null
         return when(phase){
             ChargePhase.CHARGING->if(live&&flow)SurfaceAnimationScene.CHARGING else SurfaceAnimationScene.AWAITING
             ChargePhase.PAUSED->if(live&&!flow)SurfaceAnimationScene.PAUSED else SurfaceAnimationScene.AWAITING
@@ -89,7 +92,7 @@ internal class SurfaceAnimationController {
         val completed=last?.takeIf{live&&it.kind==SessionKind.CHARGE&&it.evidence?.chargeProof?.phase==ChargePhase.COMPLETE&&wall-it.end in 0..60_000L}
         val r=active?:awaiting?:completed
         val phase=r?.evidence?.chargeProof?.phase
-        val flow=live&&raw!=null&&raw.current< -.1&&raw.power< -10
+        val flow=live&&SurfaceAnimationPolicy.chargeFlow(raw?.current,raw?.power?.toDouble())
         val charge=SurfaceAnimationPolicy.chargeScene(phase,live,flow,motion,ride,o.charge)
         if(r!=null){
             consumed=true;bootAt=null

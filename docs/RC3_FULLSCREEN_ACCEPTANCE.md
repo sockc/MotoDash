@@ -27,3 +27,11 @@ The supplied phone video was active charging, not riding. RC3 used a separate ol
 
 ## RC3.2 home charge presentation (build 174)
 RC3.1 CI 53291898735 completed successfully. A phone screenshot showed a running independent charge detector, live 80.1 V / -31.3 A / -2.51 kW, yet the portrait HUD remained PREPARING. The home presentation required a qualified charge session and confirmed speed-zero, while the charge tracker and AA presentation already accept qualified charge with unknown (not moving/possible-moving) motion. Use a scoped, fresh UI-only charge projection: a qualified live session, or strong fresh input corroborated by the current battery's fresh measured independent charge detector or measured stationary evidence. The latter is labelled detection only; it never fabricates session time/energy or permits vehicle control. Preserve AA pause, stale, positive flow, moving, conflicting, suspended and offscreen gates. Both portrait and fullscreen consult the same presentation projection. New unit and actual rendered-home motion/pause tests. Physical verification remains separate.
+
+
+## RC4 (Build 175)
+- Phone home enables standby mode for a current ON state with admitted stationary evidence; historical ON, conflict, and AA remain static.
+- Shared finite signed-flow and motion-conflict predicates for phone and AA; AA still requires its independently admitted session and first-frame gate. Early phone detector remains UI-only; no change to BLE, recording, history, control, or AA host lifecycle.
+- Shared scoped measured charge totals across portrait/landscape; no guessed Ah/Wh from SOC, no cloud times, no historical cross-pack mixing. Home replaces range/power anchors with measured Ah/kWh during charge; timing stays in the compact existing row.
+- Home screen interactivity gate, full-charge static glow, blue regen cue, more visible background parallax, 35/65/100 strength presets and on-demand render metrics. Existing per-vehicle configuration unchanged.
+- Real phone/vehicle, cloud charging, and AA host still require physical acceptance. Emulator tests are synthetic. This is a candidate, not a release.

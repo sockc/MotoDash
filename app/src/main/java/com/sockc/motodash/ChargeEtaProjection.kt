@@ -96,3 +96,19 @@ internal object ChargeEtaProjection {
         return ChargeEta(minutes,finish,source).takeIf{finish>=wall}
     }
 }
+
+/** Measured charge presentation only. Never backfill totals from SOC, remaining Ah or cloud.
+ * A pending/paused session may show its recorded totals, not increasing wall time. */
+internal data class ChargeDisplayTotals(val start:Long?=null,val effectiveSeconds:Long?=null,val ah:Double?=null,val wh:Double?=null){
+    companion object{
+        fun from(record:SessionRecord?,pack:String?,wall:Long):ChargeDisplayTotals{
+            val r=record?.takeIf{pack!=null&&it.pack==pack&&it.kind==SessionKind.CHARGE&&it.qualified&&it.start in 1L..wall&&it.end in it.start..wall}
+                ?:return ChargeDisplayTotals()
+            val duration=r.seconds.takeIf{it.isFinite()&&it>=0.0}
+            val measured=duration!=null&&duration>0.0
+            return ChargeDisplayTotals(r.start,duration?.toLong(),
+                r.chargeAh.takeIf{measured&&it.isFinite()&&it>=0.0},
+                r.chargeWh.takeIf{measured&&it.isFinite()&&it>=0.0})
+        }
+    }
+}

@@ -41,8 +41,8 @@ internal enum class PhoneChargeVisual { NONE, SESSION, DETECTING }
 internal object HomeFxPolicy{
     fun localCharge(e:SmartHomeEvidence?,current:Double?,power:Double?,detectorFresh:Boolean):PhoneChargeVisual{
         if(e==null||!e.monitorActive||!e.bmsLive||e.rideActive||e.chargePaused||e.chargeAwaitingObservation||
-            e.motion in setOf(SmartHomeMotion.MOVING,SmartHomeMotion.POSSIBLE_MOVING))return PhoneChargeVisual.NONE
-        if(current==null||power==null||!current.isFinite()||!power.isFinite()||current>=-.1||power>=-10)return PhoneChargeVisual.NONE
+            SurfaceAnimationPolicy.motionConflicts(e.motion))return PhoneChargeVisual.NONE
+        if(current==null||power==null||!SurfaceAnimationPolicy.chargeFlow(current,power))return PhoneChargeVisual.NONE
         if(e.chargeActive)return PhoneChargeVisual.SESSION
         // A strong input with a live detector or a measured stationary vehicle
         // is a visual detection only, never an admitted external-charge session.
@@ -53,6 +53,16 @@ internal object HomeFxPolicy{
         run.start>0L&&run.end>=run.start&&wall-run.end in 0L..5000L&&run.totals.inAh.isFinite()&&run.totals.inAh>0
     fun permitsVisual(run:VehicleRunDisplay)=run.confidence!="冲突"&&run.state !in setOf(VehicleRunState.RIDING,VehicleRunState.CONTROL_PENDING)
 
+    /** Only already-admitted run or charge presentation can animate; no cloud motion. */
+    fun selectForRun(admitted:HomeFxMode?,state:VehicleRunState,visual:PhoneChargeVisual,cloudCharging:Boolean,
+        motionConfirmed:Boolean,blocked:Boolean):HomeFxMode?=when{
+        blocked->null
+        visual!=PhoneChargeVisual.NONE->admitted?.takeIf{it==HomeFxMode.CHARGE}
+        state==VehicleRunState.RIDING->admitted?.takeIf{it==HomeFxMode.RIDE&&motionConfirmed}
+        state==VehicleRunState.CHARGING->admitted?.takeIf{it==HomeFxMode.CHARGE}?:HomeFxMode.CHARGE.takeIf{cloudCharging}
+        state==VehicleRunState.ON->admitted?.takeIf{it==HomeFxMode.STANDBY}
+        else->null
+    }
     const val FRAME_DELAY_MS=100L
     fun mode(scene:SmartHomeScene,e:SmartHomeEvidence?,current:Double?,aa:Boolean,visual:PhoneChargeVisual=PhoneChargeVisual.NONE):HomeFxMode?{
         if(e==null||aa||e.aaConnected||!e.bmsLive||!e.monitorActive)return null
@@ -136,7 +146,8 @@ internal object HomeFxSettings{
     var visible by remember{mutableStateOf(false)}
     val allowed=remember(c){runCatching{Settings.Global.getFloat(c.contentResolver,Settings.Global.ANIMATOR_DURATION_SCALE,1f)>0f}.getOrDefault(false)}
     val phoneVisible by MonitorService.phoneVisible.collectAsState()
-    val running=mode!=null&&theme!=HomeFxTheme.OFF&&resumed&&visible&&allowed&&phoneVisible
+    val interactive=rememberFullscreenInteractive()
+    val running=mode!=null&&theme!=HomeFxTheme.OFF&&resumed&&visible&&allowed&&phoneVisible&&interactive
     val phase=remember{mutableFloatStateOf(0f)}
     LaunchedEffect(running,mode,theme,appearance.speed){
         phase.floatValue=0f

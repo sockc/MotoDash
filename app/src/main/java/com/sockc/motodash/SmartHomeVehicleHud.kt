@@ -60,7 +60,7 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
     val visual=(chargeVisual?:rememberPhoneChargeVisual(data,evidence)).takeIf{HomeFxPolicy.permitsVisual(run)&&completed==null}?:PhoneChargeVisual.NONE
     val isCharging=completed==null&&(visual!=PhoneChargeVisual.NONE||
         (scene==SmartHomeScene.CHARGING||scene==SmartHomeScene.CHARGE_PAUSED)&&(evidence==null||evidence.chargeActive||evidence.chargeAwaitingObservation))
-    val flowing=(visual!=PhoneChargeVisual.NONE||scene==SmartHomeScene.CHARGING)&&live?.current?.let{it<0}==true
+    val flowing=(visual!=PhoneChargeVisual.NONE||scene==SmartHomeScene.CHARGING)&&evidence?.chargePaused!=true&&SurfaceAnimationPolicy.chargeFlow(live?.current,live?.power?.toDouble())
     val appearance=rememberHomeAppearance(data.vehicleId)
     val config=appearance.config
     val chargeEvidence=data.cloudCharge
@@ -68,13 +68,14 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
     val localConflict=data.d.aaConnected||data.d.recording||isRiding||isCharging||evidence?.rideActive==true||evidence?.chargeActive==true||evidence?.chargeAwaitingObservation==true||evidence?.chargePaused==true||evidence?.motion in setOf(SmartHomeMotion.MOVING,SmartHomeMotion.POSSIBLE_MOVING)
     val cloudCharging=run.state==VehicleRunState.CHARGING&&!cloudExpired&&HomeCloudChargePolicy.eligible(chargeEvidence,data.cloudScope,wall,NiuCloudPolicy.blocks(data.d,live!=null,target)||evidence?.bmsLive==true||evidence?.bmsConnected==true,localConflict)
     val admittedFx=HomeFxPolicy.mode(scene,evidence,live?.current,data.d.aaConnected,visual)
-    val fxMode=when{
-        data.d.aaConnected||evidence?.aaConnected==true||!HomeFxPolicy.permitsVisual(run)&&run.state!=VehicleRunState.RIDING->null
-        visual!=PhoneChargeVisual.NONE->admittedFx?.takeIf{it==HomeFxMode.CHARGE}
-        run.state==VehicleRunState.RIDING->admittedFx?.takeIf{it==HomeFxMode.RIDE&&run.motionConfirmed}
-        run.state==VehicleRunState.CHARGING->admittedFx?.takeIf{it==HomeFxMode.CHARGE}?:HomeFxMode.CHARGE.takeIf{cloudCharging}
-        else->null
-    }
+    val fxMode=HomeFxPolicy.selectForRun(admittedFx,run.state,visual,cloudCharging,run.motionConfirmed,
+        data.d.aaConnected||evidence?.aaConnected==true||run.confidence=="冲突"||completed!=null||
+            (!HomeFxPolicy.permitsVisual(run)&&run.state!=VehicleRunState.RIDING))
+    val full=completed?.kind==SessionKind.CHARGE&&completed.evidence?.chargeProof?.phase==ChargePhase.COMPLETE&&
+        completed.endSoc>=100&&evidence?.bmsLive==true&&live?.soc==100&&!SurfaceAnimationPolicy.chargeFlow(live.current,live.power.toDouble())
+    val regen=isRiding&&evidence?.motion==SmartHomeMotion.MOVING&&evidence.speedFresh&&!data.speedEstimated&&
+        data.speed?.let{it.isFinite()&&it>0.0}==true&&evidence.bmsLive&&SurfaceAnimationPolicy.chargeFlow(live?.current,live?.power?.toDouble())
+    val totals=ChargeDisplayTotals.from(SmartHomeEvidence.chargeRecord(data),data.pack,wall)
     val fxTheme=fxMode?.let{config.theme(it)}?:HomeFxTheme.OFF
     val tone=when(scene){
         SmartHomeScene.CHARGING->Color(0xff32bd92)
@@ -83,7 +84,7 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
         SmartHomeScene.OFFLINE,SmartHomeScene.UNKNOWN->MaterialTheme.colorScheme.onSurfaceVariant
         else->Color(0xff9477d7)
     }
-    val ringTone=if(cloudCharging)Color(0xff479bdd) else if(visual!=PhoneChargeVisual.NONE)config.color.tint?:Color(0xff32bd92) else if(fxMode!=null||run.state==VehicleRunState.ON)config.color.tint?:tone else tone
+    val ringTone=if(full)Color(0xff32bd92) else if(regen)Color(0xff55bdf5) else if(cloudCharging)Color(0xff479bdd) else if(visual!=PhoneChargeVisual.NONE)config.color.tint?:Color(0xff32bd92) else if(fxMode!=null||run.state==VehicleRunState.ON)config.color.tint?:tone else tone
     val primary=when{
         isRiding->HudField(if(data.speedEstimated)"预估时速" else data.d.speedSource?.label?:"速度",
             hudValue(data.speed,0,"km/h"),onInstrument)
@@ -94,8 +95,10 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
     }
     val fields=layout.metrics.mapNotNull{metric->
         when(metric){
-            SmartHomeMetric.RANGE->if(isRiding||isCharging)HudField("预计续航",hudValue(data.range.takeIf{shown!=null},0,"km"),onEnergy)else null
-            SmartHomeMetric.POWER->if(isCharging)null else HudField("功率",hudValue(live?.power?.div(1000.0),2,"kW"),onInstrument)
+            SmartHomeMetric.RANGE->if(isCharging)HudField("实测充入",hudValue(totals.ah,2,"Ah"),onCharge,muted=live==null)
+                else if(isRiding)HudField("预计续航",hudValue(data.range.takeIf{shown!=null},0,"km"),onEnergy)else null
+            SmartHomeMetric.POWER->if(isCharging)HudField("实测充入电能",hudValue(totals.wh?.div(1000),3,"kWh"),onCharge,muted=live==null)
+                else HudField("功率",hudValue(live?.power?.div(1000.0),2,"kW"),onInstrument)
             SmartHomeMetric.VOLTAGE->HudField("总电压",hudValue(shown?.voltage,1,"V"),onBattery,muted=live==null)
             SmartHomeMetric.CURRENT->HudField(if(flowing)"充电电流" else "电流",hudValue(live?.current?.let{if(flowing)abs(it)else it},1,"A"),onBattery)
             SmartHomeMetric.REMAINING->HudField("剩余容量",hudValue(shown?.remaining,1,"Ah"),onBattery,muted=live==null)
@@ -119,7 +122,7 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
             val anchors=if(showMetrics)sceneFields else emptyList()
             // Explicit visual order: right-aligned current, capacity, temperature.
             // Keep the original art size; reserve only the rows actually displayed.
-            val rightLabels=listOf("电流","充电电流","剩余容量","电池温度")
+            val rightLabels=listOf("电流","充电电流","剩余容量","电池温度","实测充入电能")
             val rightAnchors=anchors.withIndex().filter{it.value.label in rightLabels}.sortedBy{rightLabels.indexOf(it.value.label)}
             val leftAnchors=anchors.withIndex().filter{it.value.label !in rightLabels}
             val rowCount=maxOf(leftAnchors.size,rightAnchors.size)
@@ -129,7 +132,7 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
             val backdrop=MaterialTheme.colorScheme.background
             Box(Modifier.width(width).height(stageHeight).then(if(showMetrics)Modifier.testTag("home-battery")else Modifier)){
                 Box(Modifier.align(Alignment.TopCenter).offset(y=artTop).size(artWidth,artHeight).clipToBounds().then(vehicleGesture)){
-                    HomeFxRing(ringTone,fxMode,fxTheme,Modifier.fillMaxSize(),config,steadyGlow=run.state==VehicleRunState.ON&&config.theme(HomeFxMode.STANDBY)!=HomeFxTheme.OFF)
+                    HomeFxRing(ringTone,fxMode,fxTheme,Modifier.fillMaxSize(),config,steadyGlow=full&&config.theme(HomeFxMode.CHARGE)!=HomeFxTheme.OFF||run.state==VehicleRunState.ON&&config.theme(HomeFxMode.STANDBY)!=HomeFxTheme.OFF)
                     HomeVehicleArt(data.vehicleId,appearance,artWidth,Modifier.align(Alignment.Center).offset(y=config.offset.dp).size(artWidth*(config.scale/100f),artHeight*(config.scale/100f)))
                 }
                 if(showMetrics){
@@ -155,19 +158,17 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
             Column(Modifier.weight(1f)){
                 data.batteryTitle?.let{Text(it,fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)}
                 if(cloudCharging)Text("云端充电 · 仅车况显示",Modifier.testTag("home-cloud-charging"),fontSize=11.sp,color=Color(0xff479bdd),maxLines=1,overflow=TextOverflow.Ellipsis)
-                else (if(visual==PhoneChargeVisual.DETECTING)"充电检测中" else if(visual==PhoneChargeVisual.SESSION)"充电中" else HomeSceneUi.title(scene,evidence,completed))?.let{Text(it,Modifier.testTag("smart-home-scene"),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)}
+                else (if(full)"已充满" else if(regen)"动能回收" else if(visual==PhoneChargeVisual.DETECTING)"充电检测中" else if(visual==PhoneChargeVisual.SESSION)"充电中" else HomeSceneUi.title(scene,evidence,completed))?.let{Text(it,Modifier.testTag("smart-home-scene"),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)}
             }
             if(showMetrics)Text("续航详情 ›",Modifier.testTag("home-energy").clickable(onClick=onEnergy).padding(vertical=6.dp),fontSize=11.sp,color=MaterialTheme.colorScheme.primary)
         }
-        if(showMetrics&&isCharging&&visual!=PhoneChargeVisual.DETECTING)HomeFxChargeTimes(data,chargeEta)
+        if(showMetrics&&isCharging&&visual!=PhoneChargeVisual.DETECTING)HomeFxChargeTimes(totals,chargeEta,wall)
     }
 }
 
-@Composable private fun HomeFxChargeTimes(data:HomeData,eta:ChargeEta?){
-    val record=SmartHomeEvidence.chargeRecord(data)
-    val now=System.currentTimeMillis()
-    val start=SurfaceAnimationText.time(record?.start?.takeIf{it in 1L..now},now)
-    val measured=SurfaceAnimationText.elapsed(record?.seconds?.takeIf{it.isFinite()&&it>0}?.toLong())
+@Composable private fun HomeFxChargeTimes(totals:ChargeDisplayTotals,eta:ChargeEta?,now:Long){
+    val start=SurfaceAnimationText.time(totals.start,now)
+    val measured=SurfaceAnimationText.elapsed(totals.effectiveSeconds)
     val duration=eta?.let{"约 "+SurfaceAnimationFrame.duration(it.minutes)}?:"—"
     val finish=SurfaceAnimationText.time(eta?.finishWall,now)
     Row(Modifier.fillMaxWidth().padding(horizontal=4.dp,vertical=4.dp).testTag("home-fx-charge-times"),horizontalArrangement=Arrangement.spacedBy(6.dp)){

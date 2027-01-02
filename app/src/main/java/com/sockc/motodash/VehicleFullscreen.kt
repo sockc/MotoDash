@@ -94,7 +94,7 @@ internal data class VehicleFullscreenPresentation(
  * It never admits/ends a session and does not treat history, ACC or an unknown speed as moving. */
 internal fun vehicleFullscreenPresentation(data:HomeData,e:SmartHomeEvidence,scene:SmartHomeScene,run:VehicleRunDisplay,wall:Long,visual:PhoneChargeVisual=PhoneChargeVisual.NONE):VehicleFullscreenPresentation{
     val b=data.battery.takeIf{e.bmsLive}
-    val flow=b!=null&&b.current<-.1&&b.power< -10
+    val flow=SurfaceAnimationPolicy.chargeFlow(b?.current,b?.power?.toDouble())
     val conflict=e.rideActive&&(e.chargeActive||e.chargeAwaitingObservation)||
         ((e.chargeActive||e.chargeAwaitingObservation)&&e.motion in setOf(SmartHomeMotion.MOVING,SmartHomeMotion.POSSIBLE_MOVING))||
         run.confidence=="冲突"
@@ -344,7 +344,7 @@ private fun Modifier.rideHudSlot(r:RideHudRect)=offset(r.x.dp,r.y.dp).size(r.wid
     val p=presentation
     val record=p.record
     val charge=p.chargeLayout
-    val measuredRecord=record?.seconds?.let{it.isFinite()&&it>0}==true
+    val totals=ChargeDisplayTotals.from(record,data.pack,wall)
     val chargePower=b?.power?.takeIf{p.liveFlow&&it<0}?.let{-it/1000.0}
     val chargeCurrent=b?.current?.takeIf{p.liveFlow&&it<0}?.let{-it}
     val primary=if(charge)FullscreenMetric("充电功率",number(chargePower,2),"kW",tag="vehicle-fullscreen-charge")
@@ -352,22 +352,22 @@ private fun Modifier.rideHudSlot(r:RideHudRect)=offset(r.x.dp,r.y.dp).size(r.wid
     val left=if(charge)listOf(
         FullscreenMetric("充电电流",number(chargeCurrent,1),"A"),
         FullscreenMetric("总电压",number(b?.voltage,1),"V"),
-        FullscreenMetric("实测充入",number(record?.chargeAh?.takeIf{measuredRecord},2),"Ah",b==null))
+        FullscreenMetric("实测充入",number(totals.ah,2),"Ah",b==null))
     else listOf(
         FullscreenMetric("功率",number(b?.power?.div(1000.0),2),"kW"),
         FullscreenMetric("总电压",number(b?.voltage,1),"V"),
         FullscreenMetric("电流",number(b?.current,1),"A"))
     val right=if(charge)listOf(
         FullscreenMetric("剩余容量",number((b?:data.snapshot?.battery)?.remaining,1),"Ah",b==null),
-        FullscreenMetric("实测充入电能",number(record?.chargeWh?.takeIf{measuredRecord}?.div(1000),3),"kWh",b==null),
+        FullscreenMetric("实测充入电能",number(totals.wh?.div(1000),3),"kWh",b==null),
         FullscreenMetric("电池温度",number(b?.maxTemperature?.toDouble(),0),"°C"))
     else listOf(
         FullscreenMetric("估算续航",number(data.range.takeIf{b!=null||data.snapshot!=null},0),"km",b==null),
         FullscreenMetric("剩余容量",number((b?:data.snapshot?.battery)?.remaining,1),"Ah",b==null),
         FullscreenMetric("电池温度",number(b?.maxTemperature?.toDouble(),0),"°C"))
     val bottom=if(charge)listOf(
-        FullscreenMetric("开始充电",SurfaceAnimationText.time(record?.start?.takeIf{it in 1L..wall},wall),historical=b==null),
-        FullscreenMetric("有效充电",SurfaceAnimationFrame.duration(record?.seconds?.takeIf{measuredRecord}?.div(60)?.toInt()),historical=b==null),
+        FullscreenMetric("开始充电",SurfaceAnimationText.time(totals.start,wall),historical=b==null),
+        FullscreenMetric("有效充电",SurfaceAnimationText.elapsed(totals.effectiveSeconds),historical=b==null),
         FullscreenMetric("预计剩余",p.eta?.let{SurfaceAnimationFrame.duration(it.minutes)}?:"—",tag="vehicle-fullscreen-eta"),
         FullscreenMetric("预计充满",SurfaceAnimationText.time(p.eta?.finishWall,wall)))
     else listOf(FullscreenMetric("本次里程",number(data.trip?.takeIf{it.pack==data.pack}?.km,2),"km",tag="vehicle-fullscreen-trip"),

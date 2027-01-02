@@ -57,4 +57,30 @@ class HomeFxPolicyTest{
         assertFalse(HomeFxPolicy.detectorFresh(detector.copy(charge=false),5_100))
         assertFalse(HomeFxPolicy.detectorFresh(detector.copy(totals=Measure()),5_100))
     }
+
+    @Test fun runStateActuallyEnablesStandbyAndRejectsConflicts(){
+        assertEquals(HomeFxMode.STANDBY,HomeFxPolicy.selectForRun(HomeFxMode.STANDBY,VehicleRunState.ON,PhoneChargeVisual.NONE,false,false,false))
+        assertNull(HomeFxPolicy.selectForRun(HomeFxMode.STANDBY,VehicleRunState.HISTORICAL_ON,PhoneChargeVisual.NONE,false,false,false))
+        assertNull(HomeFxPolicy.selectForRun(HomeFxMode.STANDBY,VehicleRunState.ON,PhoneChargeVisual.NONE,false,false,true))
+        assertNull(HomeFxPolicy.selectForRun(HomeFxMode.RIDE,VehicleRunState.RIDING,PhoneChargeVisual.NONE,false,false,false))
+        assertEquals(HomeFxMode.RIDE,HomeFxPolicy.selectForRun(HomeFxMode.RIDE,VehicleRunState.RIDING,PhoneChargeVisual.NONE,false,true,false))
+        assertEquals(HomeFxMode.CHARGE,HomeFxPolicy.selectForRun(null,VehicleRunState.CHARGING,PhoneChargeVisual.NONE,true,false,false))
+        assertNull(HomeFxPolicy.selectForRun(null,VehicleRunState.CHARGING,PhoneChargeVisual.NONE,true,false,true))
+        assertTrue(SurfaceAnimationPolicy.chargeFlow(-31.3,-2510.0))
+        assertFalse(SurfaceAnimationPolicy.chargeFlow(-31.3,2510.0))
+        assertFalse(SurfaceAnimationPolicy.chargeFlow(-31.3,Double.NaN))
+        assertNull(SurfaceAnimationPolicy.chargeScene(ChargePhase.CHARGING,true,true,SmartHomeMotion.MOVING,false,true))
+    }
+    @Test fun chargeTotalsAreScopedMeasuredAndNeverDerivedFromSoc(){
+        val r=SessionRecord("charge","fixture",SessionKind.CHARGE,1000L,181000L,seconds=170.0,chargeAh=1.2,chargeWh=90.0,startSoc=70,endSoc=72,
+            maxDelta=5,maxTemp=16,evidence=SessionEvidence(firstAh=95.9,lastAh=97.1,chargeProof=ChargeProof(ChargePhase.CHARGING)))
+        val good=ChargeDisplayTotals.from(r,"fixture",181000L)
+        assertEquals(1000L,good.start)
+        assertEquals(170L,good.effectiveSeconds)
+        assertEquals(1.2,good.ah!!,0.001)
+        assertEquals(90.0,good.wh!!,0.001)
+        assertEquals(ChargeDisplayTotals(),ChargeDisplayTotals.from(r,"other",181000L))
+        assertEquals(ChargeDisplayTotals(),ChargeDisplayTotals.from(r,"fixture",180000L))
+        assertEquals(ChargeDisplayTotals(),ChargeDisplayTotals.from(null,"fixture",181000L))
+    }
 }
