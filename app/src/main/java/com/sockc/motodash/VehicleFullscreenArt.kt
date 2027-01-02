@@ -329,6 +329,45 @@ private class FullscreenArtPainter {
             c.drawBitmap(b.mask,null,bitmapRect,maskPaint)
         }finally{paint.alpha=255;c.restoreToCount(layer)}
     }
+    /** A broad breathing contact glow, not a fake SOC indicator. The two
+     * quadrature phases make width and moving highlights vary continuously
+     * even at a brightness maximum/minimum. Both highlights stay on the
+     * forward-facing, visible lower arc instead of hiding behind the tyres. */
+    private fun activeGroundGlow(c:NativeCanvas,x:Float,w:Float,h:Float,groundY:Float,screenH:Float,
+                                 phase:Float,strength:Float,tone:Int,charging:Boolean){
+        val angle=phase*2.0*PI
+        val breath=.5f+.5f*sin(angle).toFloat()
+        val spread=.5f+.5f*cos(angle).toFloat()
+        val inner=(if(charging).53f else 1f)*strength
+        val radiusY=h*(.045f+.022f*spread)
+        val bottom=minOf(screenH-2f,groundY+radiusY)
+        val left=x+w*(.07f-.012f*spread)
+        val right=x+w*(.95f+.012f*spread)
+        temp.set(left,groundY-radiusY,right,bottom)
+        val saved=c.save()
+        try{
+            // Keep all strokes within center artwork; no side data interference.
+            c.clipRect(x,groundY-h*.12f,x+w,screenH)
+            paint.style=Paint.Style.STROKE;paint.strokeCap=Paint.Cap.ROUND
+            paint.strokeWidth=maxOf(2f,w*(.035f+.012f*spread))
+            color(tone,(.08f+.15f*breath)*inner)
+            c.drawOval(temp,paint)
+            paint.strokeWidth=maxOf(2f,w*(.019f+.008f*spread))
+            color(tone,(.13f+.20f*breath)*inner)
+            c.drawOval(temp,paint)
+            paint.strokeWidth=maxOf(1.5f,w*(.006f+.010f*spread))
+            color(tone,(.36f+.37f*breath)*inner)
+            c.drawOval(temp,paint)
+            // The elliptical bottom arc is visible between both wheels. Two
+            // slow phase-offset highlights reveal motion at every part of the
+            // breath, without strobing or implying a numerical charge value.
+            paint.strokeWidth=maxOf(1.8f,w*.012f)
+            color(tone,.82f*inner)
+            c.drawArc(temp,45f+46f*breath,24f,false,paint)
+            color(tone,.56f*inner)
+            c.drawArc(temp,91f+39f*spread,19f,false,paint)
+        }finally{paint.strokeCap=Paint.Cap.BUTT;c.restoreToCount(saved)}
+    }
     fun background(c:NativeCanvas,screenW:Float,screenH:Float,x:Float,y:Float,w:Float,h:Float,k:FullscreenMotionClock,moving:Boolean,mode:FullscreenArtMode,o:FullscreenMotionOptions,regen:Boolean,light:Boolean,socPercent:Int?,temporaryStop:Boolean){
         paint.isAntiAlias=true;paint.isFilterBitmap=true
         val groundY=(y+h*.965f).coerceAtMost(screenH-1f)
@@ -354,6 +393,10 @@ private class FullscreenArtPainter {
             val phase=if(moving)k.glow.toFloat() else 0f
             val alpha=if(temporaryStop).20f else if(mode==FullscreenArtMode.PAUSED).26f else if(mode==FullscreenArtMode.FULL).58f else .42f
             val glow=if(moving)(.8f+.2f*sin(phase*2f*PI).toFloat()) else .85f
+            if(moving&&!temporaryStop&&(mode==FullscreenArtMode.STANDBY||mode==FullscreenArtMode.CHARGING)){
+                activeGroundGlow(c,x,w,h,groundY,screenH,phase,strength,neon,charge)
+            }
+            // Restore the charge gauge's own independent, fixed geometry.
             paint.style=Paint.Style.STROKE;paint.strokeWidth=maxOf(1f,w*.009f)
             temp.set(x+w*.08f,groundY-h*.045f,x+w*.94f,groundY+h*.042f)
             color(neon,if(charge)alpha*strength*.26f else alpha*strength*glow)
@@ -368,8 +411,8 @@ private class FullscreenArtPainter {
                         val progress=(phase+i*.381966f)%1f
                         val px=x+w*(if(i%2==0).09f+.048f*(i/2) else .91f-.048f*(i/2))
                         val py=groundY-h*(.03f+.31f*progress)
-                        color(neon,.56f*strength*FullscreenKinematics.loopFade(progress))
-                        c.drawCircle(px,py,maxOf(1f,w*.006f*(1f-progress*.35f)),paint)
+                        color(neon,.72f*strength*FullscreenKinematics.loopFade(progress))
+                        c.drawCircle(px,py,maxOf(1.5f,w*.009f*(1f-progress*.35f)),paint)
                     }
                     paint.style=Paint.Style.STROKE
                 }

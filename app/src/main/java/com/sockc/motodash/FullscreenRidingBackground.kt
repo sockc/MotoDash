@@ -44,7 +44,7 @@ internal class FullscreenRidingBackground {
         if(w<=0||h<=0||profile.strength<=0)return
         val p=profile.strength
         // Lift low-speed contrast without hard thresholds; at 0 there is no draw.
-        val visibility=.6f*sqrt(p)+.4f*p
+        val visibility=.72f*sqrt(p)+.28f*p
         val road=clock.road.toFloat()
         val slow=clock.far.toFloat()
         val near=clock.near.toFloat()
@@ -95,8 +95,8 @@ internal class FullscreenRidingBackground {
                 val len=(.04f+.28f*profile.streak)*depth
                 val sx=-len+u*(1f+len)
                 val sy=.70f+.26f*depth
-                color(line,(.15f+.32f*depth)*visibility*fade)
-                paint.strokeWidth=pxWidth(1.0f+2.5f*depth*profile.terrain,w,h)
+                color(line,(.18f+.34f*depth)*visibility*fade)
+                paint.strokeWidth=pxWidth(1.25f+2.5f*depth*profile.terrain,w,h)
                 c.drawLine(sx,sy,sx+len,sy+.006f*depth,paint)
             }
             color(line,.17f*visibility)

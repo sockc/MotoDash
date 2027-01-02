@@ -36,7 +36,19 @@ for p in files:
  w,h=struct.unpack(">II",b[16:24]);assert min(w,h)>=200 and (w>h or "NARROW-LARGE-FONT" in p.name),(p,w,h)
 PYLAYOUT
 # Dedicated landscape demonstration is isolated from measured FPS.
-adb shell run-as com.sockc.motodash rm -f files/fullscreen-demo-ready files/fullscreen-demo-start
+# Remove previous-run proof so a failed or not-started phase cannot export stale evidence.
+adb shell run-as com.sockc.motodash sh -c "'rm -f files/fullscreen-demo-ready files/fullscreen-demo-start files/fullscreen-recording-run.json files/rc3-demo-*.png'"
+collect_demo_proof() {
+  # Collect partial proof before failing an instrumentation/video gate. This
+  # never marks a failed run as passed; it merely preserves the exact artifacts.
+  adb exec-out run-as com.sockc.motodash cat files/fullscreen-recording-run.json > fullscreen-render/fullscreen-recording-run.json
+  adb shell run-as com.sockc.motodash ls files | tr -d '\r' | grep '^rc3-demo-.*\.png$' | while IFS= read -r file; do
+    [[ "$file" =~ ^rc3-demo-[A-Za-z0-9_-]+\.png$ ]]
+    adb exec-out run-as com.sockc.motodash cat "files/$file" > "fullscreen-render/$file"
+  done
+}
+result=0
+adb shell rm -f /sdcard/rc38-rc3-demo.mp4
 if adb shell command -v screenrecord >/dev/null 2>&1; then
   bash scripts/rc38_ci/instrument.sh fullscreen-render/recording-test.txt 'com.sockc.motodash.VehicleFullscreenPerformanceTest#actualFullscreenDemonstration' -e fullscreenRecording true &
   demo=$!
@@ -49,6 +61,7 @@ if adb shell command -v screenrecord >/dev/null 2>&1; then
   if [[ "$ready" != 1 ]]; then
     wait "$demo" || true
     echo "::error::Landscape demo never reached ready marker"
+    collect_demo_proof || true
     exit 1
   fi
   size=$(adb shell run-as com.sockc.motodash cat files/fullscreen-demo-ready | tr -d '\r\n')
@@ -63,7 +76,12 @@ if adb shell command -v screenrecord >/dev/null 2>&1; then
   wait "$demo" || result=$?
   adb shell pkill -INT screenrecord || true
   wait "$record" || true
-  test "$result" = 0
+  if [[ "$result" != 0 ]]; then
+    adb pull /sdcard/rc38-rc3-demo.mp4 fullscreen-render/demo.mp4 || true
+    collect_demo_proof || true
+    exit "$result"
+  fi
+  collect_demo_proof
   adb pull /sdcard/rc38-rc3-demo.mp4 fullscreen-render/demo.mp4
   ffprobe -v error -select_streams v:0 -show_streams -show_format -of json fullscreen-render/demo.mp4 > fullscreen-render/demo-video-proof.json
   python3 - <<'PYVIDEO'
@@ -75,14 +93,14 @@ PYVIDEO
   ffmpeg -v error -xerror -i fullscreen-render/demo.mp4 -map 0:v:0 -f null -
 else
   echo "screenrecord unavailable: real-frame demo still required." > fullscreen-render/screenrecord.txt
-  bash scripts/rc38_ci/instrument.sh fullscreen-render/recording-test.txt 'com.sockc.motodash.VehicleFullscreenPerformanceTest#actualFullscreenDemonstration'
+  bash scripts/rc38_ci/instrument.sh fullscreen-render/recording-test.txt 'com.sockc.motodash.VehicleFullscreenPerformanceTest#actualFullscreenDemonstration' || result=$?
+  if [[ "$result" != 0 ]]; then
+    collect_demo_proof || true
+    exit "$result"
+  fi
+  collect_demo_proof
 fi
-adb exec-out run-as com.sockc.motodash cat files/fullscreen-recording-run.json > fullscreen-render/fullscreen-recording-run.json
 python3 -m json.tool fullscreen-render/fullscreen-recording-run.json >/dev/null
-adb shell run-as com.sockc.motodash ls files | tr -d '\r' | grep '^rc3-demo-.*\.png$' | while IFS= read -r file; do
-  [[ "$file" =~ ^rc3-demo-[A-Za-z0-9_-]+\.png$ ]]
-  adb exec-out run-as com.sockc.motodash cat "files/$file" > "fullscreen-render/$file"
-done
 python3 - <<'PYDEMO'
 import pathlib,struct
 files=list(pathlib.Path("fullscreen-render").glob("rc3-demo-*.png"))

@@ -367,17 +367,21 @@ class VehicleFullscreenPerformanceTest {
         }
     }
 
-    private fun capture(name:String):Bitmap {
+    private fun capture(name:String,persist:Boolean=true):Bitmap {
         val raw=checkNotNull(inst.uiAutomation.takeScreenshot()){"Actual screenshot unavailable"}
         val b=if(raw.config==Bitmap.Config.HARDWARE){
             checkNotNull(raw.copy(Bitmap.Config.ARGB_8888,false)).also{raw.recycle()}
         }else raw
         assertTrue("Screenshot is not landscape: ${b.width}x${b.height}",b.width>b.height)
+        if(persist)saveCapture(name,b)
+        return b
+    }
+
+    private fun saveCapture(name:String,b:Bitmap){
         require(name.matches(Regex("[a-zA-Z0-9_-]+")))
         File(context.filesDir,"rc3-demo-$name.png").outputStream().use{
             assertTrue("PNG write failed",b.compress(Bitmap.CompressFormat.PNG,100,it))
         }
-        return b
     }
 
     private fun pixelDifference(a:Bitmap,b:Bitmap):JSONObject{
@@ -478,13 +482,40 @@ class VehicleFullscreenPerformanceTest {
                 val before=FullscreenArtDiagnostics.snapshot()
                 val a=capture("$name-a")
                 try{
-                    // Different elapsed durations avoid a repeated wheel phase at
-                    // a specific RPM. Let the real device render between captures.
-                    SystemClock.sleep(173L)
-                    val b=capture("$name-b")
+                    // Sample actual display, not renderer counters. A 3 s
+                    // breathing cycle can be near its extremum at the original
+                    // 173 ms pair, so cover the cycle for READY. Other dynamic
+                    // phases get extra nonuniform samples only if needed.
+                    // The original channel-delta threshold remains unchanged;
+                    // static phases are still checked without picking a pair.
+                    val sampleOrigin=SystemClock.elapsedRealtime()
+                    val offsets=if(name=="READY") listOf(173L,730L,1490L,2230L,3000L) else listOf(173L,511L,997L,1570L)
+                    val comparisons=JSONArray()
+                    var bestOffset=0L
+                    var bestDiff:JSONObject?=null
+                    var best:Bitmap?=null
                     try{
-                        val diff=pixelDifference(a,b)
-                        SystemClock.sleep(holdMs)
+                        for(offset in offsets){
+                            SystemClock.sleep((offset-(SystemClock.elapsedRealtime()-sampleOrigin)).coerceAtLeast(0L))
+                            val candidate=capture("$name-b",persist=false)
+                            val candidateOffset=SystemClock.elapsedRealtime()-sampleOrigin
+                            val candidateDiff=pixelDifference(a,candidate)
+                            val changed=candidateDiff.getInt("changedPixelsOver5ChannelDelta")
+                            comparisons.put(JSONObject().put("offsetMs",candidateOffset).put("pixelDifference",candidateDiff))
+                            if(bestDiff==null||changed>bestDiff.getInt("changedPixelsOver5ChannelDelta")){
+                                best?.recycle()
+                                best=candidate
+                                bestDiff=candidateDiff
+                                bestOffset=candidateOffset
+                            }else candidate.recycle()
+                            if(!animate||name!="READY"&&changed>0)break
+                        }
+                        val b=checkNotNull(best)
+                        val diff=checkNotNull(bestDiff)
+                        saveCapture("$name-b",b)
+                        // Keep the successful phase duration near the old hold;
+                        // READY deliberately spans the whole breathing cycle.
+                        SystemClock.sleep((173L+holdMs-(SystemClock.elapsedRealtime()-sampleOrigin)).coerceAtLeast(0L))
                         val after=FullscreenArtDiagnostics.snapshot()
                         val changed=diff.getInt("changedPixelsOver5ChannelDelta")
                         val row=JSONObject().put("phase",name).put("fixture",fixtureName)
@@ -492,7 +523,8 @@ class VehicleFullscreenPerformanceTest {
                             .put("screenshots",JSONArray(listOf("rc3-demo-$name-a.png","rc3-demo-$name-b.png")))
                             .put("width",a.width).put("height",a.height)
                             .put("wheelEnabled",wheels).put("backgroundEnabled",background)
-                            .put("pixelDifference",diff).put("before",metricJson(before)).put("after",metricJson(after))
+                            .put("pixelDifference",diff).put("selectedSampleOffsetMs",bestOffset)
+                            .put("sampleComparisons",comparisons).put("before",metricJson(before)).put("after",metricJson(after))
                         rows.put(row)
                         if(animate){
                             assertTrue("$name actual dynamic frames missing",after.frameCount-before.frameCount>=3)
@@ -511,7 +543,7 @@ class VehicleFullscreenPerformanceTest {
                             assertTrue("Background-only actual draws missing",after.backgroundFrames>before.backgroundFrames)
                             assertEquals("Wheel disabled but drawn",before.wheelFrames,after.wheelFrames)
                         }
-                    }finally{b.recycle()}
+                    }finally{best?.recycle()}
                 }finally{a.recycle()}
             }
             demo("OFFLINE",animate=false)
