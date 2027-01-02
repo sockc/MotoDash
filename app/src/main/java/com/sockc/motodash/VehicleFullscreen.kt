@@ -130,7 +130,7 @@ internal fun vehicleFullscreenPresentation(data:HomeData,e:SmartHomeEvidence,sce
     // A stale or estimated zero is not a stop, and an unobserved negative
     // current is not regenerative braking. Both are visual states only.
     val temporaryStop=mode==FullscreenArtMode.RIDE&&e.motion==SmartHomeMotion.STATIONARY&&measured==0.0
-    val regen=mode==FullscreenArtMode.RIDE&&motionSpeed>0.0&&e.motion==SmartHomeMotion.MOVING&&b?.current?.let{it<-.1}==true
+    val regen=mode==FullscreenArtMode.RIDE&&motionSpeed>0.0&&e.motion==SmartHomeMotion.MOVING&&SurfaceAnimationPolicy.chargeFlow(b?.current,b?.power?.toDouble())
     val status=when{
         conflict->"状态待确认"
         completed!=null->"已充满"

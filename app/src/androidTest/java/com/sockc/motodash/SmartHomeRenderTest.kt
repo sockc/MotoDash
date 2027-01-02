@@ -247,6 +247,8 @@ class SmartHomeRenderTest{
             }
             compose.onNodeWithText("充电检测中").assertExists()
             compose.onNodeWithText("充电功率").assertExists()
+            compose.onNodeWithText("实测充入").assertExists()
+            compose.onNodeWithText("实测充入电能").assertExists()
             compose.waitUntil(5000){compose.onAllNodesWithTag("home-fx-running").fetchSemanticsNodes().isNotEmpty()}
             val first=compose.onNodeWithTag("home-fx-running").captureToImage().asAndroidBitmap()
             android.os.SystemClock.sleep(360)

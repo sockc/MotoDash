@@ -43,7 +43,7 @@ internal object HomeFxPolicy{
         if(e==null||!e.monitorActive||!e.bmsLive||e.rideActive||e.chargePaused||e.chargeAwaitingObservation||
             SurfaceAnimationPolicy.motionConflicts(e.motion))return PhoneChargeVisual.NONE
         if(current==null||power==null||!SurfaceAnimationPolicy.chargeFlow(current,power))return PhoneChargeVisual.NONE
-        if(e.chargeActive)return PhoneChargeVisual.SESSION
+        if(e.chargeActive&&SurfaceAnimationPolicy.chargeScene(ChargePhase.CHARGING,e.bmsLive,true,e.motion,e.rideActive,true)==SurfaceAnimationScene.CHARGING)return PhoneChargeVisual.SESSION
         // A strong input with a live detector or a measured stationary vehicle
         // is a visual detection only, never an admitted external-charge session.
         return if(current< -1&&power< -100&&(detectorFresh||e.motion==SmartHomeMotion.STATIONARY&&e.speedFresh))

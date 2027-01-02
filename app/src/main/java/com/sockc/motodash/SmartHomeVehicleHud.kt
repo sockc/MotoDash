@@ -68,14 +68,16 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
     val localConflict=data.d.aaConnected||data.d.recording||isRiding||isCharging||evidence?.rideActive==true||evidence?.chargeActive==true||evidence?.chargeAwaitingObservation==true||evidence?.chargePaused==true||evidence?.motion in setOf(SmartHomeMotion.MOVING,SmartHomeMotion.POSSIBLE_MOVING)
     val cloudCharging=run.state==VehicleRunState.CHARGING&&!cloudExpired&&HomeCloudChargePolicy.eligible(chargeEvidence,data.cloudScope,wall,NiuCloudPolicy.blocks(data.d,live!=null,target)||evidence?.bmsLive==true||evidence?.bmsConnected==true,localConflict)
     val admittedFx=HomeFxPolicy.mode(scene,evidence,live?.current,data.d.aaConnected,visual)
+        ?.takeUnless{it==HomeFxMode.CHARGE&&!flowing}
     val fxMode=HomeFxPolicy.selectForRun(admittedFx,run.state,visual,cloudCharging,run.motionConfirmed,
         data.d.aaConnected||evidence?.aaConnected==true||run.confidence=="冲突"||completed!=null||
             (!HomeFxPolicy.permitsVisual(run)&&run.state!=VehicleRunState.RIDING))
     val full=completed?.kind==SessionKind.CHARGE&&completed.evidence?.chargeProof?.phase==ChargePhase.COMPLETE&&
-        completed.endSoc>=100&&evidence?.bmsLive==true&&live?.soc==100&&!SurfaceAnimationPolicy.chargeFlow(live.current,live.power.toDouble())
-    val regen=isRiding&&evidence?.motion==SmartHomeMotion.MOVING&&evidence.speedFresh&&!data.speedEstimated&&
-        data.speed?.let{it.isFinite()&&it>0.0}==true&&evidence.bmsLive&&SurfaceAnimationPolicy.chargeFlow(live?.current,live?.power?.toDouble())
-    val totals=ChargeDisplayTotals.from(SmartHomeEvidence.chargeRecord(data),data.pack,wall)
+        completed.endSoc>=100&&wall-completed.end in 0L..60_000L&&evidence?.bmsLive==true&&evidence.motion==SmartHomeMotion.STATIONARY&&
+        live?.soc==100&&!SurfaceAnimationPolicy.chargeFlow(live?.current,live?.power?.toDouble())
+    val regen=isRiding&&run.motionConfirmed&&evidence?.motion==SmartHomeMotion.MOVING&&evidence.speedFresh&&!data.speedEstimated&&
+        data.speed?.let{it.isFinite()&&it>0.0&&it<=216.0}==true&&evidence.bmsLive&&SurfaceAnimationPolicy.chargeFlow(live?.current,live?.power?.toDouble())
+    val totals=ChargeDisplayTotals.from(SmartHomeEvidence.chargeRecord(data),data.pack,System.currentTimeMillis())
     val fxTheme=fxMode?.let{config.theme(it)}?:HomeFxTheme.OFF
     val tone=when(scene){
         SmartHomeScene.CHARGING->Color(0xff32bd92)
