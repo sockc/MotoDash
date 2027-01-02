@@ -15,6 +15,8 @@ import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
+import android.graphics.RadialGradient
+import android.graphics.Shader
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.LruCache
@@ -278,6 +280,9 @@ private class FullscreenArtPainter {
     private val rearBounds=RectF(910f,875f,1200f,1160f)
     private val rideBackground=FullscreenRidingBackground()
     private val rideProfile=FullscreenRideProfile()
+    private val auraDark=RadialGradient(.50f,.48f,.57f,intArrayOf(0x4030e7b5,0x6430c8a8,0x0030c8a8),floatArrayOf(0f,.60f,1f),Shader.TileMode.CLAMP)
+    private val auraLight=RadialGradient(.50f,.48f,.57f,intArrayOf(0x3019977b,0x5019977b,0x0019977b),floatArrayOf(0f,.60f,1f),Shader.TileMode.CLAMP)
+    private val halo=RectF(.045f,.095f,.955f,.95f)
     var lastFrame=-1L
     private fun color(rgb:Int,alpha:Float){paint.color=(rgb and 0x00ffffff) or ((alpha.coerceIn(0f,1f)*255).toInt() shl 24)}
     fun fallback(c:NativeCanvas,b:Bitmap,x:Float,y:Float,w:Float,h:Float){
@@ -368,6 +373,46 @@ private class FullscreenArtPainter {
             c.drawArc(temp,91f+39f*spread,19f,false,paint)
         }finally{paint.strokeCap=Paint.Cap.BUTT;c.restoreToCount(saved)}
     }
+    /** Body-scale charging field. It is behind the stock/custom image and
+     * independent of the numeric SOC. Only active charging advances the phase. */
+    private fun bodyAura(c:NativeCanvas,x:Float,y:Float,w:Float,h:Float,phase:Float,strength:Float,
+                         tone:Int,light:Boolean,active:Boolean,charge:Boolean,ring:Boolean){
+        if(w<=0f||h<=0f||strength<=0f)return
+        val breath=.5f+.5f*sin(phase*2.0*PI).toFloat()
+        val saved=c.save()
+        try{
+            c.translate(x,y);c.scale(w,h)
+            paint.style=Paint.Style.FILL
+            paint.shader=if(light)auraLight else auraDark
+            paint.alpha=((if(active)170f+65f*breath else 110f)*strength).roundToInt()
+            c.drawRect(0f,.015f,1f,.99f,paint)
+            paint.shader=null
+            paint.strokeCap=Paint.Cap.ROUND;paint.style=Paint.Style.STROKE
+            val base=if(charge).42f else .24f
+            paint.strokeWidth=.038f
+            color(tone,base*.25f*strength)
+            c.drawOval(halo,paint)
+            paint.strokeWidth=.012f
+            color(tone,base*strength)
+            c.drawOval(halo,paint)
+            if(active){
+                paint.strokeWidth=.018f
+                val sweep=if(ring)104f else 65f
+                for(i in 0..1){
+                    color(tone,(if(i==0).88f else .48f)*strength)
+                    c.drawArc(halo,-90f+phase*360f+i*180f,sweep,false,paint)
+                }
+                paint.style=Paint.Style.FILL
+                for(i in 0..11){
+                    val p=(phase+i*.618034f)%1f
+                    val px=if(i%2==0).055f+.10f*(i%3) else .945f-.10f*(i%3)
+                    val py=.90f-.77f*p
+                    color(tone,.85f*strength*FullscreenKinematics.loopFade(p))
+                    c.drawCircle(px,py,.005f+.005f*(1f-p),paint)
+                }
+            }
+        }finally{paint.shader=null;paint.strokeCap=Paint.Cap.BUTT;paint.alpha=255;c.restoreToCount(saved)}
+    }
     fun background(c:NativeCanvas,screenW:Float,screenH:Float,x:Float,y:Float,w:Float,h:Float,k:FullscreenMotionClock,moving:Boolean,mode:FullscreenArtMode,o:FullscreenMotionOptions,regen:Boolean,light:Boolean,socPercent:Int?,temporaryStop:Boolean){
         paint.isAntiAlias=true;paint.isFilterBitmap=true
         val groundY=(y+h*.965f).coerceAtMost(screenH-1f)
@@ -384,7 +429,7 @@ private class FullscreenArtPainter {
         if(mode==FullscreenArtMode.RIDE&&moving&&o.background&&strength>0f){
             // A separate native painter only affects the central vehicle zone.
             // Body, wheels, fixed shadow and dashboard remain independent.
-            rideBackground.draw(c,x,y,w,h,k,rideProfile.update(k.speed,o.intensity,true),light,regen)
+            rideBackground.draw(c,x-w*.13f,y,w*1.26f,h,k,rideProfile.update(k.speed,o.intensity,true),light,regen)
         }
         val charge=mode==FullscreenArtMode.CHARGING||mode==FullscreenArtMode.PAUSED||mode==FullscreenArtMode.FULL
         val standby=mode==FullscreenArtMode.STANDBY||(temporaryStop&&mode==FullscreenArtMode.RIDE&&!moving)
@@ -393,6 +438,9 @@ private class FullscreenArtPainter {
             val phase=if(moving)k.glow.toFloat() else 0f
             val alpha=if(temporaryStop).20f else if(mode==FullscreenArtMode.PAUSED).26f else if(mode==FullscreenArtMode.FULL).58f else .42f
             val glow=if(moving)(.8f+.2f*sin(phase*2f*PI).toFloat()) else .85f
+            if(mode==FullscreenArtMode.CHARGING||mode==FullscreenArtMode.STANDBY){
+                bodyAura(c,x,y,w,h,phase,strength,neon,light,moving&&!temporaryStop,charge,o.chargeTheme==FullscreenChargeTheme.RING)
+            }
             if(moving&&!temporaryStop&&(mode==FullscreenArtMode.STANDBY||mode==FullscreenArtMode.CHARGING)){
                 activeGroundGlow(c,x,w,h,groundY,screenH,phase,strength,neon,charge)
             }

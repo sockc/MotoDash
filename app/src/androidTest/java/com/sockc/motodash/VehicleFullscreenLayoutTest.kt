@@ -90,9 +90,9 @@ class VehicleFullscreenLayoutTest {
                 compose.onAllNodesWithTag("vehicle-fullscreen-art-ready",useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty()||
                     compose.onAllNodesWithTag("home-vehicle-image",useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty()
             }
-            val root=rect("vehicle-fullscreen-ride-layout")
+            val root=rect(if(charge)"vehicle-fullscreen-charge-layout" else "vehicle-fullscreen-ride-layout")
             val vehicle=rect("vehicle-fullscreen-visible-vehicle")
-            val g=RideHudGeometry.solve(root.width/actualDensity,root.height/actualDensity,actualFontScale,true)
+            val g=RideHudGeometry.solve(root.width/actualDensity,root.height/actualDensity,actualFontScale,true,charge)
             val coverage=vehicle.height/root.height
             android.util.Log.i("FullscreenLayout","RC3 $name measured visibleVehicle=${vehicle.width}x${vehicle.height}px body=${root.width}x${root.height}px heightFraction=$coverage")
             if(requireHeight){
@@ -102,8 +102,9 @@ class VehicleFullscreenLayoutTest {
             }
             assertEquals(g.visibleArt.width*actualDensity,vehicle.width,2f)
             assertEquals(g.visibleArt.height*actualDensity,vehicle.height,2f)
-            val left=(0..4).map{rect("vehicle-fullscreen-left-slot-$it")}
-            val right=(0..4).map{rect("vehicle-fullscreen-right-slot-$it")}
+            val last=if(charge)5 else 4
+            val left=(0..last).map{rect("vehicle-fullscreen-left-slot-$it")}
+            val right=(0..last).map{rect("vehicle-fullscreen-right-slot-$it")}
             val slots=left+right
             slots.forEachIndexed{i,a->
                 assertTrue("slot $i offscreen",a.left>=root.left-1&&a.top>=root.top-1&&a.right<=root.right+1&&a.bottom<=root.bottom+1)
@@ -119,15 +120,23 @@ class VehicleFullscreenLayoutTest {
                 for(y in y0 until y1)for(x in x0 until x1)
                     if((pixels[y*pw+x] ushr 24)>8)fail("slot $i covers opaque vehicle at $x,$y")
             }
+            if(!charge){
             val trip=rect("vehicle-fullscreen-trip")
             val delta=rect("vehicle-fullscreen-delta")
             assertTrue("wheel metrics outside bike sides",trip.right<=vehicle.left+vehicle.width*.14f&&delta.left>=vehicle.right-vehicle.width*.14f)
             assertTrue("wheel metrics at lower perimeter",trip.top>vehicle.top+vehicle.height*.64f&&delta.top>vehicle.top+vehicle.height*.64f)
             for(i in 2..4)assertEquals(right[1].left,right[i].left,1f)
             compose.onNodeWithTag("vehicle-fullscreen-speed").assertIsDisplayed()
+            }else{
+                compose.onNodeWithTag("vehicle-fullscreen-charge").assertIsDisplayed()
+                compose.onNodeWithTag("vehicle-fullscreen-eta").assertIsDisplayed()
+                listOf("充电电流","总电压","实测充入","剩余容量","实测充入电能","电池温度",
+                    "开始充电","有效充电","预计剩余","预计充满").forEach{compose.onNodeWithText(it).assertIsDisplayed()}
+                for(i in 2..5)assertEquals(right[1].left,right[i].left,1f)
+            }
             compose.onNodeWithTag("vehicle-fullscreen-soc").assertIsDisplayed()
             compose.onNodeWithTag("vehicle-fullscreen-exit").assertIsDisplayed()
-            listOf("功率","总电压","电流","本次里程","估算续航","剩余容量","电池温度","电芯压差").forEach{
+            if(!charge)listOf("功率","总电压","电流","本次里程","估算续航","剩余容量","电池温度","电芯压差").forEach{
                 compose.onNodeWithText(it).assertIsDisplayed()
             }
             if(aa)compose.onNodeWithTag("vehicle-fullscreen-aa").assertIsDisplayed()
@@ -143,7 +152,7 @@ class VehicleFullscreenLayoutTest {
             compose.onNodeWithTag("vehicle-fullscreen-charge").assertIsDisplayed()
             compose.onNodeWithTag("vehicle-fullscreen-eta").assertIsDisplayed()
             compose.onNodeWithTag("vehicle-fullscreen-ride-layout").assertDoesNotExist()
-            screenshot("CHARGE-UNCHANGED")
+            verify("CHARGE-ENLARGED",true)
         }finally{
             compose.runOnUiThread{compose.activity.requestedOrientation=ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED}
         }

@@ -181,7 +181,7 @@ internal data class RideHudGeometry(
             213 to 1156,185 to 1183,171 to 1221,103 to 1239,78 to 1225,
             78 to 1176,100 to 1130,1290 to 0
         )
-        fun solve(width:Float,height:Float,fontScale:Float,stock:Boolean):RideHudGeometry{
+        fun solve(width:Float,height:Float,fontScale:Float,stock:Boolean,charge:Boolean=false):RideHudGeometry{
             val w=width.coerceAtLeast(2f)
             val h=height.coerceAtLeast(1f)
             val fs=fontScale.coerceIn(1f,2f)
@@ -190,7 +190,7 @@ internal data class RideHudGeometry(
             // peripheral data rather than stretching/cutting the vehicle.
             val minimumSide=minOf(w*.26f, (66f+12f*(fs-1f)).coerceAtLeast(h*.24f))
             val widthCap=((w-2*(minimumSide+gap)).coerceAtLeast(1f))/(if(stock).94f else 1f)
-            val aw=minOf(h*.96f*ASPECT,widthCap)
+            val aw=minOf(h*.99f*ASPECT,widthCap)
             val ah=aw/ASPECT
             val art=RideHudRect((w-aw)/2f,(h-ah)/2f,aw,ah)
             val visible=if(stock)RideHudRect(art.x+78f/1290f*aw,art.y+86f/1219f*ah,1162f/1290f*aw,1111f/1219f*ah)else art
@@ -240,8 +240,19 @@ internal data class RideHudGeometry(
             val t=leftSlot(0f,headerH,w*.48f)
             val st=rightSlot(0f,headerH,w*.49f)
             // The header remains compact but metadata is not placed across the FX mirror.
+            val leftFields=if(charge){
+                listOf(leftSlot(from(0f),from(.24f)-space,(h*.48f).coerceIn(112f,190f)))+
+                    (0..4).map{i->leftSlot(from(.24f+.76f*i/5f),from(.24f+.76f*(i+1)/5f)-space,metricW)}
+            }else listOf(speed,power,voltage,current,mileage)
+            val rightFields=if(charge){
+                val chargeRing=rightSlot(from(0f),from(.32f)-space,(h*.34f).coerceIn(80f,132f))
+                val column=rightSlot(from(.32f),floor,metricW)
+                listOf(chargeRing)+(0..4).map{i->
+                    RideHudRect(column.x,from(.32f+.68f*i/5f),column.width,from(.32f+.68f*(i+1)/5f)-from(.32f+.68f*i/5f)-space)
+                }
+            }else listOf(ring,range,remaining,temperature,delta)
             return RideHudGeometry(art,visible,RideHudRect(0f,0f,t.right,headerH),RideHudRect(st.x,0f,w-st.x,headerH),
-                listOf(speed,power,voltage,current,mileage),listOf(ring,range,remaining,temperature,delta))
+                leftFields,rightFields)
         }
     }
 }
@@ -254,9 +265,9 @@ private fun Modifier.rideHudSlot(r:RideHudRect)=offset(r.x.dp,r.y.dp).size(r.wid
     onExit:()->Unit
 ){
     val options=appearance.config.fullscreen
-    BoxWithConstraints(Modifier.fillMaxSize().testTag("vehicle-fullscreen-ride-layout")){
+    BoxWithConstraints(Modifier.fillMaxSize().testTag(if(p.chargeLayout)"vehicle-fullscreen-charge-layout" else "vehicle-fullscreen-ride-layout")){
         val fs=LocalDensity.current.fontScale.coerceAtLeast(1f)
-        val g=remember(maxWidth,maxHeight,fs,appearance.custom){RideHudGeometry.solve(maxWidth.value,maxHeight.value,fs,!appearance.custom)}
+        val g=remember(maxWidth,maxHeight,fs,appearance.custom,p.chargeLayout){RideHudGeometry.solve(maxWidth.value,maxHeight.value,fs,!appearance.custom,p.chargeLayout)}
         VehicleFullscreenArt(data.vehicleId,appearance,g.art.width.dp,p.motionSpeed,p.mode,foreground,options,
             regen=p.regen,modifier=Modifier.matchParentSize().testTag("vehicle-fullscreen-art"),light=light,
             socPercent=soc.percent?.takeIf{!stale&&(soc.source==HomeHudSocSource.BMS||soc.source==HomeHudSocSource.CLOUD)},
@@ -269,7 +280,7 @@ private fun Modifier.rideHudSlot(r:RideHudRect)=offset(r.x.dp,r.y.dp).size(r.wid
         }
         Row(Modifier.rideHudSlot(g.status),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.End){
             val headerScale=minOf(1f,1.2f/fs, (g.status.width/146f).coerceAtLeast(.72f))
-            Text(p.status,color=if(p.mode==FullscreenArtMode.RIDE||p.mode==FullscreenArtMode.STANDBY)mint else muted,
+            Text(p.status,color=if(p.mode==FullscreenArtMode.RIDE||p.mode==FullscreenArtMode.STANDBY||p.mode==FullscreenArtMode.CHARGING)mint else muted,
                 fontSize=(12*headerScale).sp,maxLines=1,overflow=TextOverflow.Ellipsis,
                 modifier=Modifier.weight(1f).testTag("vehicle-fullscreen-state"))
             if(aa)Text(if(g.status.width>=230f)" · 车机已连接" else " · AA",color=muted,fontSize=(10*headerScale).sp,maxLines=1,
@@ -277,8 +288,8 @@ private fun Modifier.rideHudSlot(r:RideHudRect)=offset(r.x.dp,r.y.dp).size(r.wid
             TextButton(onClick=onExit,modifier=Modifier.testTag("vehicle-fullscreen-exit"),
                 contentPadding=PaddingValues(horizontal=6.dp,vertical=1.dp)){Text("退出",color=ink,fontSize=(13*headerScale).sp,maxLines=1)}
         }
-        val leftAll=listOf(primary)+left+periphery.first()
-        val rightAll=right+periphery.last()
+        val leftAll=listOf(primary)+left+(if(p.chargeLayout)periphery.take(2) else periphery.take(1))
+        val rightAll=right+(if(p.chargeLayout)periphery.drop(2) else periphery.takeLast(1))
         fun scaleFor(slot:RideHudRect,size:Int,isPrimary:Boolean):Float{
             // Unit and label stay in the same reserved slot. Large-font and
             // short-height adjustments are driven by its real available space.
@@ -288,9 +299,9 @@ private fun Modifier.rideHudSlot(r:RideHudRect)=offset(r.x.dp,r.y.dp).size(r.wid
         }
         leftAll.forEachIndexed{index,field->
             val slot=g.left[index]
-            val size=if(index==0)66 else if(index==4)22 else 27
+            val size=if(p.chargeLayout){if(index==0)48 else if(index>=4)20 else 25}else if(index==0)66 else if(index==4)22 else 27
             Box(Modifier.rideHudSlot(slot).testTag("vehicle-fullscreen-left-slot-$index"),contentAlignment=Alignment.CenterEnd){
-                FullVehicleValue(field,ink,muted,ink,size,scaleFor(slot,size,index==0),end=true)
+                FullVehicleValue(field,ink,muted,if(p.chargeLayout&&index==0)mint else ink,size,scaleFor(slot,size,index==0),end=true)
             }
         }
         val ringSlot=g.right.first()
@@ -300,7 +311,7 @@ private fun Modifier.rideHudSlot(r:RideHudRect)=offset(r.x.dp,r.y.dp).size(r.wid
         }
         rightAll.forEachIndexed{index,field->
             val slot=g.right[index+1]
-            val size=if(index==3)22 else 27
+            val size=if(p.chargeLayout){if(index>=3)20 else 25}else if(index==3)22 else 27
             Box(Modifier.rideHudSlot(slot).testTag("vehicle-fullscreen-right-slot-${index+1}"),contentAlignment=Alignment.CenterStart){
                 FullVehicleValue(field,ink,muted,ink,size,scaleFor(slot,size,false))
             }
@@ -359,72 +370,15 @@ private fun Modifier.rideHudSlot(r:RideHudRect)=offset(r.x.dp,r.y.dp).size(r.wid
         FullscreenMetric("电芯压差",number(b?.takeIf{it.cells.isNotEmpty()}?.delta?.toDouble(),0),"mV",tag="vehicle-fullscreen-delta"))
     val hasAlert=b!=null&&(b.hasProtection||data.d.reminders.isNotEmpty())
     Surface(color=if(light)Color(0xffecf2f6)else Color(0xff0b1119),modifier=Modifier.fillMaxSize().testTag("vehicle-fullscreen")){
-        if(!charge){
-            Column(Modifier.fillMaxSize()
-                .windowInsetsPadding(WindowInsets.displayCutout.union(WindowInsets.waterfall))
-                .padding(horizontal=10.dp,vertical=2.dp)){
-                if(hasAlert)Text("电池告警 · 请安全停车后核对",color=amber,fontSize=10.sp,maxLines=1,
-                    modifier=Modifier.padding(horizontal=2.dp,vertical=2.dp))
-                Box(Modifier.fillMaxWidth().weight(1f)){
-                    VehicleRideHud(data,p,appearance,soc,foreground,aa,stale,light,ink,muted,mint,socColor,
-                        primary,left,right,bottom,onExit)
-                }
-            }
-        }else{
-        // Existing charging fields and time strip remain independent of the riding layout.
         Column(Modifier.fillMaxSize()
             .windowInsetsPadding(WindowInsets.displayCutout.union(WindowInsets.waterfall))
-            .padding(horizontal=12.dp,vertical=3.dp)){
-            val headerTone=if(p.mode==FullscreenArtMode.CHARGING||p.mode==FullscreenArtMode.RIDE||p.mode==FullscreenArtMode.STANDBY)mint else muted
-            Row(Modifier.fillMaxWidth().height(36.dp),verticalAlignment=Alignment.CenterVertically){
-                Text(data.vehicleTitle,fontWeight=FontWeight.SemiBold,color=ink,fontSize=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f))
-                Text(p.status,color=headerTone,fontSize=12.sp,maxLines=1,modifier=Modifier.testTag("vehicle-fullscreen-state"))
-                if(aa)Text(" · 车机已连接",color=muted,fontSize=10.sp,maxLines=1,modifier=Modifier.testTag("vehicle-fullscreen-aa"))
-                TextButton(onClick=onExit,modifier=Modifier.testTag("vehicle-fullscreen-exit"),contentPadding=PaddingValues(horizontal=10.dp,vertical=2.dp)){Text("退出",color=ink,maxLines=1)}
+            .padding(horizontal=10.dp,vertical=2.dp)){
+            if(hasAlert)Text("电池告警 · 请安全停车后核对",color=amber,fontSize=10.sp,maxLines=1,
+                modifier=Modifier.padding(horizontal=2.dp,vertical=2.dp))
+            Box(Modifier.fillMaxWidth().weight(1f)){
+                VehicleRideHud(data,p,appearance,soc,foreground,aa,stale,light,ink,muted,mint,socColor,
+                    primary,left,right,bottom,onExit)
             }
-            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f),contentAlignment=Alignment.Center){
-                val fs=LocalDensity.current.fontScale.coerceAtLeast(1f)
-                val compact=maxHeight<220.dp||maxWidth<520.dp
-                // Reserve columns only as wide as needed (and adjust for font scale);
-                // remaining width is available to art. Never overlay text over a wheel.
-                val side=minOf(maxWidth*.265f,(if(compact)100 else 128).dp*fs.coerceAtMost(1.32f))
-                val gap=if(compact)2.dp else 8.dp
-                val artWidth=minOf((maxWidth-side*2-gap*2).coerceAtLeast(1.dp),maxHeight*(1290f/1219f))
-                val groupWidth=artWidth+side*2+gap*2
-                val layoutScale=minOf(1f,(maxHeight.value/235f).coerceAtLeast(.48f),(side.value/117f).coerceAtLeast(.55f))
-                // Respect larger font preferences where space allows, but cap effective
-                // scale in the very short landscape viewport to keep all readings visible.
-                val textScale=layoutScale*minOf(1f,1.25f/fs)
-                val ringSize=minOf(side-4.dp,maxHeight*.39f,112.dp)
-                VehicleFullscreenArt(data.vehicleId,appearance,artWidth,p.motionSpeed,p.mode,foreground,options,
-                    regen=p.regen,modifier=Modifier.matchParentSize().testTag("vehicle-fullscreen-art"),light=light,
-                    socPercent=soc.percent?.takeIf{!stale&&(soc.source==HomeHudSocSource.BMS||soc.source==HomeHudSocSource.CLOUD)})
-                Row(Modifier.width(groupWidth).fillMaxHeight(),verticalAlignment=Alignment.CenterVertically){
-                    Column(Modifier.width(side).fillMaxHeight().padding(vertical=2.dp),
-                        verticalArrangement=Arrangement.SpaceEvenly){
-                        FullVehicleValue(primary,ink,muted,if(charge)mint else ink,if(compact)35 else 48,textScale)
-                        left.forEach{FullVehicleValue(it,ink,muted,ink,if(compact)21 else 26,textScale)}
-                    }
-                    Spacer(Modifier.width(artWidth+gap*2))
-                    Column(Modifier.width(side).fillMaxHeight().padding(vertical=2.dp),
-                        horizontalAlignment=Alignment.End,verticalArrangement=Arrangement.SpaceEvenly){
-                        FullscreenSocRing(soc,socColor,ringSize,textScale,stale)
-                        right.forEach{FullVehicleValue(it,ink,muted,ink,if(compact)19 else 24,textScale,end=true)}
-                    }
-                }
-            }
-            BoxWithConstraints(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center){
-                val fs=LocalDensity.current.fontScale.coerceAtLeast(1f)
-                val textScale=minOf(1f,1.2f/fs)
-                val footerWidth=minOf(maxWidth,(if(charge)568 else 300).dp*fs.coerceAtMost(1.2f))
-                Row(Modifier.width(footerWidth).padding(top=2.dp,bottom=3.dp),horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                    bottom.forEach{field->Column(Modifier.weight(1f),horizontalAlignment=Alignment.CenterHorizontally){
-                        FullVehicleValue(field,ink,muted,ink,14,textScale,end=false,center=true)
-                    }}
-                }
-            }
-            if(hasAlert)Text("电池告警 · 请安全停车后核对",color=amber,fontSize=10.sp,maxLines=1)
-        }
         }
     }
 }
@@ -435,7 +389,7 @@ private fun Modifier.rideHudSlot(r:RideHudRect)=offset(r.x.dp,r.y.dp).size(r.wid
         Row(verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(2.dp)){
             Text(metric.value,fontSize=(size*scale).sp,lineHeight=(size*1.02f*scale).sp,fontWeight=FontWeight.SemiBold,color=tone,
                 maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f,fill=false))
-            if(metric.value!="—"&&metric.unit.isNotEmpty())Text(metric.unit,fontSize=(10*scale).sp,color=if(metric.historical)muted else ink,maxLines=1,modifier=Modifier.padding(bottom=2.dp))
+            if(metric.unit.isNotEmpty())Text(metric.unit,fontSize=(10*scale).sp,color=if(metric.historical)muted else ink,maxLines=1,modifier=Modifier.padding(bottom=2.dp))
         }
     }
 }

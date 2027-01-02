@@ -571,6 +571,23 @@ class VehicleFullscreenPerformanceTest {
                             assertTrue("$name no actual layered wheel frames",after.wheelFrames>before.wheelFrames)
                             assertTrue("$name no actual moving background frames",after.backgroundFrames>before.backgroundFrames)
                         }
+                        if(name=="CHARGING"){
+                            // A ground-only pulse can pass a whole-screen delta.
+                            // Require real motion above the wheels, behind the vehicle.
+                            var changedUpper=0
+                            var sampledUpper=0
+                            for(y in (a.height*.16f).toInt() until (a.height*.72f).toInt() step 2){
+                                for(x in (a.width*.25f).toInt() until (a.width*.75f).toInt() step 2){
+                                    val aa=a.getPixel(x,y);val bb=b.getPixel(x,y)
+                                    sampledUpper++
+                                    if(kotlin.math.abs((aa shr 16 and 255)-(bb shr 16 and 255))>5||
+                                        kotlin.math.abs((aa shr 8 and 255)-(bb shr 8 and 255))>5||
+                                        kotlin.math.abs((aa and 255)-(bb and 255))>5)changedUpper++
+                                }
+                            }
+                            row.put("chargingUpperChangedPixels",changedUpper).put("chargingUpperSampledPixels",sampledUpper)
+                            assertTrue("Charging motion confined to the ground: $changedUpper/$sampledUpper",changedUpper>sampledUpper*.002)
+                        }
                         if(name=="BACKGROUND_ONLY"){
                             // Wheels explicitly disabled: a visible pixel difference
                             // cannot be passed by a rotating wheel alone.

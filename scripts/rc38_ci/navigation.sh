@@ -73,7 +73,7 @@ adb shell run-as com.sockc.motodash cat files/asset_rc8_review_upgrade_marker | 
 adb shell run-as com.sockc.motodash sha256sum files/asset_rc8_review_upgrade_marker files/asset-controlled-stage-v1.json files/asset-runtime-cutover-v1.json files/asset_release_upgrade_fixture > "$RUNNER_TEMP/rc2-to-rc3-before.txt"
 test -s "$RUNNER_TEMP/rc2-to-rc3-before.txt"
 adb install -r "$RUNNER_TEMP/current-apks/app.apk"
-adb shell dumpsys package com.sockc.motodash | grep 'versionCode=172'
+adb shell dumpsys package com.sockc.motodash | grep 'versionCode=173'
 adb shell run-as com.sockc.motodash sha256sum files/asset_rc8_review_upgrade_marker files/asset-controlled-stage-v1.json files/asset-runtime-cutover-v1.json files/asset_release_upgrade_fixture > "$RUNNER_TEMP/rc2-to-rc3-after.txt"
 diff "$RUNNER_TEMP/rc2-to-rc3-before.txt" "$RUNNER_TEMP/rc2-to-rc3-after.txt"
 adb shell run-as com.sockc.motodash cat files/asset_rc8_review_upgrade_marker | grep v034-existing-appdata
@@ -123,7 +123,7 @@ for pkg in com.sockc.motodash.test com.sockc.motodash; do
   echo "Fresh-install preparation PASS: $pkg absent"
 done
 adb install "$RUNNER_TEMP/current-apks/app.apk"
-adb shell dumpsys package com.sockc.motodash | grep 'versionCode=172'
+adb shell dumpsys package com.sockc.motodash | grep 'versionCode=173'
 adb shell am start -W -n com.sockc.motodash/.MainActivity | tee "$RUNNER_TEMP/fresh-install.txt"
 grep -F 'Status: ok' "$RUNNER_TEMP/fresh-install.txt"
 sleep 2

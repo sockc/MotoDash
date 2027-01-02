@@ -13,7 +13,7 @@ import kotlin.math.sqrt
 /**
  * Independent, draw-only center-art layer. The scooter faces left, so the road
  * and far environment move to the right. Three depth planes give different
- * velocities; wrap points fade completely out. Never draws over side readings.
+ * velocities; wrap points fade completely out. Drawn behind all readings, with a bounded center field.
  * No bitmaps, full-screen saveLayers or new paths/gradients inside a frame.
  */
 internal class FullscreenRidingBackground {
@@ -44,7 +44,7 @@ internal class FullscreenRidingBackground {
         if(w<=0||h<=0||profile.strength<=0)return
         val p=profile.strength
         // Lift low-speed contrast without hard thresholds; at 0 there is no draw.
-        val visibility=.72f*sqrt(p)+.28f*p
+        val visibility=(1.55f*sqrt(p)+.12f*p).coerceAtMost(1f)
         val road=clock.road.toFloat()
         val slow=clock.far.toFloat()
         val near=clock.near.toFloat()
@@ -56,7 +56,7 @@ internal class FullscreenRidingBackground {
             c.translate(left,top);c.scale(w,h);c.clipRect(0f,0f,1f,1f)
             paint.style=Paint.Style.FILL
             paint.shader=if(regen)regenGlow else if(light)dayGlow else duskGlow
-            paint.alpha=(165f*profile.environment).toInt()
+            paint.alpha=(210f*visibility).toInt()
             c.drawRect(0f,.08f,1f,.96f,paint)
             paint.shader=if(light)dayShade else shade;paint.alpha=(180f*profile.terrain).toInt()
             c.drawPath(ground,paint)
@@ -70,10 +70,10 @@ internal class FullscreenRidingBackground {
                 val fade=FullscreenKinematics.loopFade(u)
                 val row=i%7
                 val sy=.20f+row*.082f
-                val len=(.045f+.22f*profile.streak)*(if(i%3==0)1.25f else .75f)
+                val len=(.11f+.29f*profile.streak)*(if(i%3==0)1.25f else .75f)
                 val sx=-len+u*(1f+len)
-                color(blue,(.09f+.22f*profile.streak)*visibility*fade)
-                paint.strokeWidth=pxWidth(if(i%4==0)1.5f else 1f,w,h)
+                color(blue,(.25f+.38f*profile.streak)*visibility*fade)
+                paint.strokeWidth=max(.0032f,pxWidth(if(i%4==0)3f else 2f,w,h))
                 c.drawLine(sx,sy,sx+len,sy+.006f,paint)
             }
 
@@ -95,8 +95,8 @@ internal class FullscreenRidingBackground {
                 val len=(.04f+.28f*profile.streak)*depth
                 val sx=-len+u*(1f+len)
                 val sy=.70f+.26f*depth
-                color(line,(.18f+.34f*depth)*visibility*fade)
-                paint.strokeWidth=pxWidth(1.25f+2.5f*depth*profile.terrain,w,h)
+                color(line,(.28f+.42f*depth)*visibility*fade)
+                paint.strokeWidth=max(.0035f,pxWidth(2.0f+4f*depth*profile.terrain,w,h))
                 c.drawLine(sx,sy,sx+len,sy+.006f*depth,paint)
             }
             color(line,.17f*visibility)
@@ -109,7 +109,7 @@ internal class FullscreenRidingBackground {
                 val len=(.08f+.42f*profile.wake)*(1f-i*.06f)
                 val sx=.64f+u*.36f
                 val sy=.34f+i*.077f
-                color(line,(.11f+.62f*profile.wake)*visibility*FullscreenKinematics.loopFade(u))
+                color(line,(.24f+.65f*profile.wake)*visibility*FullscreenKinematics.loopFade(u))
                 paint.strokeWidth=pxWidth(1.2f+3.5f*profile.wake,w,h)
                 c.drawLine(sx,sy,min(1f,sx+len),sy+.012f*i,paint)
             }

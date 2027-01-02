@@ -30,7 +30,7 @@ PY
 bash scripts/rc38_ci/instrument.sh fullscreen-render/layout-test.txt com.sockc.motodash.VehicleFullscreenLayoutTest
 adb logcat -d -s FullscreenLayout:I '*:S' > fullscreen-render/layout-geometry.txt
 grep -F FullscreenLayout fullscreen-render/layout-geometry.txt
-for name in RIDE-DARK RIDE-LIGHT NARROW-LARGE-FONT CHARGE-UNCHANGED; do
+for name in RIDE-DARK RIDE-LIGHT NARROW-LARGE-FONT CHARGE-ENLARGED; do
   adb pull "/sdcard/Download/MotoDashV182/RC38RC3-LAYOUT-$name.png" "fullscreen-render/RC38RC3-LAYOUT-$name.png"
 done
 python3 - <<'PYLAYOUT'
@@ -113,7 +113,7 @@ files=list(pathlib.Path("fullscreen-render").glob("rc3-demo-*.png"))
 import json
 report=json.load(open("fullscreen-render/fullscreen-recording-run.json"))
 phases="OFFLINE READY RIDE_0 RIDE_10 RIDE_30 RIDE_50 RIDE_80 BACKGROUND_ONLY REGEN TEMP_STOP CHARGING PAUSED FULL AA_RIDE LIGHT".split()
-assert report["status"]=="PASS" and report["appVersion"]=="0.38-rc3",report
+assert report["status"]=="PASS" and report["appVersion"]=="0.38-rc3.1",report
 assert [p["phase"] for p in report["actualScreenshotPairs"]]==phases,report
 expected={"rc3-demo-ready.png"} | {f"rc3-demo-{phase}-{side}.png" for phase in phases for side in ("a","b")}
 assert {p.name for p in files}==expected,"Missing actual demo frame pairs"

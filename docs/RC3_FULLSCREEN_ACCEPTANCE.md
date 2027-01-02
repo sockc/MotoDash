@@ -21,3 +21,6 @@ Export paths under debug app private files:
 - Markers: `fullscreen-demo-ready`, `fullscreen-demo-start` (temporary; removed after test).
 
 No RC3 measurements are claimed here before the actual RC3 CI run.
+
+## RC3.1 corrective candidate (build 173)
+The supplied phone video was active charging, not riding. RC3 used a separate old charge layout with fixed header/footer, so its riding-only geometry gate missed the smaller charging vehicle. RC3.1 shares height-first contour geometry in both scenes, relocates four time metrics to the side perimeter, and targets about 90% visible stock-body height on adequate aspect ratios. The new charging field uses full-height animated arcs and particles behind the vehicle, plus the existing ground effects and selected charge indicator. The riding background is wider, with higher low-speed contrast. No changes to collection, speed, AA renderer, asset schema or control. New tests measure charge geometry and upper-screen actual pixel motion (not just ground pulse). Emulator evidence is not physical acceptance. 
