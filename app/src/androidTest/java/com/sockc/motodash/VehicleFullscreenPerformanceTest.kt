@@ -373,6 +373,23 @@ class VehicleFullscreenPerformanceTest {
             checkNotNull(raw.copy(Bitmap.Config.ARGB_8888,false)).also{raw.recycle()}
         }else raw
         assertTrue("Screenshot is not landscape: ${b.width}x${b.height}",b.width>b.height)
+        // The first fixture is a dark offline dashboard. The Android 15
+        // first-immersive education dialog was mistakenly included in a
+        // previously passing recording; its opaque pale panel took over
+        // nearly the entire central viewport. Prove the first actual capture
+        // is unobstructed before signaling the recorder (no screenshot edits).
+        if(name=="ready"){
+            var pixels=0
+            var pale=0
+            for(y in (b.height*.15).toInt() until (b.height*.60).toInt() step 3){
+                for(x in (b.width*.25).toInt() until (b.width*.75).toInt() step 3){
+                    val c=b.getPixel(x,y)
+                    pixels++
+                    if((c shr 16 and 255)>180&&(c shr 8 and 255)>180&&(c and 255)>180)pale++
+                }
+            }
+            assertTrue("Initial dark instrument is obscured by a pale system dialog: $pale/$pixels",pale.toDouble()/pixels<.40)
+        }
         if(persist)saveCapture(name,b)
         return b
     }
@@ -456,6 +473,23 @@ class VehicleFullscreenPerformanceTest {
                 }
             }
             SystemClock.sleep(850L)
+            // On this disposable test emulator, acknowledge the precise
+            // SystemUI first-fullscreen tutorial if its window was already
+            // queued before the secure setting took effect. Do not dismiss
+            // any app prompt or change anything on a physical handset.
+            if(Build.FINGERPRINT.contains("generic",true)||Build.HARDWARE.contains("ranchu",true)||Build.HARDWARE.contains("goldfish",true)){
+                val ui=inst.uiAutomation
+                val root=ui.rootInActiveWindow
+                if(root!=null&&root.packageName?.toString()=="com.android.systemui"&&
+                    root.findAccessibilityNodeInfosByText("Viewing full screen").isNotEmpty()){
+                    val ok=root.findAccessibilityNodeInfosByText("Got it").firstOrNull{it.text?.toString()=="Got it"}
+                    if(ok!=null){
+                        val button=if(ok.isClickable)ok else ok.parent
+                        button?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+                        SystemClock.sleep(400L)
+                    }
+                }
+            }
             capture("ready").let{
                 ready.writeText("${it.width}x${it.height}\n")
                 it.recycle()

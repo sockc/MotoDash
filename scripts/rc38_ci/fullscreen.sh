@@ -5,6 +5,12 @@ adb install "$RUNNER_TEMP/current-apks/app.apk"
 adb install "$RUNNER_TEMP/current-apks/test.apk"
 # The app honors users' disabled animations; run simulated motion with animations enabled.
 adb shell settings put global animator_duration_scale 1
+# The disposable emulator's first-ever immersive-mode education dialog is
+# SystemUI, not MotoDash. Pre-acknowledge it only on this emulator, before
+# starting any fullscreen fixture, so the entire real dashboard is recorded.
+test "$(adb shell getprop ro.kernel.qemu | tr -d '\r\n')" = 1
+adb shell settings put secure immersive_mode_confirmations confirmed
+test "$(adb shell settings get secure immersive_mode_confirmations | tr -d '\r\n')" = confirmed
 bash scripts/rc38_ci/instrument.sh fullscreen-render/performance-test.txt 'com.sockc.motodash.VehicleFullscreenPerformanceTest#actualFullscreenRendererBenchmark'
 adb exec-out run-as com.sockc.motodash cat files/fullscreen-performance.json > fullscreen-render/fullscreen-performance.json
 python3 -m json.tool fullscreen-render/fullscreen-performance.json >/dev/null
