@@ -1,0 +1,187 @@
+name: MotoDash V0.38 official release
+on:
+  push:
+    branches: [release/v0.38]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: motodash-v0.38-official
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Exact accepted RC5 and version-only release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/release/v0.38
+          info=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/53302212254")
+          test "$(jq -r .head_sha <<< "$info")" = 1cc791ab9a2f2cd0a10343b8eefe050c52ed53a2
+          test "$(jq -r .status <<< "$info")" = completed
+          test "$(jq -r .conclusion <<< "$info")" = success
+          python3 - <<'PY'
+          import subprocess
+          from pathlib import Path
+          base='1cc791ab9a2f2cd0a10343b8eefe050c52ed53a2'
+          assert subprocess.check_output(['git','rev-parse','HEAD^'],text=True).strip()==base
+          paths=set(subprocess.check_output(['git','diff','--name-only',base,'HEAD'],text=True).splitlines())
+          assert paths=={'app/build.gradle.kts','.github/workflows/v0.38-release.yml','docs/v0.38-release.md'},paths
+          old=subprocess.check_output(['git','show',base+':app/build.gradle.kts'],text=True)
+          assert old.replace('versionCode = 176; versionName = "0.38-rc5"','versionCode = 177; versionName = "0.38"')==Path('app/build.gradle.kts').read_text()
+          PY
+          git merge-base --is-ancestor 8b6e12892950f303a79833ed8e3c31acd9c8c54c HEAD
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - run: bash scripts/rc38_ci/sdk.sh
+      - name: Build fixed-signature formal APK and run unit tests
+        env:
+          KEY_B64: ${{ secrets.MOTODASH_KEYSTORE_B64 }}
+          MOTODASH_KEYSTORE_PASSWORD: ${{ secrets.MOTODASH_KEYSTORE_PASSWORD }}
+          EXPECTED: ${{ secrets.MOTODASH_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          test -n "$KEY_B64" && test -n "$MOTODASH_KEYSTORE_PASSWORD" && test -n "$EXPECTED"
+          umask 077
+          export MOTODASH_KEYSTORE="$RUNNER_TEMP/motodash.p12"
+          trap 'rm -f "$MOTODASH_KEYSTORE"' EXIT
+          printf '%s' "$KEY_B64" | base64 --decode > "$MOTODASH_KEYSTORE"
+          unset KEY_B64
+          gradle --no-daemon :app:testDebugUnitTest :app:assembleRelease
+          mkdir -p dist
+          apk=app/build/outputs/apk/release/app-release.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk" > dist/signature.txt
+          actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' dist/signature.txt | tr '[:upper:]' '[:lower:]')
+          test "$actual" = "$EXPECTED"
+          test "$actual" = 28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > dist/badging.txt
+          grep -F "package: name='com.sockc.motodash' versionCode='177' versionName='0.38'" dist/badging.txt
+          cp "$apk" dist/MotoDash-v0.38.apk
+          (cd dist && sha256sum MotoDash-v0.38.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MotoDash-v0.38-formal-signed
+          path: dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v0.38-formal-unit-tests
+          path: app/build/test-results/testDebugUnitTest/
+          if-no-files-found: error
+  signed-upgrade:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: MotoDash-v0.38-formal-signed
+          path: dist
+      - name: Verify exact signed RC5 predecessor and new APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download 53302212254 -n MotoDash-v0.38-rc5-verified-candidate -D old
+          grep -Fx 'commit=1cc791ab9a2f2cd0a10343b8eefe050c52ed53a2' old/ACCEPTANCE.txt
+          grep -Fx 'all_automated_gates=PASS' old/ACCEPTANCE.txt
+          echo 'cd99e97caaf6352ef3c4c686e479b11b195c82a2aa99bce152c193ad3d8e2a0d  old/MotoDash-v0.38-rc5.apk' | sha256sum -c
+          (cd dist && sha256sum -c SHA256SUMS)
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          script: |
+            set -euo pipefail
+            mkdir -p proof
+            adb install old/MotoDash-v0.38-rc5.apk
+            adb shell am start -W -n com.sockc.motodash/.MainActivity | tee proof/rc5-start.txt
+            grep -F 'Status: ok' proof/rc5-start.txt
+            adb shell dumpsys package com.sockc.motodash | tr -d '\r' > proof/rc5-package.txt
+            grep 'versionCode=176' proof/rc5-package.txt
+            grep 'firstInstallTime=' proof/rc5-package.txt > proof/first-before.txt
+            adb shell am force-stop com.sockc.motodash
+            adb install -r dist/MotoDash-v0.38.apk
+            adb shell dumpsys package com.sockc.motodash | tr -d '\r' > proof/release-package.txt
+            grep 'versionCode=177' proof/release-package.txt
+            grep 'versionName=0.38$' proof/release-package.txt
+            grep 'firstInstallTime=' proof/release-package.txt > proof/first-after.txt
+            diff proof/first-before.txt proof/first-after.txt
+            adb shell am start -W -n com.sockc.motodash/.MainActivity | tee proof/release-start.txt
+            grep -F 'Status: ok' proof/release-start.txt
+            sleep 3
+            adb shell pidof com.sockc.motodash
+            printf 'signed_rc5_overlay=PASS\nfirst_install_time_unchanged=PASS\nrelease_start=PASS\n' > proof/RESULT.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v0.38-formal-signed-upgrade-proof
+          path: proof/
+          if-no-files-found: error
+  publish:
+    needs: [build, signed-upgrade]
+    if: github.ref == 'refs/heads/release/v0.38' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: MotoDash-v0.38-formal-signed
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: v0.38-formal-signed-upgrade-proof
+          path: proof
+      - name: Publish only after all verified gates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = sockc/MotoDash
+          test "$GITHUB_REF" = refs/heads/release/v0.38
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          (cd dist && sha256sum -c SHA256SUMS)
+          grep -Fx signed_rc5_overlay=PASS proof/RESULT.txt
+          grep -Fx first_install_time_unchanged=PASS proof/RESULT.txt
+          grep -Fx release_start=PASS proof/RESULT.txt
+          printf 'commit=%s\nrun=%s\nrc5_commit=1cc791ab9a2f2cd0a10343b8eefe050c52ed53a2\nrc5_run=53302212254\nall_automated_gates=PASS\nsigned_overlay=PASS\nphysical_vehicle_acceptance=NOT_TESTED\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > dist/ACCEPTANCE.txt
+          main=$(git ls-remote origin refs/heads/main | cut -f1)
+          test "$main" = 8b6e12892950f303a79833ed8e3c31acd9c8c54c
+          git merge-base --is-ancestor "$main" "$GITHUB_SHA"
+          test -z "$(git ls-remote --tags origin refs/tags/v0.38)"
+          if gh release view v0.38 >/dev/null 2>&1; then
+            echo 'Existing release; refusing replacement.'
+            exit 1
+          fi
+          git push --atomic origin "$GITHUB_SHA:refs/heads/main" "$GITHUB_SHA:refs/tags/v0.38"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          test "$(git ls-remote --tags origin refs/tags/v0.38 | cut -f1)" = "$GITHUB_SHA"
+          gh release create v0.38 --verify-tag --title 'MotoDash V0.38' --notes-file docs/v0.38-release.md --draft dist/MotoDash-v0.38.apk dist/SHA256SUMS dist/signature.txt dist/ACCEPTANCE.txt
+          gh release download v0.38 -p MotoDash-v0.38.apk -D published
+          test "$(sha256sum published/MotoDash-v0.38.apk | cut -d' ' -f1)" = "$(cut -d' ' -f1 dist/SHA256SUMS)"
+          gh release edit v0.38 --draft=false --latest
+          gh release view v0.38 --json url,isDraft,isPrerelease,tagName,assets
