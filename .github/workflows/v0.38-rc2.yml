@@ -107,9 +107,10 @@ jobs:
           set -euo pipefail
           gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
           mkdir -p current-apks
-          cp app/build/outputs/apk/debug/app-debug.apk current-apks/app.apk
-          cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk current-apks/test.apk
-          python3 scripts/rc38_ci/verify_current.py current-apks "$DEBUG_CERT" "$GITHUB_SHA" produce
+          # Explicitly re-sign freshly verified debug/test builds with the disposable
+          # overlay key, independently of AGP's selected Android user home.
+          test "$(keytool -exportcert -alias androiddebugkey -keystore "$RUNNER_TEMP/debug-key/debug.keystore" -storepass android | sha256sum | cut -d' ' -f1)" = "$DEBUG_CERT"
+          python3 scripts/rc38_ci/verify_current.py current-apks "$DEBUG_CERT" "$GITHUB_SHA" prepare app/build/outputs/apk "$RUNNER_TEMP/debug-key/debug.keystore"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -197,7 +198,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DEBUG_CERT: ${{ needs.accepted-rc1.outputs.debug-cert }}
-        run: python3 scripts/rc38_ci/history.py --shard ${{ matrix.shard }} --out history --keystore "$HOME/.android/debug.keystore" --cert "$DEBUG_CERT"
+        run: |
+          set -euo pipefail
+          test "$(keytool -exportcert -alias androiddebugkey -keystore "$RUNNER_TEMP/debug-key/debug.keystore" -storepass android | sha256sum | cut -d' ' -f1)" = "$DEBUG_CERT"
+          python3 scripts/rc38_ci/history.py --shard ${{ matrix.shard }} --out history --keystore "$RUNNER_TEMP/debug-key/debug.keystore" --cert "$DEBUG_CERT"
       - uses: actions/upload-artifact@v4
         with:
           name: history-cache-shard-${{ matrix.shard }}

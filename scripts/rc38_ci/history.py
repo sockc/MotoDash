@@ -15,9 +15,9 @@ def sdk_meta(apk):
     certs = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([0-9a-f]+)$", run(SDK/"apksigner", "verify", "--print-certs", apk), re.M|re.I)
     require(len(certs)==1, "expected one APK signer")
     badging = run(SDK/"aapt","dump","badging",apk)
-    m = re.search(r"package: name='([^']+)' versionCode='(\d+)' versionName='([^']*)'", badging)
+    m = re.search(r"package: name='([^']+)' versionCode='(\d*)' versionName='([^']*)'", badging)
     require(m is not None, "missing package/version")
-    return dict(package=m[1],version_code=int(m[2]),version_name=m[3],cert=certs[0].lower(),debuggable="application-debuggable" in badging)
+    return dict(package=m[1],version_code=int(m[2]) if m[2] else None,version_name=m[3],cert=certs[0].lower(),debuggable="application-debuggable" in badging)
 def version_from_source(row):
     s=run("git","show",row["sha"]+":app/build.gradle.kts")
     version=re.search(r'versionName\s*=\s*"([^"]+)"',s)
@@ -94,7 +94,13 @@ def main():
                 try:
                     require(run("git","-C",work,"rev-parse","HEAD").strip()==row["sha"],"exact checked-out commit mismatch")
                     subprocess.run(["gradle","--no-daemon","-p",work,":app:assembleDebug"],check=True)
-                    shutil.copyfile(work/"app/build/outputs/apk/debug/app-debug.apk",dest)
+                    built=work/"app/build/outputs/apk/debug/app-debug.apk"
+                    # AGP's Android user-home/debug key selection differs across runners.
+                    # Verify the exact checked-out debug build first, then explicitly
+                    # sign with the disposable overlay key. Never use the release APK/key.
+                    raw=verify(built,row,version)
+                    origin={"kind":"exact-source-build","input_sha256":sha(built),"input_cert":raw["cert"]}
+                    resign(built,dest,args.keystore)
                 finally:
                     subprocess.run(["git","worktree","remove","--force",work],check=True)
         validated=verify(dest,row,version,args.cert)

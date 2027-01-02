@@ -22,6 +22,12 @@ class HistoryTests(unittest.TestCase):
         for k,v in [("package","other"),("version_code",999),("version_name","bad"),("debuggable",False),("cert","f"*64)]:
             with patch.object(history,"sdk_meta",return_value={**META,k:v}),self.assertRaises(ValueError):
                 history.verify("irrelevant",ROW,ROW["version_name"],CERT)
+    def test_test_apk_optional_version_only(self):
+        # Android test APKs may omit version metadata; historical application APKs may not.
+        with patch.object(history,"run",side_effect=["Signer #1 certificate SHA-256 digest: "+CERT+"\n","package: name='com.sockc.motodash.test' versionCode='' versionName=''\napplication-debuggable\n"]), self.assertRaises(ValueError):
+            history.verify("irrelevant",ROW,ROW["version_name"],CERT)
+        with patch.object(history,"run",side_effect=["Signer #1 certificate SHA-256 digest: "+CERT+"\n","package: name='com.sockc.motodash.test' versionCode='' versionName=''\napplication-debuggable\n"]):
+            self.assertIsNone(history.sdk_meta("irrelevant")["version_code"])
     def fixture(self, tamper_proof=None, tamper_archive=False, wrong_run=False):
         proof=dict(source_sha=ROW["sha"],build_run=RUN,build_commit=COMMIT,raw_sha256=hashlib.sha256(APK).hexdigest(),cert=CERT)
         if tamper_proof: proof.update(tamper_proof)
