@@ -61,6 +61,23 @@ class VehicleFullscreenLayoutTest {
         val regen=vehicleFullscreenPresentation(recovering,ride.evidence,ride.scene,ride.run,wall)
         assertTrue(regen.regen)
         assertEquals("动能回收",regen.status)
+
+        val chargeCase=FullscreenRenderFixture.make("CHARGING",wall)
+        val wrongPack=chargeCase.data.copy(pack="another-pack")
+        val isolated=vehicleFullscreenPresentation(wrongPack,chargeCase.evidence,chargeCase.scene,chargeCase.run,wall,PhoneChargeVisual.SESSION)
+        assertFalse(isolated.liveFlow)
+        assertNull(isolated.eta)
+        assertNotEquals(FullscreenArtMode.CHARGING,isolated.mode)
+        val contradictory=vehicleFullscreenPresentation(chargeCase.data,chargeCase.evidence.copy(chargePaused=true),chargeCase.scene,chargeCase.run,wall)
+        assertFalse(contradictory.liveFlow)
+        val cloud=FullscreenRenderFixture.make("CLOUD_CHARGE",wall)
+        assertNotEquals(FullscreenArtMode.CHARGING,vehicleFullscreenPresentation(cloud.data,cloud.evidence,cloud.scene,cloud.run,wall).mode)
+        assertEquals(FullscreenArtMode.CHARGING,cloud.presentation.mode)
+        assertNotEquals(FullscreenArtMode.CHARGING,vehicleFullscreenPresentation(cloud.data,cloud.evidence.copy(motion=SmartHomeMotion.MOVING),cloud.scene,cloud.run,wall,cloudChargeAllowed=true).mode)
+        assertNotEquals(FullscreenArtMode.CHARGING,vehicleFullscreenPresentation(cloud.data,cloud.evidence.copy(bmsConnected=true),cloud.scene,cloud.run,wall,cloudChargeAllowed=true).mode)
+        val ready=FullscreenRenderFixture.make("READY",wall)
+        assertEquals(FullscreenArtMode.STANDBY,ready.presentation.mode)
+        assertNotEquals(FullscreenArtMode.STANDBY,vehicleFullscreenPresentation(ready.data,ready.evidence.copy(vehicleRx=false),ready.scene,ready.run,wall).mode)
         var actualDensity=1f
         var actualFontScale=1f
         compose.setContent{

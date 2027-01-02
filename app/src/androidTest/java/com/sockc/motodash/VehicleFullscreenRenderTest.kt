@@ -22,7 +22,9 @@ import org.junit.Test
 /** Display-only emulator fixtures. No actual vehicle, Bluetooth, GPS, or historical writes. */
 internal data class FullscreenRenderCase(val data:HomeData,val evidence:SmartHomeEvidence,val scene:SmartHomeScene,
     val run:VehicleRunDisplay,val soc:HomeHudSoc,val wall:Long){
-    val presentation get()=vehicleFullscreenPresentation(data,evidence,scene,run,wall)
+    // Explicit synthetic cloud authorization; real phone requires the scoped freshness policy.
+    val presentation get()=vehicleFullscreenPresentation(data,evidence,scene,run,wall,cloudChargeAllowed=
+        run.source=="云端"&&run.state==VehicleRunState.CHARGING&&soc.source==HomeHudSocSource.CLOUD)
 }
 internal object FullscreenRenderFixture {
     fun make(case:String,wall:Long=System.currentTimeMillis()):FullscreenRenderCase {
@@ -52,7 +54,7 @@ internal object FullscreenRenderFixture {
         val motion=when{currentSpeed!=null&&currentSpeed>0->SmartHomeMotion.MOVING;case=="STALE"||offline->SmartHomeMotion.UNKNOWN;else->SmartHomeMotion.STATIONARY}
         val e=SmartHomeEvidence(now=elapsed,assetKey="fixture",monitorActive=!offline,bmsLive=live,rideActive=ride,
             chargeActive=charge&&case!="FULL",chargePaused=case=="PAUSED",motion=motion,aaConnected=aa,bmsConnected=live,
-            speedFresh=currentSpeed!=null,vehicleSpeedFresh=currentSpeed!=null)
+            speedFresh=currentSpeed!=null,vehicleSpeedFresh=currentSpeed!=null,vehicleConnected=case=="READY",vehicleRx=case=="READY")
         val scene=when{case=="CLOUD_CHARGE"||case=="CLOUD_STALE"||case=="OFFLINE"->SmartHomeScene.OFFLINE;case=="PAUSED"->SmartHomeScene.CHARGE_PAUSED;
             case=="CHARGING"->SmartHomeScene.CHARGING;case=="RIDE_0"->SmartHomeScene.TEMPORARY_STOP;ride->SmartHomeScene.RIDING;else->SmartHomeScene.PARKED}
         val run=VehicleRunDisplay(when{ride->VehicleRunState.RIDING;case=="CHARGING"||case=="PAUSED"||case=="CLOUD_CHARGE"->VehicleRunState.CHARGING;

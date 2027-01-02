@@ -83,4 +83,15 @@ class HomeFxPolicyTest{
         assertEquals(ChargeDisplayTotals(),ChargeDisplayTotals.from(r,"fixture",180000L))
         assertEquals(ChargeDisplayTotals(),ChargeDisplayTotals.from(null,"fixture",181000L))
     }
+
+    @Test fun conflictingMovementAndPendingChargeCannotAnimateAsCharging(){
+        assertFalse(HomeFxPolicy.cloudChargeConflict(e))
+        for(x in listOf(e.copy(rideActive=true),e.copy(chargeActive=true),e.copy(chargePaused=true),
+            e.copy(chargeAwaitingObservation=true),e.copy(motion=SmartHomeMotion.POSSIBLE_MOVING)))
+            assertTrue(HomeFxPolicy.cloudChargeConflict(x))
+        assertTrue(HomeFxPolicy.conflictingCharge(e.copy(chargeActive=true,rideActive=true)))
+        assertTrue(HomeFxPolicy.conflictingCharge(e.copy(chargePaused=true,motion=SmartHomeMotion.MOVING)))
+        assertFalse(HomeFxPolicy.conflictingCharge(e.copy(chargeActive=true)))
+        assertFalse(HomeFxPolicy.conflictingCharge(e.copy(rideActive=true)))
+    }
 }

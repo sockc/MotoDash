@@ -259,6 +259,14 @@ class SmartHomeRenderTest{
             for(y in 0 until first.height*3/4 step 3)for(x in 0 until first.width step 3)
                 if(first.getPixel(x,y)!=second.getPixel(x,y))changed++
             assertTrue("No visible home charging motion: "+changed,changed>10)
+            // Leave the last detector sample untouched. The UI deadline must stop
+            // animation without a new BLE callback or a capacity-state publication.
+            compose.waitUntil(8000){compose.onAllNodesWithTag("home-fx-static").fetchSemanticsNodes().isNotEmpty()}
+            compose.onNodeWithTag("home-fx-running").assertDoesNotExist()
+            compose.runOnIdle{
+                AdvancedStore.state.value=oldAdvanced+(pack to AdvancedState(run=detector.copy(end=System.currentTimeMillis())))
+            }
+            compose.waitUntil(5000){compose.onAllNodesWithTag("home-fx-running").fetchSemanticsNodes().isNotEmpty()}
             compose.runOnIdle{evidence=evidence.copy(chargePaused=true)}
             compose.onNodeWithTag("home-fx-static").assertExists()
             compose.onNodeWithTag("home-fx-running").assertDoesNotExist()

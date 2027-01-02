@@ -39,6 +39,16 @@ internal enum class PhoneChargeVisual { NONE, SESSION, DETECTING }
  * A fresh scoped capacity detector can corroborate the input before the ordinary
  * charge tracker publishes its qualified record. Unknown motion is not zero speed. */
 internal object HomeFxPolicy{
+    /** A late observation from another selected battery must not animate or color either phone HUD. */
+    fun scopedLive(data:HomeData,e:SmartHomeEvidence?):Battery?=data.battery?.takeIf{
+        data.pack!=null&&data.d.pack==data.pack&&data.d.active&&(e==null||e.bmsLive&&e.monitorActive)
+    }
+    fun conflictingCharge(e:SmartHomeEvidence?)=e!=null&&(e.chargeActive||e.chargePaused||e.chargeAwaitingObservation)&&
+        (e.rideActive||SurfaceAnimationPolicy.motionConflicts(e.motion))
+    fun standbyReady(e:SmartHomeEvidence?)=e!=null&&e.monitorActive&&e.bmsLive&&e.vehicleConnected&&e.vehicleRx&&
+        e.motion==SmartHomeMotion.STATIONARY&&!e.rideActive&&!e.chargeActive&&!e.chargePaused&&!e.chargeAwaitingObservation
+    fun cloudChargeConflict(e:SmartHomeEvidence?)=e!=null&&(e.rideActive||e.chargeActive||e.chargePaused||
+        e.chargeAwaitingObservation||SurfaceAnimationPolicy.motionConflicts(e.motion))
     fun localCharge(e:SmartHomeEvidence?,current:Double?,power:Double?,detectorFresh:Boolean):PhoneChargeVisual{
         if(e==null||!e.monitorActive||!e.bmsLive||e.rideActive||e.chargePaused||e.chargeAwaitingObservation||
             SurfaceAnimationPolicy.motionConflicts(e.motion))return PhoneChargeVisual.NONE
@@ -71,7 +81,7 @@ internal object HomeFxPolicy{
             e.motion !in setOf(SmartHomeMotion.MOVING,SmartHomeMotion.POSSIBLE_MOVING)&&current?.let{it.isFinite()&&it < -.1}==true)return HomeFxMode.CHARGE
         if(scene==SmartHomeScene.RIDING&&e.rideActive&&e.motion==SmartHomeMotion.MOVING&&!e.chargeActive)return HomeFxMode.RIDE
         if(scene in setOf(SmartHomeScene.PARKED,SmartHomeScene.PREPARING,SmartHomeScene.UNKNOWN)&&
-            e.vehicleConnected&&e.vehicleRx&&e.motion==SmartHomeMotion.STATIONARY&&!e.rideActive&&!e.chargeActive)return HomeFxMode.STANDBY
+            standbyReady(e))return HomeFxMode.STANDBY
         return null
     }
     /** Constant-current approximation from raw BMS only. No synthetic zero, no Dash capacity. */
@@ -88,10 +98,20 @@ internal object HomeFxPolicy{
     val pack=data.pack
     // Both the battery endpoint and capacity detector must belong to the same
     // currently selected storage scope; never use an offline/cache battery.
-    val live=data.battery?.takeIf{pack!=null&&data.d.pack==pack&&data.d.active&&e?.bmsLive==true&&!data.d.recording}
+
+    val live=HomeFxPolicy.scopedLive(data,e)?.takeIf{e?.bmsLive==true&&!data.d.recording}
     val detector=pack?.let{states[it]}?.takeIf{it.error==null}?.run
-    return HomeFxPolicy.localCharge(e,live?.current,live?.power?.toDouble(),
-        live!=null&&HomeFxPolicy.detectorFresh(detector,System.currentTimeMillis()))
+    // Expire even if the detector publisher stops while the last BMS sample is displayed.
+    // A single cancellable UI deadline, not a polling loop or a new sampler.
+    var expired by remember(pack,detector?.start,detector?.end){mutableStateOf(false)}
+    val fresh=live!=null&&!expired&&HomeFxPolicy.detectorFresh(detector,System.currentTimeMillis())
+    LaunchedEffect(pack,detector?.start,detector?.end,fresh){
+        if(fresh&&detector!=null){
+            delay((5001L-(System.currentTimeMillis()-detector.end)).coerceIn(1L,5001L))
+            expired=true
+        }
+    }
+    return HomeFxPolicy.localCharge(e,live?.current,live?.power?.toDouble(),fresh)
 }
 
 internal object HomeFxSettings{
@@ -144,7 +164,7 @@ internal object HomeFxSettings{
         onDispose{lifecycle?.removeObserver(observer)}
     }
     var visible by remember{mutableStateOf(false)}
-    val allowed=remember(c){runCatching{Settings.Global.getFloat(c.contentResolver,Settings.Global.ANIMATOR_DURATION_SCALE,1f)>0f}.getOrDefault(false)}
+    val allowed=remember(c,resumed){runCatching{Settings.Global.getFloat(c.contentResolver,Settings.Global.ANIMATOR_DURATION_SCALE,1f)>0f}.getOrDefault(false)}
     val phoneVisible by MonitorService.phoneVisible.collectAsState()
     val interactive=rememberFullscreenInteractive()
     val running=mode!=null&&theme!=HomeFxTheme.OFF&&resumed&&visible&&allowed&&phoneVisible&&interactive

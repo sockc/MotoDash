@@ -92,24 +92,22 @@ internal data class VehicleFullscreenPresentation(
 )
 /** The UI uses the already-admitted session, current observation and run presentation.
  * It never admits/ends a session and does not treat history, ACC or an unknown speed as moving. */
-internal fun vehicleFullscreenPresentation(data:HomeData,e:SmartHomeEvidence,scene:SmartHomeScene,run:VehicleRunDisplay,wall:Long,visual:PhoneChargeVisual=PhoneChargeVisual.NONE):VehicleFullscreenPresentation{
-    val b=data.battery.takeIf{e.bmsLive}
+internal fun vehicleFullscreenPresentation(data:HomeData,e:SmartHomeEvidence,scene:SmartHomeScene,run:VehicleRunDisplay,wall:Long,visual:PhoneChargeVisual=PhoneChargeVisual.NONE,cloudChargeAllowed:Boolean=false):VehicleFullscreenPresentation{
+    val b=HomeFxPolicy.scopedLive(data,e)
     val flow=SurfaceAnimationPolicy.chargeFlow(b?.current,b?.power?.toDouble())
-    val conflict=e.rideActive&&(e.chargeActive||e.chargeAwaitingObservation)||
-        ((e.chargeActive||e.chargeAwaitingObservation)&&e.motion in setOf(SmartHomeMotion.MOVING,SmartHomeMotion.POSSIBLE_MOVING))||
-        run.confidence=="冲突"
+    val conflict=HomeFxPolicy.conflictingCharge(e)||run.confidence=="冲突"||run.state==VehicleRunState.CONTROL_PENDING
     val active=SmartHomeEvidence.chargeRecord(data)
-    val latest=if(active==null&&!e.rideActive&&!conflict&&e.motion==SmartHomeMotion.STATIONARY&&b?.soc==100&&!flow)
+    val latest=if(active==null&&!e.chargeActive&&!e.chargePaused&&!e.chargeAwaitingObservation&&!e.rideActive&&!conflict&&e.motion==SmartHomeMotion.STATIONARY&&b?.soc==100&&!flow)
         data.rows.asSequence().filter{it.pack==data.pack&&it.qualified}.maxWithOrNull(compareBy<SessionRecord>{it.end}.thenBy{it.start})
         else null
     // Same recent completed-session evidence as the AA renderer, only when BMS
     // confirms 100%, no flow, and there is no admitted ride or newer active session.
     val completed=latest?.takeIf{active==null&&!e.rideActive&&!conflict&&e.motion==SmartHomeMotion.STATIONARY&&b!=null&&
         b.soc==100&&!flow&&it.kind==SessionKind.CHARGE&&it.endSoc>=100&&it.evidence?.chargeProof?.phase==ChargePhase.COMPLETE&&wall-it.end in 0..60_000L}
-    val cloudCharge=run.state==VehicleRunState.CHARGING&&run.source=="云端"&&!e.bmsLive&&!e.bmsConnected&&
-        !e.rideActive&&!e.chargeActive&&!e.chargeAwaitingObservation&&!conflict
-    val chargeScene=SurfaceAnimationPolicy.chargeScene(active?.evidence?.chargeProof?.phase,e.bmsLive,flow,e.motion,e.rideActive,true)
-    val confirmedCharge=run.state==VehicleRunState.CHARGING&&chargeScene==SurfaceAnimationScene.CHARGING&&!conflict
+    val cloudCharge=cloudChargeAllowed&&run.state==VehicleRunState.CHARGING&&run.source=="云端"&&!e.bmsLive&&!e.bmsConnected&&
+        !HomeFxPolicy.cloudChargeConflict(e)&&!conflict
+    val chargeScene=SurfaceAnimationPolicy.chargeScene(active?.evidence?.chargeProof?.phase,b!=null,flow,e.motion,e.rideActive,true)
+    val confirmedCharge=run.state==VehicleRunState.CHARGING&&chargeScene==SurfaceAnimationScene.CHARGING&&!conflict&&e.chargeActive&&!e.chargePaused&&!e.chargeAwaitingObservation
     val observed=visual!=PhoneChargeVisual.NONE&&HomeFxPolicy.permitsVisual(run)&&!conflict&&flow&&
         HomeFxPolicy.localCharge(e,b?.current,b?.power?.toDouble(),visual==PhoneChargeVisual.DETECTING)!=PhoneChargeVisual.NONE
     val chargePending=!conflict&&(e.chargeActive||e.chargeAwaitingObservation)&&!confirmedCharge&&!observed
@@ -120,7 +118,7 @@ internal fun vehicleFullscreenPresentation(data:HomeData,e:SmartHomeEvidence,sce
         completed!=null->FullscreenArtMode.FULL
         chargePending->FullscreenArtMode.PAUSED
         run.state==VehicleRunState.RIDING->FullscreenArtMode.RIDE
-        run.state==VehicleRunState.ON->FullscreenArtMode.STANDBY
+        run.state==VehicleRunState.ON&&b!=null&&HomeFxPolicy.standbyReady(e)->FullscreenArtMode.STANDBY
         run.state in setOf(VehicleRunState.OFF,VehicleRunState.HISTORICAL_OFF,VehicleRunState.HISTORICAL_ON)||scene==SmartHomeScene.OFFLINE->FullscreenArtMode.OFFLINE
         else->FullscreenArtMode.UNKNOWN
     }
@@ -139,6 +137,8 @@ internal fun vehicleFullscreenPresentation(data:HomeData,e:SmartHomeEvidence,sce
         cloudCharge->"云端充电"
         observed&&!confirmedCharge->if(visual==PhoneChargeVisual.DETECTING)"充电检测中" else "充电中"
         mode==FullscreenArtMode.STANDBY->"待骑行"
+        run.state==VehicleRunState.CHARGING&&mode!=FullscreenArtMode.CHARGING->"充电状态待确认"
+        run.state==VehicleRunState.ON->"开机 · 状态待确认"
         temporaryStop->"临时停车"
         regen->"动能回收"
         mode==FullscreenArtMode.RIDE&&measured==null->"骑行中 · 车速待确认"
@@ -158,12 +158,18 @@ internal fun vehicleFullscreenPresentation(data:HomeData,e:SmartHomeEvidence,sce
     val target by MonitorService.hasConnectionTarget.collectAsState()
     val projection by AutoWake.diagnostics.collectAsState()
     val now=currentPhoneWallTime()
-    val live=data.battery.takeIf{evidence.bmsLive}
+    val live=HomeFxPolicy.scopedLive(data,evidence)
     val soc=HomeHudSocPolicy.select(live?.soc,NiuCloudPolicy.blocks(data.d,live!=null,target),
         data.vehicleId,data.batteryId,data.cloudSoc,data.snapshot?.battery?.soc,data.snapshot?.capturedAt,now,data.cloudLegacyWitness)
     val visual=rememberPhoneChargeVisual(data,evidence)
-    VehicleFullscreenDashboard(data,evidence,vehicleFullscreenPresentation(data,evidence,scene,run,now,visual),
-        appearance,soc,foreground,data.d.aaConnected||projection.carConnected,now,onExit)
+    val reported=data.cloudCharge
+    val expired=rememberCloudTimestampStale(reported?.vehicleReportedAt,HomeCloudChargePolicy.FRESH_MS,reported?.cached!=false,reported?.queriedAt)
+    val cloudAllowed=!expired&&HomeCloudChargePolicy.eligible(reported,data.cloudScope,now,
+        NiuCloudPolicy.blocks(data.d,live!=null,target)||evidence.bmsLive||evidence.bmsConnected,
+        data.d.aaConnected||data.d.recording||HomeFxPolicy.cloudChargeConflict(evidence))
+    val wall=System.currentTimeMillis()
+    VehicleFullscreenDashboard(data,evidence,vehicleFullscreenPresentation(data,evidence,scene,run,wall,visual,cloudAllowed),
+        appearance,soc,foreground,data.d.aaConnected||projection.carConnected,wall,onExit)
 }
 
 /** Fullscreen riding geometry in logical pixels (dp at the call site). The stock
@@ -340,7 +346,7 @@ private fun Modifier.rideHudSlot(r:RideHudRect)=offset(r.x.dp,r.y.dp).size(r.wid
     val amber=if(light)Color(0xff915311)else Color(0xffffc580)
     val stale=rememberHudSocStale(soc)
     val socColor=when{stale->muted;soc.source==HomeHudSocSource.BMS->mint;soc.source==HomeHudSocSource.CLOUD->blue;else->muted}
-    val b=data.battery.takeIf{evidence.bmsLive}
+    val b=HomeFxPolicy.scopedLive(data,evidence)
     val p=presentation
     val record=p.record
     val charge=p.chargeLayout
