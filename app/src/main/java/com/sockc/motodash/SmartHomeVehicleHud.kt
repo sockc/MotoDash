@@ -2,6 +2,9 @@ package com.sockc.motodash
 
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.foundation.Image
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.clickable
@@ -40,7 +43,11 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
 
 /** Static vehicle image; low-rate phone-only ring is separately lifecycle-gated. */
 @Composable internal fun SmartHomeVehicleHud(data:HomeData,layout:SmartHomeLayout,scene:SmartHomeScene,showMetrics:Boolean,
-    onBattery:()->Unit,onEnergy:()->Unit,onInstrument:()->Unit,onCharge:()->Unit,evidence:SmartHomeEvidence?=null,completed:SessionRecord?=null,onSoc:()->Unit=onBattery,runDisplay:VehicleRunDisplay?=null,chargeEta:ChargeEta?=null){
+    onBattery:()->Unit,onEnergy:()->Unit,onInstrument:()->Unit,onCharge:()->Unit,evidence:SmartHomeEvidence?=null,completed:SessionRecord?=null,onSoc:()->Unit=onBattery,runDisplay:VehicleRunDisplay?=null,chargeEta:ChargeEta?=null,onVehicleFullscreen:(()->Unit)?=null){
+    val openFullscreen by rememberUpdatedState(onVehicleFullscreen)
+    val vehicleGesture=if(onVehicleFullscreen==null)Modifier else Modifier.testTag("home-vehicle-fullscreen-entry")
+        .pointerInput(Unit){detectTapGestures(onDoubleTap={openFullscreen?.invoke()})}
+        .semantics{onClick(label="打开横屏车辆仪表"){openFullscreen?.invoke();true}}
     val live=data.battery
     val saved=data.snapshot
     val shown=live?:saved?.battery
@@ -117,7 +124,7 @@ private data class HudField(val label:String,val value:String,val action:()->Uni
             val artTop=(artStageHeight-artHeight).coerceAtLeast(0.dp)
             val backdrop=MaterialTheme.colorScheme.background
             Box(Modifier.width(width).height(stageHeight).then(if(showMetrics)Modifier.testTag("home-battery")else Modifier)){
-                Box(Modifier.align(Alignment.TopCenter).offset(y=artTop).size(artWidth,artHeight).clipToBounds()){
+                Box(Modifier.align(Alignment.TopCenter).offset(y=artTop).size(artWidth,artHeight).clipToBounds().then(vehicleGesture)){
                     HomeFxRing(ringTone,fxMode,fxTheme,Modifier.fillMaxSize(),config,steadyGlow=run.state==VehicleRunState.ON&&config.theme(HomeFxMode.STANDBY)!=HomeFxTheme.OFF)
                     HomeVehicleArt(data.vehicleId,appearance,artWidth,Modifier.align(Alignment.Center).offset(y=config.offset.dp).size(artWidth*(config.scale/100f),artHeight*(config.scale/100f)))
                 }
