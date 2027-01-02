@@ -1,0 +1,126 @@
+{
+  "schema": 1,
+  "baselines": [
+    {
+      "name": "v0342-upgrade",
+      "sha": "29eebcfb55ce79c87b6c77938acc0280140f8295",
+      "version_code": 91,
+      "shard": 0,
+      "accepted_run": 52457465190,
+      "version_name": "0.34.2"
+    },
+    {
+      "name": "rc101-upgrade",
+      "sha": "8b6e12892950f303a79833ed8e3c31acd9c8c54c",
+      "version_code": 142,
+      "shard": 1,
+      "accepted_run": 53022030181,
+      "version_name": "0.35.0"
+    },
+    {
+      "name": "rc36-76-upgrade",
+      "sha": "5ffd0abd4b370f0c6787d431b75bbd0a15b8c877",
+      "version_code": 157,
+      "shard": 2,
+      "accepted_run": 53129822575,
+      "version_name": "0.36-rc7.6.1"
+    },
+    {
+      "name": "rc37-1-upgrade",
+      "sha": "0c5c9171c3825e2f21f4b3a66627d8b7e3d4de59",
+      "version_code": 159,
+      "shard": 3,
+      "accepted_run": 53143139312,
+      "version_name": "0.37-rc1"
+    },
+    {
+      "name": "rc37-2-upgrade",
+      "sha": "5b288c5c5daf4b69c9bb6c42a162f72ce8172e95",
+      "version_code": 160,
+      "shard": 0,
+      "accepted_run": 53149745736,
+      "version_name": "0.37-rc2"
+    },
+    {
+      "name": "rc37-3-upgrade",
+      "sha": "9f2c45c7402d96e630f6c77c875312d1e277e1be",
+      "version_code": 161,
+      "shard": 1,
+      "accepted_run": 53157642606,
+      "version_name": "0.37-rc3"
+    },
+    {
+      "name": "rc37-4-upgrade",
+      "sha": "21de6390de0fdcb0e98dacffd67c479e48ef89b6",
+      "version_code": 162,
+      "shard": 2,
+      "accepted_run": 53164631938,
+      "version_name": "0.37-rc4"
+    },
+    {
+      "name": "rc37-41-upgrade",
+      "sha": "50e7cad04f4a4a79d32f66c768cf3da1b48effbc",
+      "version_code": 163,
+      "shard": 3,
+      "accepted_run": 53176935637,
+      "version_name": "0.37-rc4.1"
+    },
+    {
+      "name": "rc37-5-upgrade",
+      "sha": "014b7c7cb9bcc3e677228d94a6c7bfcd31eedaa5",
+      "version_code": 164,
+      "shard": 0,
+      "accepted_run": 53185869401,
+      "version_name": "0.37-rc5"
+    },
+    {
+      "name": "rc37-6-upgrade",
+      "sha": "1931832f28428d29b76ca4ee33c65b393be4abb2",
+      "version_code": 165,
+      "shard": 1,
+      "accepted_run": 53206215505,
+      "version_name": "0.37-rc6"
+    },
+    {
+      "name": "rc37-7-upgrade",
+      "sha": "a3ed70e66413469be71ef0f7ba258e0d11d8dfdf",
+      "version_code": 166,
+      "shard": 2,
+      "accepted_run": 53251040581,
+      "version_name": "0.37-rc7"
+    },
+    {
+      "name": "rc37-8-upgrade",
+      "sha": "9e83026cbad6d1fbb1fea0844e3c6aa3c9279bd7",
+      "version_code": 167,
+      "shard": 3,
+      "accepted_run": 53255593056,
+      "version_name": "0.37-rc8"
+    },
+    {
+      "name": "rc37-9-upgrade",
+      "sha": "1f5c1076dd713d7a4c48bf3863bb9bb55f7ef30d",
+      "version_code": 168,
+      "shard": 0,
+      "accepted_run": 53256220680,
+      "version_name": "0.37-rc9"
+    },
+    {
+      "name": "v037-upgrade",
+      "sha": "44fb86d3343ef98e4eccf833de0b5e06d2c81a3f",
+      "version_code": 169,
+      "shard": 1,
+      "accepted_run": 53267435567,
+      "version_name": "0.37"
+    },
+    {
+      "name": "rc38-1-upgrade",
+      "sha": "b974e6a4167bf9284ff00fa50c6f7f74a8c1bfc5",
+      "version_code": 170,
+      "shard": 2,
+      "accepted_run": 53271701718,
+      "version_name": "0.38-rc1"
+    }
+  ],
+  "cache_runs": []
+}

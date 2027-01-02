@@ -1,0 +1,368 @@
+name: MotoDash V0.38 RC2 immersive vehicle dashboard
+on:
+  push:
+    branches: [verify/v0.38-rc2]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: motodash-verify-v0.38-rc2
+  cancel-in-progress: true
+jobs:
+  accepted-rc1:
+    runs-on: ubuntu-24.04
+    outputs:
+      debug-cert: ${{ steps.debug-key.outputs.cert }}
+    steps:
+      - name: Require exact successful RC1 baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          info=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/53271701718")
+          test "$(jq -r '.head_sha' <<< "$info")" = b974e6a4167bf9284ff00fa50c6f7f74a8c1bfc5
+          test "$(jq -r '.status' <<< "$info")" = completed
+          test "$(jq -r '.conclusion' <<< "$info")" = success
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Generate disposable CI debug signing key
+        id: debug-key
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/debug-key"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/debug-key/debug.keystore" -storetype JKS -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 30 -dname "CN=Android Debug,O=Android,C=US"
+          cert=$(keytool -exportcert -alias androiddebugkey -keystore "$RUNNER_TEMP/debug-key/debug.keystore" -storepass android | sha256sum | cut -d' ' -f1)
+          echo "cert=$cert" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rc38-ci-disposable-debug-key
+          path: ${{ runner.temp }}/debug-key/debug.keystore
+          retention-days: 1
+          if-no-files-found: error
+  build:
+    needs: accepted-rc1
+    runs-on: ubuntu-24.04
+    outputs:
+      signed: ${{ steps.signed.outputs.signed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-read-only: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: rc38-ci-disposable-debug-key
+          path: ${{ runner.temp }}/debug-key
+      - name: Android SDK and shared CI debug identity
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          sdkmanager=$(find "$ANDROID_HOME/cmdline-tools" -path "*/bin/sdkmanager" -type f | sort -V | tail -1)
+          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
+            "$sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          fi
+          mkdir -p "$HOME/.android"
+          cp "$RUNNER_TEMP/debug-key/debug.keystore" "$HOME/.android/debug.keystore"
+          chmod 600 "$HOME/.android/debug.keystore"
+      - name: Scope, JavaScript and SQLite checks
+        run: |
+          git merge-base --is-ancestor b974e6a4167bf9284ff00fa50c6f7f74a8c1bfc5 HEAD
+          python3 scripts/rc38_ci/verify_scope.py
+          python3 -m unittest discover -s scripts/rc38_ci -p 'test_*.py'
+          python3 -c 'from pathlib import Path; s=Path("app/src/main/assets/dashboard.html").read_text(); Path("/tmp/motodash-dashboard.js").write_text(s.split("<script>",1)[1].split("</script>",1)[0])'
+          node --check /tmp/motodash-dashboard.js
+          python3 scripts/verify_session_migration.py
+      - name: Smart BLE baseline lineage and unchanged core
+        run: |
+          git merge-base --is-ancestor 6a4501f093c7c39e74ba2f1659ff10abf2de7d5a HEAD
+          git merge-base --is-ancestor 29eebcfb55ce79c87b6c77938acc0280140f8295 HEAD
+          git merge-base --is-ancestor 8ed4fccca853fbc822e3c6298090d2ac11e017ab HEAD
+          git merge-base --is-ancestor cdd1669de52bd9d36c005e1f1d570ba99fadabbe HEAD
+          git merge-base --is-ancestor c47cb59e52c36540b652253a4ca5c90366172c59 HEAD
+          git merge-base --is-ancestor 2150cc9f980f27f2f72ca7e9e20c5edfdb756aa1 HEAD
+          git merge-base --is-ancestor 245834cce38be51753739512c202dc7070521098 HEAD
+          git merge-base --is-ancestor 80500d9e96d7666727451a8f4f057775749b0bce HEAD
+          git diff --exit-code cdd1669de52bd9d36c005e1f1d570ba99fadabbe HEAD -- app/src/main/java/com/sockc/motodash/NiuSpeedCandidate.kt
+          git merge-base --is-ancestor b43b587fd1909f8734d83bc6ffdcc3cd0c575e17 HEAD
+      - name: Preserve old core source lineage
+        run: |
+          git merge-base --is-ancestor 8783251501925c9278fdbf3c2b5c6dde4cae88b2 HEAD
+          git diff --exit-code 8783251501925c9278fdbf3c2b5c6dde4cae88b2 HEAD -- app/src/main/java/com/sockc/motodash/RootOps.java app/src/main/java/com/sockc/motodash/NiuSpeedCandidate.kt
+          git merge-base --is-ancestor 64ad434813d54f0f84fbb80591199af3996a1bd9 HEAD
+      - name: Compile and unit-test current APKs once
+        env:
+          DEBUG_CERT: ${{ needs.accepted-rc1.outputs.debug-cert }}
+        run: |
+          set -euo pipefail
+          gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
+          mkdir -p current-apks
+          cp app/build/outputs/apk/debug/app-debug.apk current-apks/app.apk
+          cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk current-apks/test.apk
+          python3 scripts/rc38_ci/verify_current.py current-apks "$DEBUG_CERT" "$GITHUB_SHA" produce
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v0.38-rc2-unit-test-report
+          path: app/build/test-results/testDebugUnitTest/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rc38-rc2-current-debug-test
+          path: current-apks/
+          if-no-files-found: error
+      - name: Fixed release signature
+        id: signed
+        env:
+          KEY_B64: ${{ secrets.MOTODASH_KEYSTORE_B64 }}
+          MOTODASH_KEYSTORE_PASSWORD: ${{ secrets.MOTODASH_KEYSTORE_PASSWORD }}
+          EXPECTED: ${{ secrets.MOTODASH_CERT_SHA256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$KEY_B64" || -z "$MOTODASH_KEYSTORE_PASSWORD" || -z "$EXPECTED" ]]; then
+            echo "::error::Fixed release key not configured."
+            exit 1
+          fi
+          umask 077
+          export MOTODASH_KEYSTORE="$RUNNER_TEMP/motodash.p12"
+          trap 'rm -f "$MOTODASH_KEYSTORE"' EXIT
+          printf '%s' "$KEY_B64" | base64 --decode > "$MOTODASH_KEYSTORE"
+          unset KEY_B64
+          gradle --no-daemon :app:assembleRelease
+          apk=app/build/outputs/apk/release/app-release.apk
+          mkdir -p dist
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk" > dist/signature.txt
+          actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' dist/signature.txt | tr '[:upper:]' '[:lower:]')
+          [[ "$actual" == "$EXPECTED" ]]
+          [[ "$actual" == "28b85595f9d0181b4965c99e8ce7768b4d67cf1d497279e268e34733a89e3d33" ]]
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > dist/badging.txt
+          grep -F "package: name='com.sockc.motodash' versionCode='171' versionName='0.38-rc2'" dist/badging.txt
+          cp "$apk" dist/MotoDash-v0.38-rc2.apk
+          (cd dist && sha256sum MotoDash-v0.38-rc2.apk > SHA256SUMS)
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: steps.signed.outputs.signed == 'true'
+        with:
+          name: MotoDash-v0.38-rc2-fixed-signed
+          path: dist/
+          if-no-files-found: error
+  history:
+    needs: accepted-rc1
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-read-only: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: rc38-ci-disposable-debug-key
+          path: ${{ runner.temp }}/debug-key
+      - name: SDK and common debug signer
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          sdkmanager=$(find "$ANDROID_HOME/cmdline-tools" -path "*/bin/sdkmanager" -type f | sort -V | tail -1)
+          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
+            "$sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          fi
+          mkdir -p "$HOME/.android"
+          cp "$RUNNER_TEMP/debug-key/debug.keystore" "$HOME/.android/debug.keystore"
+          chmod 600 "$HOME/.android/debug.keystore"
+      - name: Resolve exact accepted historical APK shard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEBUG_CERT: ${{ needs.accepted-rc1.outputs.debug-cert }}
+        run: python3 scripts/rc38_ci/history.py --shard ${{ matrix.shard }} --out history --keystore "$HOME/.android/debug.keystore" --cert "$DEBUG_CERT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: history-cache-shard-${{ matrix.shard }}
+          path: history/
+          retention-days: 90
+          if-no-files-found: error
+  navigation:
+    needs: [accepted-rc1, build, history]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: rc38-rc2-current-debug-test
+          path: ${{ runner.temp }}/current-apks
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: history-cache-shard-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/history
+      - run: bash scripts/rc38_ci/sdk.sh
+      - name: Verify all upgrade input APK proofs
+        env:
+          DEBUG_CERT: ${{ needs.accepted-rc1.outputs.debug-cert }}
+        run: |
+          python3 scripts/rc38_ci/verify_history.py "$RUNNER_TEMP/history" "$DEBUG_CERT"
+          python3 scripts/rc38_ci/verify_current.py "$RUNNER_TEMP/current-apks" "$DEBUG_CERT" "$GITHUB_SHA"
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          script: bash scripts/rc38_ci/navigation.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v0.38-rc2-history-proof
+          path: |
+            ${{ runner.temp }}/rc6-raw-seed.txt
+            ${{ runner.temp }}/rc6-raw-verify.txt
+            ${{ runner.temp }}/rc6-raw.before
+            ${{ runner.temp }}/rc6-raw.after-install
+            ${{ runner.temp }}/upgrade-result.txt
+            ${{ runner.temp }}/rc4-wake-result.txt
+            ${{ runner.temp }}/legacy-receipt.*
+            ${{ runner.temp }}/active-receipt.*
+            ${{ runner.temp }}/fresh-install.txt
+            ${{ runner.temp }}/history/*/provenance.json
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v0.38-rc2-car-and-home-regression-render
+          path: theme-render/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v0.38-rc2-api35-regression
+          path: ${{ runner.temp }}/api35-regression.txt
+          if-no-files-found: warn
+  android-29-compatibility:
+    needs: [accepted-rc1, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: rc38-rc2-current-debug-test
+          path: ${{ runner.temp }}/current-apks
+      - run: bash scripts/rc38_ci/sdk.sh
+      - name: Verify current APK inputs
+        env:
+          DEBUG_CERT: ${{ needs.accepted-rc1.outputs.debug-cert }}
+        run: python3 scripts/rc38_ci/verify_current.py "$RUNNER_TEMP/current-apks" "$DEBUG_CERT" "$GITHUB_SHA"
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 29
+          arch: x86_64
+          script: |
+            adb install "$RUNNER_TEMP/current-apks/app.apk"
+            adb install "$RUNNER_TEMP/current-apks/test.apk"
+            adb shell am start -W -n com.sockc.motodash/.MainActivity | tee "$RUNNER_TEMP/api29-launch.txt"
+            grep -F 'Status: ok' "$RUNNER_TEMP/api29-launch.txt"
+            adb shell pidof com.sockc.motodash
+            bash scripts/rc38_ci/instrument.sh "$RUNNER_TEMP/api29-regression.txt" com.sockc.motodash.AssetLegacyRecoveryTest,com.sockc.motodash.NiuCloudContractTest,com.sockc.motodash.CounterEnergyLedgerRc6Test,com.sockc.motodash.EnergyLedgerPageUiTest,com.sockc.motodash.VehicleFullscreenUiTest
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v0.38-rc2-android-29-compatibility
+          path: |
+            ${{ runner.temp }}/api29-launch.txt
+            ${{ runner.temp }}/api29-regression.txt
+          if-no-files-found: warn
+  fullscreen-render-performance:
+    needs: [accepted-rc1, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: rc38-rc2-current-debug-test
+          path: ${{ runner.temp }}/current-apks
+      - run: bash scripts/rc38_ci/sdk.sh
+      - name: Verify current APK inputs
+        env:
+          DEBUG_CERT: ${{ needs.accepted-rc1.outputs.debug-cert }}
+        run: python3 scripts/rc38_ci/verify_current.py "$RUNNER_TEMP/current-apks" "$DEBUG_CERT" "$GITHUB_SHA"
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          script: bash scripts/rc38_ci/fullscreen.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v0.38-rc2-fullscreen-render-performance
+          path: fullscreen-render/
+          if-no-files-found: warn
+  verified-candidate:
+    needs: [accepted-rc1, build, history, navigation, android-29-compatibility, fullscreen-render-performance]
+    if: needs.build.outputs.signed == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: MotoDash-v0.38-rc2-fixed-signed
+          path: dist
+      - name: Verify candidate integrity after all CI gates
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS
+          printf 'commit=%s\nrun=%s\nbase_rc1_run=53271701718\nall_automated_gates=PASS\nphysical_vehicle_acceptance=NOT_TESTED\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > ACCEPTANCE.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MotoDash-v0.38-rc2-verified-candidate
+          path: dist/
+          if-no-files-found: error
+  ci-timing:
+    needs: [accepted-rc1, build, history, navigation, android-29-compatibility, fullscreen-render-performance, verified-candidate]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Measure baseline and current GitHub job wall times
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/rc38_ci/timing.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v0.38-rc2-ci-timing
+          path: ci-timing.json
+          if-no-files-found: error

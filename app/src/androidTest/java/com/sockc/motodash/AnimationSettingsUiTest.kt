@@ -161,6 +161,14 @@ class AnimationSettingsUiTest{
             assertEquals(halo.width,fx.width,1f)
             compose.onNodeWithTag("aa-group-charge").performScrollTo().performClick().assertIsSelected()
             compose.onNodeWithTag("aa-preview-day").performScrollTo().performClick().assertIsSelected()
+            // RC9 attempt 1 timed out waiting for LIQUID's image after the
+            // preceding RING screenshot. Current tab stills must all be ready
+            // without depending on the scroll visibility of each image box.
+            compose.waitUntil(8_000L){
+                ChargeAnimationTheme.entries.all{theme->
+                    compose.onAllNodesWithTag("aa-charge-"+theme.name+"-image",useUnmergedTree=true).fetchSemanticsNodes().size==1
+                }
+            }
             val ring=themePixels("aa-charge-RING")
             val liquid=themePixels("aa-charge-LIQUID")
             assertTrue(changed(ring,liquid)>20)

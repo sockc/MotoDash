@@ -20,8 +20,10 @@ class HomeAppearanceBackupTest{
         val f=File.createTempFile("home-appearance",".json",c.cacheDir)
         val img=HomeAppearanceStore.file(c,a)
         try{
-            HomeAppearanceStore.update(p,a){it.copy(color=HomeFxColor.BLUE,scale=83)}
-            HomeAppearanceStore.update(p,b){it.copy(color=HomeFxColor.PURPLE,scale=96)}
+            val motionA=FullscreenMotionOptions(false,FullscreenMotionQuality.ECONOMY,50,false,true,FullscreenChargeTheme.LIQUID,FullscreenDisplayTheme.DARK)
+            val motionB=FullscreenMotionOptions(true,FullscreenMotionQuality.SMOOTH,90,true,false,FullscreenChargeTheme.CELLS,FullscreenDisplayTheme.LIGHT)
+            HomeAppearanceStore.update(p,a){it.copy(color=HomeFxColor.BLUE,scale=83,fullscreen=motionA)}
+            HomeAppearanceStore.update(p,b){it.copy(color=HomeFxColor.PURPLE,scale=96,fullscreen=motionB)}
             val bitmap=Bitmap.createBitmap(12,12,Bitmap.Config.ARGB_8888)
             bitmap.eraseColor(0x66336699)
             img.outputStream().use{assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it))}
@@ -43,6 +45,8 @@ class HomeAppearanceBackupTest{
             assertEquals(HomeFxColor.BLUE,HomeAppearanceStore.read(p,a).color)
             assertEquals(96,HomeAppearanceStore.read(p,b).scale)
             assertEquals(HomeFxColor.PURPLE,HomeAppearanceStore.read(p,b).color)
+            assertEquals(motionA,HomeAppearanceStore.read(p,a).fullscreen)
+            assertEquals(motionB,HomeAppearanceStore.read(p,b).fullscreen)
             assertArrayEquals(bytes,img.readBytes())
             assertFalse(HomeAppearanceStore.file(c,b).exists())
         }finally{

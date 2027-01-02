@@ -278,10 +278,15 @@ private class SurfacePreviewReasons{
         boot=true,standby=true,charge=true,
         standbyTheme=if(scene in chargePreviews)StandbyAnimationTheme.HALO else o.standbyTheme,
         chargeTheme=if(scene in chargePreviews)o.chargeTheme else ChargeAnimationTheme.LIQUID)
-    var bitmap by remember(geometry,scene,day,static,options,wallpaperRevision,wallpaperReady){mutableStateOf<Bitmap?>(null)}
-    var failed by remember(geometry,scene,day,static,options,wallpaperRevision,wallpaperReady){mutableStateOf(false)}
-    LaunchedEffect(screenActive,visible,geometry,scene,day,static,options,wallpaperRevision,wallpaperReady){
-        if(screenActive&&visible&&wallpaperReady&&bitmap==null&&!failed){
+    var bitmap by remember(tag,geometry,scene,day,static,options,wallpaperRevision,wallpaperReady){mutableStateOf<Bitmap?>(null)}
+    var failed by remember(tag,geometry,scene,day,static,options,wallpaperRevision,wallpaperReady){mutableStateOf(false)}
+    // Each tab has only four or five bounded immutable thumbnails. Prepare
+    // them serially via the existing cache when the tab is active, even if a
+    // particular image box is clipped. Scroll/geometry callbacks must not
+    // cancel a still-render job and leave its visible card without an image.
+    // Only the large selected *moving* preview remains viewport-gated.
+    LaunchedEffect(screenActive,tag,geometry,scene,day,static,options,wallpaperRevision,wallpaperReady){
+        if(screenActive&&wallpaperReady&&bitmap==null&&!failed){
             val result=cache.render(context,geometry,scene,day,static,options,wallpaper,wallpaperRevision,wall)
             bitmap=result;failed=result==null
         }

@@ -1,0 +1,8 @@
+PASS 0 deg: all opaque fixed source pixels exact; no pixels outside source silhouette
+PASS 20 deg: all opaque fixed source pixels exact; no pixels outside source silhouette
+PASS 45 deg: all opaque fixed source pixels exact; no pixels outside source silhouette
+PASS 90 deg: all opaque fixed source pixels exact; no pixels outside source silhouette
+PASS 130 deg: all opaque fixed source pixels exact; no pixels outside source silhouette
+PASS 180 deg: all opaque fixed source pixels exact; no pixels outside source silhouette
+PASS 235 deg: all opaque fixed source pixels exact; no pixels outside source silhouette
+PASS 315 deg: all opaque fixed source pixels exact; no pixels outside source silhouette

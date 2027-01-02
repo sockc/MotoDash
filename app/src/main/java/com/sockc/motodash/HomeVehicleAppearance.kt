@@ -20,13 +20,20 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.findViewTreeLifecycleOwner
+import kotlinx.coroutines.delay
 import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -38,18 +45,27 @@ internal enum class HomeFxColor(val title:String,val tint:Color?){
 }
 internal data class HomeVehicleAppearance(
     val standby:HomeFxTheme=HomeFxTheme.HALO,val ride:HomeFxTheme=HomeFxTheme.PULSE,val charge:HomeFxTheme=HomeFxTheme.ARC,
-    val scale:Int=100,val offset:Int=0,val brightness:Int=100,val thickness:Int=100,val speed:Int=100,val color:HomeFxColor=HomeFxColor.AUTO
+    val scale:Int=100,val offset:Int=0,val brightness:Int=100,val thickness:Int=100,val speed:Int=100,val color:HomeFxColor=HomeFxColor.AUTO,
+    val fullscreen:FullscreenMotionOptions=FullscreenMotionOptions()
 ){
     fun theme(mode:HomeFxMode)=when(mode){HomeFxMode.STANDBY->standby;HomeFxMode.RIDE->ride;HomeFxMode.CHARGE->charge}
     fun withTheme(mode:HomeFxMode,theme:HomeFxTheme)=when(mode){HomeFxMode.STANDBY->copy(standby=theme);HomeFxMode.RIDE->copy(ride=theme);HomeFxMode.CHARGE->copy(charge=theme)}
-    fun encode()=listOf("v1",standby.name,ride.name,charge.name,scale,offset,brightness,thickness,speed,color.name).joinToString("|")
+    fun encode():String {
+        val base=listOf(standby.name,ride.name,charge.name,scale,offset,brightness,thickness,speed,color.name)
+        // Preserve the v1 representation for unchanged fullscreen defaults.
+        val version=if(fullscreen==FullscreenMotionOptions())listOf("v1")+base else listOf("v2")+base+listOf(
+            fullscreen.enabled,fullscreen.quality.name,fullscreen.intensity,fullscreen.wheels,fullscreen.background,fullscreen.chargeTheme.name,fullscreen.theme.name)
+        return version.joinToString("|")
+    }
     companion object{
         fun decode(raw:String?):HomeVehicleAppearance?=runCatching{
             require(raw!=null&&raw.length<=256)
-            val p=raw.split('|');require(p.size==10&&p[0]=="v1")
+            val p=raw.split('|');require((p.size==10&&p[0]=="v1")||(p.size==17&&p[0]=="v2"))
             fun number(i:Int,range:IntRange)=p[i].toInt().also{require(it in range)}
             HomeVehicleAppearance(HomeFxTheme.valueOf(p[1]),HomeFxTheme.valueOf(p[2]),HomeFxTheme.valueOf(p[3]),
-                number(4,70..100),number(5,-12..12),number(6,40..100),number(7,70..130),number(8,50..150),HomeFxColor.valueOf(p[9]))
+                number(4,70..100),number(5,-12..12),number(6,40..100),number(7,70..130),number(8,50..150),HomeFxColor.valueOf(p[9]),
+                if(p[0]=="v1")FullscreenMotionOptions() else FullscreenMotionOptions(p[10].toBooleanStrict(),FullscreenMotionQuality.valueOf(p[11]),
+                    number(12,0..100),p[13].toBooleanStrict(),p[14].toBooleanStrict(),FullscreenChargeTheme.valueOf(p[15]),FullscreenDisplayTheme.valueOf(p[16])))
         }.getOrNull()
     }
 }
@@ -221,8 +237,10 @@ internal data class HomeAppearanceState(val config:HomeVehicleAppearance,val rev
     AppearanceSlider("光效亮度",config.brightness,40..100){v->edit{it.copy(brightness=v)}}
     AppearanceSlider("光效粗细",config.thickness,70..130){v->edit{it.copy(thickness=v)}}
     AppearanceSlider("动画速度",config.speed,50..150){v->edit{it.copy(speed=v)}}
-    OutlinedButton(onClick={edit{HomeVehicleAppearance()}},modifier=Modifier.fillMaxWidth()){Text("恢复默认光效与尺寸")}
-    Text("按车辆保存；连接车机时预览保持静态。图片与配置可随配置备份导出。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    OutlinedButton(onClick={edit{HomeVehicleAppearance(fullscreen=it.fullscreen)}},modifier=Modifier.fillMaxWidth()){Text("恢复默认光效与尺寸")}
+    Text("按车辆保存；连接车机时上方首页光效预览保持静态。图片与配置可随配置备份导出。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    HorizontalDivider(Modifier.padding(vertical=8.dp))
+    FullscreenMotionSettings(vehicle,state){change->edit{it.copy(fullscreen=change(it.fullscreen))}}
 }
 @Composable private fun AppearanceSlider(title:String,value:Int,range:IntRange,onChange:(Int)->Unit){
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
@@ -230,4 +248,90 @@ internal data class HomeAppearanceState(val config:HomeVehicleAppearance,val rev
         Slider(value.toFloat(),{onChange(it.toInt().coerceIn(range))},modifier=Modifier.weight(1f),valueRange=range.first.toFloat()..range.last.toFloat())
         Text(value.toString(),Modifier.width(40.dp),fontSize=12.sp)
     }
+}
+
+/** Only user-requested preview, with no connection, telemetry or saved demo state. */
+@Composable private fun FullscreenMotionSettings(vehicle:AssetId?,appearance:HomeAppearanceState,onChange:((FullscreenMotionOptions)->FullscreenMotionOptions)->Unit){
+    val options=appearance.config.fullscreen
+    Text("手机全屏仪表",style=MaterialTheme.typography.titleMedium,modifier=Modifier.testTag("fullscreen-motion-settings"))
+    FullscreenOptionSwitch("全屏车辆动画",options.enabled,"fullscreen-animation-enabled"){v->onChange{it.copy(enabled=v)}}
+    Text("动画质量",fontSize=13.sp)
+    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+        FullscreenMotionQuality.entries.forEach{quality->
+            FilterChip(options.quality==quality,{onChange{it.copy(quality=quality)}},label={Text(quality.title)},modifier=Modifier.testTag("fullscreen-quality-"+quality.name))
+        }
+    }
+    Text("实际帧率随设备负载调整",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    FullscreenOptionSwitch("车轮动画",options.wheels,"fullscreen-wheels"){v->onChange{it.copy(wheels=v)}}
+    FullscreenOptionSwitch("飞驰背景动画",options.background,"fullscreen-background"){v->onChange{it.copy(background=v)}}
+    AppearanceSlider("飞驰强度",options.intensity,0..100){v->onChange{it.copy(intensity=v)}}
+    Text("充电动画主题",fontSize=13.sp)
+    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+        FullscreenChargeTheme.entries.forEach{theme->
+            FilterChip(options.chargeTheme==theme,{onChange{it.copy(chargeTheme=theme)}},label={Text(theme.title)},modifier=Modifier.testTag("fullscreen-charge-"+theme.name))
+        }
+    }
+    Text("手机仪表主题",fontSize=13.sp)
+    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+        FullscreenDisplayTheme.entries.forEach{theme->
+            FilterChip(options.theme==theme,{onChange{it.copy(theme=theme)}},label={Text(theme.title)},modifier=Modifier.testTag("fullscreen-theme-"+theme.name))
+        }
+    }
+    FullscreenMotionDemo(vehicle,appearance)
+    OutlinedButton(onClick={onChange{FullscreenMotionOptions()}},modifier=Modifier.fillMaxWidth().testTag("fullscreen-reset")){Text("恢复全屏默认设置")}
+    Text("仅影响本车辆的手机全屏仪表；不改变 Android Auto 动画或采集。",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+}
+@Composable private fun FullscreenOptionSwitch(title:String,checked:Boolean,tag:String,onChange:(Boolean)->Unit){
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+        Text(title,Modifier.weight(1f),fontSize=13.sp)
+        Switch(checked,onChange,modifier=Modifier.testTag(tag))
+    }
+}
+@Composable private fun FullscreenMotionDemo(vehicle:AssetId?,appearance:HomeAppearanceState){
+    val scope=HomeAppearanceStore.scope(vehicle)
+    val view=LocalView.current
+    val lifecycle=remember(view){view.findViewTreeLifecycleOwner()?.lifecycle}
+    var resumed by remember(lifecycle){mutableStateOf(lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED)==true)}
+    DisposableEffect(lifecycle){
+        val observer=LifecycleEventObserver{_,_->resumed=lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED)==true}
+        lifecycle?.addObserver(observer)
+        onDispose{lifecycle?.removeObserver(observer)}
+    }
+    val options=appearance.config.fullscreen
+    var scene by remember(scope){mutableStateOf(FullscreenArtMode.RIDE)}
+    var speed by remember(scope){mutableIntStateOf(30)}
+    var playing by remember(scope){mutableStateOf(false)}
+    var visible by remember(scope){mutableStateOf(false)}
+    LaunchedEffect(playing,visible,resumed,options.enabled,options.quality){
+        if(!playing)return@LaunchedEffect
+        if(!resumed||!visible||!options.enabled||options.quality==FullscreenMotionQuality.STATIC){playing=false;return@LaunchedEffect}
+        delay(5000)
+        playing=false
+    }
+    Text("轻量预览 · 演示数据",style=MaterialTheme.typography.titleSmall,modifier=Modifier.testTag("fullscreen-motion-demo"))
+    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+        listOf(FullscreenArtMode.STANDBY to "停车",FullscreenArtMode.RIDE to "骑行",FullscreenArtMode.CHARGING to "充电").forEach{(mode,title)->
+            FilterChip(scene==mode,{scene=mode},label={Text(title)},modifier=Modifier.testTag("fullscreen-demo-"+mode.name))
+        }
+    }
+    if(scene==FullscreenArtMode.RIDE)AppearanceSlider("模拟车速 km/h",speed,0..80){speed=it}
+    val light=when(options.theme){
+        FullscreenDisplayTheme.LIGHT->true
+        FullscreenDisplayTheme.DARK->false
+        FullscreenDisplayTheme.FOLLOW->MaterialTheme.colorScheme.background.red>.5f
+    }
+    Surface(color=if(light)Color(0xffdbe4e8)else Color(0xff0b1119),modifier=Modifier.fillMaxWidth().onGloballyPositioned{
+        val bounds=it.boundsInWindow()
+        visible=it.isAttached&&bounds.width>0f&&bounds.height>0f&&bounds.height>=it.size.height*.35f
+    }){
+        BoxWithConstraints(Modifier.fillMaxWidth().height(144.dp).clipToBounds(),contentAlignment=Alignment.Center){
+            val width=minOf(maxWidth*.68f,maxHeight*1.05f)
+            VehicleFullscreenArt(vehicle,appearance,width,if(scene==FullscreenArtMode.RIDE)speed.toDouble() else 0.0,scene,
+                foreground=playing&&resumed&&visible,options=options,modifier=Modifier.fillMaxSize(),light=light,socPercent=68)
+            Text(if(scene==FullscreenArtMode.RIDE)"$speed km/h · 演示" else if(scene==FullscreenArtMode.CHARGING)"68% · 演示充电" else "停车 · 演示",
+                modifier=Modifier.align(Alignment.TopEnd).padding(4.dp),fontSize=12.sp,color=if(light)Color(0xff172a39) else Color(0xffdfedf3))
+        }
+    }
+    OutlinedButton(onClick={playing=!playing},enabled=options.enabled&&options.quality!=FullscreenMotionQuality.STATIC&&resumed&&visible,
+        modifier=Modifier.fillMaxWidth().testTag("fullscreen-demo-play")){Text(if(playing)"停止预览" else "播放 5 秒")}
 }

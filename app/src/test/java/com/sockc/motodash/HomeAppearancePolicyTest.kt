@@ -13,6 +13,21 @@ class HomeAppearancePolicyTest{
         assertNull(HomeVehicleAppearance.decode("v1|unknown"))
         assertEquals(a.ride,a.withTheme(HomeFxMode.CHARGE,HomeFxTheme.OFF).ride)
     }
+    @Test fun fullscreenProfilesUpgradeOldPayloadWithoutChangingAppearance(){
+        val expected=HomeVehicleAppearance(standby=HomeFxTheme.OFF,ride=HomeFxTheme.ARC,scale=87,offset=-6,brightness=70,thickness=120,speed=65,color=HomeFxColor.BLUE)
+        val legacy=expected.encode().split('|').take(10).toMutableList().apply{this[0]="v1"}.joinToString("|")
+        assertEquals(expected,HomeVehicleAppearance.decode(legacy))
+        assertEquals(FullscreenMotionQuality.STANDARD,HomeVehicleAppearance.decode(legacy)?.fullscreen?.quality)
+        assertEquals(listOf(0,15,30,60),FullscreenMotionQuality.entries.map{it.maxFps})
+        val customized=expected.copy(fullscreen=FullscreenMotionOptions(false,FullscreenMotionQuality.SMOOTH,37,false,false,FullscreenChargeTheme.CELLS,FullscreenDisplayTheme.LIGHT))
+        assertEquals(customized,HomeVehicleAppearance.decode(customized.encode()))
+        assertNull(HomeVehicleAppearance.decode(customized.copy(fullscreen=customized.fullscreen.copy(intensity=101)).encode()))
+        listOf(10 to "unknown",11 to "bogus",13 to "0",14 to "yes",15 to "wrong",16 to "bad").forEach{(index,bad)->
+            val invalid=customized.encode().split('|').toMutableList().apply{this[index]=bad}.joinToString("|")
+            assertNull("field $index",HomeVehicleAppearance.decode(invalid))
+        }
+        assertNull(HomeVehicleAppearance.decode(customized.encode()+"|extra"))
+    }
     @Test fun scopeNamesRejectTraversalAndSeparateVehicles(){
         val a=HomeAppearanceStore.scope(AssetId.new())
         val b=HomeAppearanceStore.scope(AssetId.new())

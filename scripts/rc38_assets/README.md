@@ -1,0 +1,11 @@
+# FX immersive vehicle layers
+The asset source is the exact stock home_fx_vehicle.png at RC1: its SHA-256 is pinned in generate_fx_layers.py. All sprites use the original 1290x1219 canvas; source-visible alpha bounds are (49,37)-(1262,1219 exclusive). Static source-visible RGBA pixels are partitioned exactly once between body, four original wheel components and occlusion. Fully transparent RGB is canonicalized. A stopped vehicle uses the original stock PNG.
+The visible front and rear wheels are separately split into tires and hubs. The static occlusion layer is manually traced around fender, fork, axle/brake caliper, rear shock and drive assembly. Drawing order: static body, each rotating wheel texture clipped by its corresponding distinct static silhouette mask, static occlusion. No rotating layer exists for custom vehicle images unless a dedicated asset geometry is explicitly defined.
+The rotating parts use original visible wheel textures resampled from unobstructed radial sectors to fill hidden angular regions; no external image or replacement model is introduced. The photo does not reveal physically hidden components: hidden tread/hub textures remain an approximate visual construction, not 3D geometry or measured wheel dimensions. Static masks prevent rotations from exposing extra wheels outside the source silhouette. Visual perspective is preserved with affine-projected rotation using A R A^-1:
+- front axle (277,993), A=[[108,-33],[0,143]]
+- rear axle (1067,970), A=[[85,-23],[0,118]]
+Build reproduction (Pillow/NumPy/SciPy):
+    python scripts/rc38_assets/generate_fx_layers.py app/src/main/res/drawable-nodpi/home_fx_vehicle.png /tmp/fx-verify/resources
+    python scripts/rc38_assets/check_rotations.py /tmp/fx-verify/resources /tmp/fx-verify/renders
+    sha256sum -c scripts/rc38_assets/asset-sha256.txt
+These are source-image pixel tests, not device rendering/performance tests. Static partition verifies exact source-visible RGBA reconstruction. The eight tested rotations verify all fully opaque fixed pixels remain exact and nothing is rendered outside the source silhouette. Review rotation-sheet.jpg for visual inspection. Copy only fx_motion_*.png into drawable-nodpi; rest_composite.png is proof output, not runtime asset.
