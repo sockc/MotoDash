@@ -116,6 +116,7 @@ internal data class HomeData(
     val evidence=SmartHomeEvidence.capture(data,now,presence,motion,data.assetKey,parked)
     var scene by remember(data.assetKey){mutableStateOf(SmartHomeScenePolicy.reduce(null,evidence))}
     LaunchedEffect(evidence){scene=SmartHomeScenePolicy.reduce(scene,evidence)}
+    var vehicleFullscreen by rememberSaveable(data.assetKey){mutableStateOf(false)}
     var layoutOpen by rememberSaveable{mutableStateOf(false)}
     var diagnosticOpen by rememberSaveable{mutableStateOf(false)}
     var selectedRide by remember(data.assetKey){mutableStateOf<SessionRecord?>(null)}
@@ -133,6 +134,10 @@ internal data class HomeData(
             TextButton(onClick={copyDeviceReport(c,"MotoDash 智能首页诊断",diagnostic)}){Text("复制诊断")}
         }},confirmButton={TextButton({diagnosticOpen=false}){Text("关闭")}})
     }
+    if(vehicleFullscreen){
+        VehicleFullscreenDialog(data,evidence,scene.scene){vehicleFullscreen=false}
+        return
+    }
     Column(Modifier.fillMaxSize(),verticalArrangement=Arrangement.spacedBy(4.dp)){
         if(layoutOpen){
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(configScroll)){
@@ -145,7 +150,7 @@ internal data class HomeData(
                 HomeOverviewContent(data,emptyList(),true,false,onDevices,onBattery,onEnergy,onCharge,onRide,onAlarms,onInstrument,onOverlay,
                     {selectedEvent=it},onNotices,onDeviceFocus,onCurves,scene.scene,layout,presence,evidence,
                     onLayout={layoutOpen=true},onCapacity=onCapacity,onLastRide={if(past!=null)selectedRide=past else onRide()},
-                    onDiagnostic={diagnosticOpen=true},includeHeader=false)
+                    onDiagnostic={diagnosticOpen=true},includeHeader=false,onVehicleFullscreen={vehicleFullscreen=true})
             }
         }
     }
@@ -371,7 +376,7 @@ internal enum class HomeMonitorPage(val title:String){OVERVIEW("首页"),INSTRUM
     onDevices:()->Unit,onBattery:()->Unit,onEnergy:()->Unit,onCharge:()->Unit,onRide:()->Unit,onAlarms:()->Unit,onInstrument:()->Unit,onOverlay:()->Unit,onEvent:(EventFocus)->Unit,
     onNotices:()->Unit=onAlarms,onDeviceFocus:(String)->Unit={onDevices()},onCurves:()->Unit={},scene:SmartHomeScene=SmartHomeScene.OFFLINE,
     layout:SmartHomeLayout=SmartHomeLayout(),presence:SmartHomePresence=SmartHomePresence(),evidence:SmartHomeEvidence?=null,
-    onLayout:()->Unit={},onCapacity:()->Unit=onBattery,onLastRide:()->Unit=onRide,onDiagnostic:()->Unit={},includeHeader:Boolean=true){
+    onLayout:()->Unit={},onCapacity:()->Unit=onBattery,onLastRide:()->Unit=onRide,onDiagnostic:()->Unit={},includeHeader:Boolean=true,onVehicleFullscreen:(()->Unit)?=null){
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)){
         if(includeHeader)SmartHomeHeader(data,onDevices,onDeviceFocus,onNotices,onLayout)
         SmartHomeSafety(data,onAlarms,onNotices)
@@ -382,7 +387,7 @@ internal enum class HomeMonitorPage(val title:String){OVERVIEW("首页"),INSTRUM
         val run=rememberHomeRunDisplay(data,evidence)
         val eta=if(scene==SmartHomeScene.CHARGING&&evidence?.bmsLive==true&&evidence.chargeActive&&!evidence.chargePaused&&!evidence.rideActive)
             ChargeEtaProjection.project(data.d,data.pack,evidence.motion,evidence.now,System.currentTimeMillis())else null
-        SmartHomeVehicleHud(data,layout,scene,SmartHomeModule.BATTERY in modules,onBattery,onEnergy,onInstrument,onCharge,evidence,completed,onSoc={if(data.cloudScope!=null)onDeviceFocus("cloud") else onBattery()},runDisplay=run,chargeEta=eta)
+        SmartHomeVehicleHud(data,layout,scene,SmartHomeModule.BATTERY in modules,onBattery,onEnergy,onInstrument,onCharge,evidence,completed,onSoc={if(data.cloudScope!=null)onDeviceFocus("cloud") else onBattery()},runDisplay=run,chargeEta=eta,onVehicleFullscreen=onVehicleFullscreen)
         // Vehicle controls remain phone-only, and only an independent authorized binding renders a row.
         NiuHomeControls(data,run){onDeviceFocus("cloud")}
         SmartHomeParkingProvider(data,showEvidence=modules.any{it==SmartHomeModule.RECENT||(it==SmartHomeModule.PARKING&&scene==SmartHomeScene.PARKED)}){
