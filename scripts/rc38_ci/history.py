@@ -64,7 +64,13 @@ def cache_candidate(pin,row,version,destination,meta_file):
         require(sha(archive)==a["digest"].split(":")[1],"artifact archive digest mismatch")
         with zipfile.ZipFile(archive) as z:
             prefix=row["name"]+"/"
-            require(len(z.namelist())==len(set(z.namelist())) and all(re.fullmatch(r"[a-z0-9-]+/(app\.apk|provenance\.json)?",n) for n in z.namelist()),"unexpected cache archive layout")
+            # Verify the exact artifact layout, including the optional v4
+            # app.apk.idsig companion emitted by earlier apksigner runs.
+            # Never extract or install the sidecar. Embedded APK signature,
+            # archived provenance and raw APK hash remain mandatory.
+            allowed={r["name"]+"/"+f for r in MANIFEST["baselines"] if r["shard"]==row["shard"]
+                     for f in ("","app.apk","app.apk.idsig","provenance.json")}
+            require(len(z.namelist())==len(set(z.namelist())) and set(z.namelist())<=allowed,"unexpected cache archive layout")
             for name,path in [("app.apk",destination),("provenance.json",meta_file)]:
                 with z.open(prefix+name) as src,path.open("wb") as dst: shutil.copyfileobj(src,dst)
     p=json.loads(meta_file.read_text())
@@ -72,7 +78,7 @@ def cache_candidate(pin,row,version,destination,meta_file):
     verify(destination,row,version,p["cert"])
     return {"run":rid,"artifact":aid,"sha256":p["raw_sha256"],"cert":p["cert"]}
 def resign(source,destination,keystore):
-    subprocess.run([SDK/"apksigner","sign","--ks",keystore,"--ks-pass","pass:android","--key-pass","pass:android","--ks-key-alias","androiddebugkey","--out",destination,source],check=True)
+    subprocess.run([SDK/"apksigner","sign","--v4-signing-enabled","false","--ks",keystore,"--ks-pass","pass:android","--key-pass","pass:android","--ks-key-alias","androiddebugkey","--out",destination,source],check=True)
 def main():
     p=argparse.ArgumentParser();p.add_argument("--shard",type=int,required=True);p.add_argument("--out",type=pathlib.Path,required=True);p.add_argument("--keystore",type=pathlib.Path,required=True);p.add_argument("--cert",required=True);args=p.parse_args()
     require(re.fullmatch(r"[0-9a-f]{64}",args.cert),"missing expected CI debug cert")

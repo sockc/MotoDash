@@ -97,10 +97,24 @@ for f in RC826-device-overview.png RC826-wake-permissions.png RC826-presence.png
 adb pull "/sdcard/Download/MotoDashV182/RC71-cloud-charge-controls.png" "theme-render/RC71-cloud-charge-controls.png"; test -s "theme-render/RC71-cloud-charge-controls.png"
 for item in RC73-cloud-detail-night.png RC73-cloud-detail-day.png; do adb pull "/sdcard/Download/MotoDashV182/$item" "theme-render/$item"; test -s "theme-render/$item"; done
 for scene in OFFLINE APPROACHING PREPARING RIDING TEMPORARY_STOP PARKED CHARGING CHARGE_PAUSED UNKNOWN light-riding narrow-largefont short-viewport RIDING-detail PARKED-detail CHARGING-detail; do f="RC830-$scene.png"; adb pull "/sdcard/Download/MotoDashV182/$f" "theme-render/$f"; test -s "theme-render/$f"; done
-# Separate fresh-install smoke check on CI emulator only, after upgrade and regression.
-if adb shell pm list packages | tr -d '\r' | grep -Fxq 'package:com.sockc.motodash.test'; then adb uninstall com.sockc.motodash.test; fi
-if adb shell pm list packages | tr -d '\r' | grep -Fxq 'package:com.sockc.motodash'; then adb uninstall com.sockc.motodash; fi
-test -z "$(adb shell pm path com.sockc.motodash | tr -d '\r' | grep '^package:' || true)"
+# Separate fresh-install smoke check on the CI emulator only.
+# Capture the FULL package list before matching. grep -q on adb's streaming
+# output under pipefail can close the pipe early (SIGPIPE), silently skipping
+# a required uninstall even though the target package exists.
+test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+for pkg in com.sockc.motodash.test com.sockc.motodash; do
+  packages="$(adb shell pm list packages | tr -d '\r')"
+  if grep -Fx "package:$pkg" <<< "$packages" >/dev/null; then
+    echo "Fresh-install preparation: uninstall $pkg on CI emulator"
+    adb uninstall "$pkg"
+  fi
+  packages="$(adb shell pm list packages | tr -d '\r')"
+  if grep -Fx "package:$pkg" <<< "$packages" >/dev/null; then
+    echo "Fresh-install preparation FAILED: $pkg remains installed"
+    exit 1
+  fi
+  echo "Fresh-install preparation PASS: $pkg absent"
+done
 adb install "$RUNNER_TEMP/current-apks/app.apk"
 adb shell dumpsys package com.sockc.motodash | grep 'versionCode=171'
 adb shell am start -W -n com.sockc.motodash/.MainActivity | tee "$RUNNER_TEMP/fresh-install.txt"
