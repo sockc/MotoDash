@@ -115,8 +115,11 @@ private fun number(v:Double?,digits:Int,unit:String="")=
     val b=data.battery
     val charging=run.state==VehicleRunState.CHARGING&&evidence.chargeActive&&!evidence.chargePaused&&!evidence.rideActive
     val cloudCharging=run.state==VehicleRunState.CHARGING&&!charging&&run.source=="云端"
-    val speed=VehicleFullscreenMotion.speed(data.speed,data.speedEstimated,run.motionConfirmed,run.state==VehicleRunState.RIDING,data.d.aaConnected)
-    val allow=foreground&&!data.d.aaConnected
+    val projection by AutoWake.diagnostics.collectAsState()
+    val aa=data.d.aaConnected||projection.carConnected
+    val chargeVisual=charging||cloudCharging
+    val speed=VehicleFullscreenMotion.speed(data.speed,data.speedEstimated,run.motionConfirmed,run.state==VehicleRunState.RIDING,aa)
+    val allow=foreground&&!aa
     val power=remember(context){context.getSystemService(PowerManager::class.java)}
     val lock=remember(context){context.getSystemService(KeyguardManager::class.java)}
     val phase=remember(data.assetKey){mutableDoubleStateOf(0.0)}
@@ -143,7 +146,7 @@ private fun number(v:Double?,digits:Int,unit:String="")=
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal=12.dp,vertical=4.dp)){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 Text(data.vehicleTitle,fontWeight=FontWeight.SemiBold,color=ink,fontSize=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f))
-                Text(if(data.d.aaConnected)"车机连接 · 静态" else if(scene==SmartHomeScene.CHARGE_PAUSED)"充电暂停" else run.state.title,color=if(charging||cloudCharging)mint else muted,fontSize=12.sp,maxLines=1)
+                Text(if(aa)"车机连接 · 静态" else if(scene==SmartHomeScene.CHARGE_PAUSED)"充电暂停" else run.state.title,color=if(charging||cloudCharging)mint else muted,fontSize=12.sp,maxLines=1)
                 TextButton(onClick=onExit,modifier=Modifier.testTag("vehicle-fullscreen-exit")){Text("退出",color=ink)}
             }
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f),contentAlignment=Alignment.Center){
@@ -190,9 +193,14 @@ private fun number(v:Double?,digits:Int,unit:String="")=
                 }
                 val side=Modifier.width(maxWidth*.23f)
                 Column(side.align(Alignment.CenterStart),verticalArrangement=Arrangement.spacedBy(if(compact)3.dp else 10.dp)){
-                    FullVehicleValue(if(data.speedEstimated)"预估时速" else data.d.speedSource?.label?:"时速",
-                        number(data.speed,0), "km/h",ink,if(compact)30 else 44,"vehicle-fullscreen-speed")
-                    FullVehicleValue(if(charging)"充电功率" else "功率",number(b?.power?.div(1000.0)?.let{if(charging)abs(it)else it},2),"kW",tone,if(compact)19 else 25)
+                    if(chargeVisual){
+                        FullVehicleValue("充电功率",number(b?.power?.div(1000.0)?.let{abs(it)},2),"kW",tone,if(compact)26 else 34,"vehicle-fullscreen-charge")
+                        FullVehicleValue("充电电流",number(b?.current?.let{abs(it)},1),"A",ink,if(compact)19 else 25)
+                    }else{
+                        FullVehicleValue(if(data.speedEstimated)"预估时速" else data.d.speedSource?.label?:"时速",
+                            number(data.speed,0), "km/h",ink,if(compact)30 else 44,"vehicle-fullscreen-speed")
+                        FullVehicleValue("功率",number(b?.power?.div(1000.0),2),"kW",tone,if(compact)19 else 25)
+                    }
                     FullVehicleValue("总电压",number(b?.voltage,1),"V",ink,17)
                 }
                 Column(side.align(Alignment.CenterEnd),horizontalAlignment=Alignment.End,verticalArrangement=Arrangement.spacedBy(if(compact)3.dp else 10.dp)){
@@ -203,13 +211,19 @@ private fun number(v:Double?,digits:Int,unit:String="")=
                 }
             }
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
-                FullVehicleSmall("电流",number(b?.current,1,"A"))
-                FullVehicleSmall("压差",number(b?.delta?.toDouble(),0,"mV"))
-                FullVehicleSmall("电池温度",number(b?.maxTemperature?.toDouble(),0,"°C"))
-                FullVehicleSmall("本次里程",number(data.trip?.km,2,"km"))
-                if(charging){
-                    val eta=ChargeEtaProjection.project(data.d,data.pack,evidence.motion,evidence.now,System.currentTimeMillis())
-                    FullVehicleSmall("预计充满",SurfaceAnimationText.time(eta?.finishWall,System.currentTimeMillis()))
+                if(chargeVisual){
+                    val now=System.currentTimeMillis()
+                    val record=SmartHomeEvidence.chargeRecord(data).takeIf{charging}
+                    val eta=if(charging)ChargeEtaProjection.project(data.d,data.pack,evidence.motion,evidence.now,now)else null
+                    FullVehicleSmall("开始充电",SurfaceAnimationText.time(record?.start?.takeIf{it in 1L..now},now))
+                    FullVehicleSmall("预计剩余",eta?.let{SurfaceAnimationFrame.duration(it.minutes)}?:"—")
+                    FullVehicleSmall("预计充满",SurfaceAnimationText.time(eta?.finishWall,now))
+                    FullVehicleSmall("电池温度",number(b?.maxTemperature?.toDouble(),0,"°C"))
+                }else{
+                    FullVehicleSmall("电流",number(b?.current,1,"A"))
+                    FullVehicleSmall("压差",number(b?.delta?.toDouble(),0,"mV"))
+                    FullVehicleSmall("电池温度",number(b?.maxTemperature?.toDouble(),0,"°C"))
+                    FullVehicleSmall("本次里程",number(data.trip?.km,2,"km"))
                 }
             }
             if(hasAlert)Text("电池告警 · 请安全停车后核对",color=amber,fontSize=12.sp,maxLines=1)
